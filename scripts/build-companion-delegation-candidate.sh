@@ -54,6 +54,18 @@ case "$CANDIDATE_KIND" in
         readonly CONFIG_PATH="$REPO_ROOT/desktop/src-tauri/tauri.rail-glass-candidate.conf.json"
         readonly APP_VERSION="0.5.0-beta.14"
         ;;
+    mnemos-link)
+        # The release line plus a resident linked to one of the person's own
+        # Mnemos memories (claude/mnemos-one-memory), in the shell's frame.
+        readonly EXPECTED_BRANCH="claude/mnemos-link-candidate"
+        readonly SOURCE_BASE="f84aaafa53386f213b832441983838b23c32c745"
+        readonly BUNDLE_ID="chat.polyphonic.desktop.mnemos-link.dev"
+        readonly PRODUCT_NAME="Polyphonic Mnemos Link Candidate"
+        readonly URL_SCHEME="polyphonic-mnemos-link"
+        readonly PROTOCOL="polyphonic.mnemos-link-candidate.v1"
+        readonly CONFIG_PATH="$REPO_ROOT/desktop/src-tauri/tauri.mnemos-link-candidate.conf.json"
+        readonly APP_VERSION="0.5.0-beta.14"
+        ;;
     *) printf 'Candidate refused: unknown candidate identity\n' >&2; exit 1 ;;
 esac
 readonly ENTITLEMENTS_PATH="$REPO_ROOT/desktop/src-tauri/Entitlements.plist"
@@ -61,7 +73,7 @@ readonly ENTITLEMENTS_PATH="$REPO_ROOT/desktop/src-tauri/Entitlements.plist"
 # frame on. Apple's glass needs no switch: every macOS build compiles it in and
 # it attaches on its own on macOS 26 and later (desktop/src-tauri/build.rs).
 SHELL_FRAME=0
-[[ "$CANDIDATE_KIND" != rail-glass ]] || SHELL_FRAME=1
+case "$CANDIDATE_KIND" in rail-glass|mnemos-link) SHELL_FRAME=1 ;; esac
 readonly SHELL_FRAME
 readonly SIDECARS=(buzz-acp buzz-agent buzz-dev-mcp git-credential-nostr buzz buzz-relay)
 # Unsigned mode is never inherited; the executable requires an explicit flag.
