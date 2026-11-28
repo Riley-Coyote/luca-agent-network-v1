@@ -17,9 +17,27 @@ export function isBroadcastReply(tags: string[][]): boolean {
   return tags.some((tag) => tag[0] === "broadcast" && tag[1] === "1");
 }
 
+/**
+ * A reply that lives only in its thread. Everything else (a top-level message,
+ * or a reply broadcast to the conversation) is in the main flow; unread counts
+ * and the read marker both draw the line here.
+ */
 export function isThreadReply(tags: string[][]): boolean {
   const ref = getThreadReference(tags);
   return ref.parentId !== null && !isBroadcastReply(tags);
+}
+
+/**
+ * The newest message the conversation's main flow shows, where opening the
+ * conversation marks it read. Messages are oldest first.
+ */
+export function findNewestMainFlowMessage<T extends { tags: string[][] }>(
+  messages: readonly T[],
+): T | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (!isThreadReply(messages[index].tags)) return messages[index];
+  }
+  return null;
 }
 
 export function getThreadReference(tags: string[][]): ThreadReference {
