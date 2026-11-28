@@ -14,6 +14,11 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   "fix both"). Three are under "Messaging, measured and fixed" below (14f626e25 with
   8911274d5, 124af8202, 6895870e4; Riley: "make sure the visual messaging experience is
   smooth and performs properly"). "The test app" below says which build is on his Mac.
+  **A sixth fix landed on November 28 at 2:35 pm** (90998d73a, joined as 7ade41a94; Riley:
+  "Fix both parts"): a chat that has been read stops showing the "new" dot, under "The
+  second look" below. Checked at 7ade41a94: types, `pnpm run check`, 4,763 of 4,763 units,
+  and in the browser its own spec with 12 files near it. The full browser run of
+  `6895870e4` was not repeated for it, and the test app on Riley's Mac does not have it.
 - **Checks.** At `6895870e4`: types, no errors; `pnpm run check`, clean; frontend units,
   4,760 of 4,760; every browser test outside the named lists, once, on a busy Mac (load up to
   23): 1,497 passed, 22 skipped, 5 failed, and each of the five is accounted for in
@@ -31,7 +36,7 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   hands-on pass" below). The other is an old timing edge in the picture gallery, unchanged
   since beta.13, which passes when the Mac is not busy. The five fixes since added 29 tests,
   so the suite now lists 2,080 and the rerun keeps 1,524; all 1,524 ran on `6895870e4`
-  (see Checks).
+  (see Checks). The sixth fix adds 8 (`luca/read-dot`): 2,088 listed, 1,532 kept.
 - **Release-mode practice compile.** `tauri build --no-bundle` with the beta overlay finished
   at `6e2779c33` in its own worktree: version 0.5.0-beta.14, the new layout on, arm64,
   minimum macOS 14.0, Apple's glass classes weak-linked, the six helpers staged. It carries
@@ -82,8 +87,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
     this pass had landed on it (the one click aimed at the arrow was refused because the
     arrow was already gone). Riley was at the Mac, so it may have been his click. It did not
     happen in three more openings. Not traced.
-  - **A "new" dot on Luca's row with nothing new. Older than beta.14, proven, and its fix
-    waits on Riley (WP-60, November 28; Riley: "Look into it").** With another page open,
+  - **A "new" dot on Luca's row with nothing new. Older than beta.14, proven, and fixed
+    (WP-60, November 28; Riley: "Look into it", then "Fix both parts").** With another page open,
     Luca's row and the Chats button show the dot; opening the conversation clears it;
     leaving brings it back. A picture from the pass of the 27th (11:35 am, before any of the
     five fixes) shows the same dot.
@@ -100,8 +105,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
       answer stayed unread until Esc, "mark as read" or the owner's next message. The files
       that decide this have no difference from `v0.5.0-beta.13`, so beta.13 does the same
       (by comparison; beta.13 was not built).
-    - **The fix is NOT on the release line:** branch `claude/wp60-read-dot`, 90998d73a. 26
-      lines added and 16 removed in three files. Both sides now use one rule for what is in
+    - **The fix,** 90998d73a, on the release line since November 28, 2:35 pm. 26 lines
+      added and 16 removed in three files. Both sides now use one rule for what is in
       the main flow (`isThreadReply` and `findNewestMainFlowMessage` in `threading.ts`). The
       pop-out window and project rooms go through the same hook. A reply that lives only in
       a thread is still not absorbed by viewing its room. No migration: a stuck dot clears

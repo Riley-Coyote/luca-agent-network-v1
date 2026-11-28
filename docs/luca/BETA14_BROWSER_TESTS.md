@@ -35,7 +35,10 @@ With those named, the rerun below kept 1495 of 2051 tests, and each either passe
 sweep or passed alone, apart from those two. The two fixes of that night added 14 tests (7 in
 `luca/quickchat-lens`, 7 in the new `luca/ink-plain-text`). The three fixes of the next
 night added 15 more (11 in the new `luca/messaging-smoothness`, 4 in `luca/quickchat-lens`),
-so at `6895870e4` the suite lists 2080 and the rerun keeps 1524.
+so at `6895870e4` the suite lists 2080 and the rerun keeps 1524. A sixth fix on the
+afternoon of the 28th (the "new" dot, 90998d73a) added 8 in the new `luca/read-dot`: 2088
+listed, 1532 kept. Those 8 and 12 files near them ran on the fix; the full sweep was not
+repeated.
 
 **The sweep after the fixes (Nov 28, 4:09 to 4:40 am)** ran all 1524 once on `6895870e4`
 (load up to 23): 1497 passed, 22 skipped, 5 failed. Each failing file was run again alone,
