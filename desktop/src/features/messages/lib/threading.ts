@@ -40,6 +40,14 @@ export function findNewestMainFlowMessage<T extends { tags: string[][] }>(
   return null;
 }
 
+/** Where opening the conversation puts its read marker, as an ISO time. */
+export function newestMainFlowReadAt(
+  messages: readonly { tags: string[][]; created_at: number }[],
+): string | null {
+  const newest = findNewestMainFlowMessage(messages);
+  return newest ? new Date(newest.created_at * 1_000).toISOString() : null;
+}
+
 export function getThreadReference(tags: string[][]): ThreadReference {
   const eventTags = getEventTags(tags);
 

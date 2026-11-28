@@ -516,93 +516,243 @@ test("5b pop-out: the read it asks the main window for", async ({ page }) => {
   expect(lastForDm?.payload.readAt).toBe(seeded.answer_at);
 });
 
+// The mini chat (stage 2). Luca's mini chat is Luca's own DM (the companion
+// room, opened with `open_dm`); another agent's is a private room of its own.
+
+/** The mini chat's room for an agent, as the mini chat stores it. */
+async function miniChatRoom(page: Page, pubkey: string) {
+  return page.evaluate((pk) => {
+    const stored = Object.entries(localStorage).find(([k]) =>
+      k.startsWith("luca:quickchat:v1:"),
+    )?.[1];
+    const state = JSON.parse(stored ?? "{}");
+    return (state.companionRooms?.[pk]?.channelId ??
+      state.rooms?.[pk]?.channelId ??
+      null) as string | null;
+  }, pubkey);
+}
+
+async function openMiniChat(page: Page) {
+  await page.getByTestId("quickchat-launcher").click();
+  await expect(page.getByTestId("quickchat-panel")).toBeVisible();
+}
+
+async function pickInMiniChat(page: Page, name: string) {
+  await page.getByTestId("quickchat-agent-picker").click();
+  await page
+    .getByTestId("quickchat-panel")
+    .getByRole("button", { name: new RegExp(`^${name}`) })
+    .click();
+}
+
+/** The owner asks in the mini chat; returns the room and the owner's event. */
+async function askInMiniChat(page: Page, pubkey: string, text: string) {
+  await page.getByTestId("quickchat-input").fill(text);
+  await page.getByTestId("quickchat-send").click();
+  const row = page
+    .getByTestId("quickchat-panel")
+    .locator("[data-message-id]")
+    .filter({ hasText: text })
+    .last();
+  await expect(row).toBeVisible();
+  const ownerId = await row.getAttribute("data-message-id");
+  const channelId = await miniChatRoom(page, pubkey);
+  if (!ownerId || !channelId)
+    throw new Error(`Expected the mini chat's room and message.`);
+  return { channelId, ownerId };
+}
+
+async function answerIn(
+  page: Page,
+  channelId: string,
+  ownerId: string,
+  pubkey: string,
+  content: string,
+  shape: AnswerShape = "broadcast",
+) {
+  return page.evaluate(
+    ({ channelId, content, pubkey, tags }) =>
+      window.__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+        channelId,
+        content,
+        createdAt: Math.floor(Date.now() / 1000) + 2,
+        extraTags: tags,
+        pubkey,
+      }),
+    { channelId, content, pubkey, tags: answerTags(shape, ownerId) },
+  );
+}
+
+const closeMiniChat = (page: Page, how: "close" | "minimize" = "close") =>
+  how === "minimize"
+    ? page.getByTestId("quickchat-minimize").click()
+    : page.getByRole("button", { name: "Close Quick Chat" }).click();
+
 test("5c mini chat: an answer read there and nowhere else", async ({
   page,
 }) => {
   const baseBadge = await boot(page);
-  await page.getByTestId("quickchat-launcher").click();
-  await expect(page.getByTestId("quickchat-panel")).toContainText("Luca");
-  await page.getByTestId("quickchat-input").fill("A quick side question");
-  await page.getByTestId("quickchat-send").click();
-  await expect(page.getByTestId("quickchat-panel")).toContainText(
-    "A quick side question",
-  );
-  const sent = await page.evaluate((luca) => {
-    const stored = Object.entries(localStorage).find(([k]) =>
-      k.startsWith("luca:quickchat:v1:"),
-    )?.[1];
-    // Luca's mini chat is the companion's room; other agents' are `rooms`.
-    const state = JSON.parse(stored ?? "{}");
-    const channelId = (state.companionRooms?.[luca]?.channelId ??
-      state.rooms?.[luca]?.channelId) as string | undefined;
-    const owner = (
+  await openMiniChat(page);
+  const sent = await askInMiniChat(page, LUCA, "A quick side question");
+  // Luca's mini chat is the conversation behind Luca's row.
+  const lucaDm = await page.evaluate(
+    async (luca) =>
       (
-        window as unknown as {
-          __BUZZ_E2E_SIGNED_EVENTS__?: Array<{
-            id: string;
-            pubkey: string;
-            kind: number;
-            tags: string[][];
-          }>;
-        }
-      ).__BUZZ_E2E_SIGNED_EVENTS__ ?? []
-    )
-      .filter(
-        (e) =>
-          e.kind === 9 && e.tags.some(([n, v]) => n === "h" && v === channelId),
-      )
-      .at(-1);
-    return { channelId, ownerId: owner?.id, ownerPubkey: owner?.pubkey };
-  }, LUCA);
-  if (!sent.ownerId) {
-    // The mini chat signs through its own send path; its row carries the id.
-    sent.ownerId =
-      (await page
-        .getByTestId("quickchat-panel")
-        .locator("[data-message-id]")
-        .filter({ hasText: "A quick side question" })
-        .last()
-        .getAttribute("data-message-id")) ?? undefined;
-    sent.ownerPubkey = OWNER;
-  }
-  if (!sent.channelId || !sent.ownerId) {
-    const storage = await page.evaluate(() =>
-      Object.entries(localStorage)
-        .filter(([k]) => /quick/i.test(k))
-        .map(([k, v]) => [k, v.slice(0, 400)]),
-    );
-    throw new Error(
-      `Expected the mini chat's room: ${JSON.stringify({ sent, storage })}`,
-    );
-  }
-  await page.evaluate(
-    ({ channelId, ownerId, ownerPubkey, luca }) =>
-      window.__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
-        channelId,
-        content: "Here is the quick answer.",
-        createdAt: Math.floor(Date.now() / 1000) + 2,
-        extraTags: [
-          ["e", ownerId, "", "reply"],
-          ["p", ownerPubkey ?? ""],
-          ["luca-managed-dispatch", ownerId],
-          ["broadcast", "1"],
-        ],
-        pubkey: luca,
-      }),
-    { ...sent, luca: LUCA },
+        (await window.__BUZZ_E2E_INVOKE_MOCK_COMMAND__?.("open_dm", {
+          pubkeys: [luca],
+        })) as { id: string }
+      ).id,
+    LUCA,
   );
+  await closeMiniChat(page);
+  await answerIn(page, sent.channelId, sent.ownerId, LUCA, "Here it is.");
+  await page.waitForTimeout(1_500);
+  const waiting = await observe(page, sent.channelId, "rail-home-luca");
+  // Read only in the mini chat: it opens on the answer, then closes.
+  await openMiniChat(page);
   await expect(page.getByTestId("quickchat-panel")).toContainText(
-    "Here is the quick answer.",
+    "Here it is.",
   );
   await page.waitForTimeout(1_500);
-  const reading = await observe(page, sent.channelId, `rail-home-luca`);
-  await page.getByTestId("quickchat-minimize").click();
+  await closeMiniChat(page);
   await page.waitForTimeout(1_000);
-  const closed = await observe(page, sent.channelId, `rail-home-luca`);
-  const sessionRow = await page
-    .locator(`[data-channel-id="${sent.channelId}"]`)
-    .count();
-  record("mini_chat", { baseBadge, sent, reading, closed, sessionRow });
+  const closed = await observe(page, sent.channelId, "rail-home-luca");
+  await still(page, "mini-chat-after-reading");
+  record("mini_chat", { baseBadge, sent, lucaDm, waiting, closed });
+  expect(sent.channelId).toBe(lucaDm);
+  expect(waiting.row_dot).toBe(true);
+  expect(closed.row_dot).toBe(false);
+  expect(closed.chats_dot).toBe(false);
+  expect(closed.app_badge_count).toBe(baseBadge);
+});
+
+test("7a mini chat: an answer that arrives while it is on screen is read", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  await openMiniChat(page);
+  const sent = await askInMiniChat(page, LUCA, "Anything new?");
+  await answerIn(page, sent.channelId, sent.ownerId, LUCA, "Nothing new.");
+  await expect(page.getByTestId("quickchat-panel")).toContainText(
+    "Nothing new.",
+  );
+  await page.waitForTimeout(1_500);
+  const open = await observe(page, sent.channelId, "rail-home-luca");
+  record("mini_chat_on_screen", { baseBadge, open });
+  expect(open.row_dot).toBe(false);
+  expect(open.chats_dot).toBe(false);
+  expect(open.app_badge_count).toBe(baseBadge);
+});
+
+for (const how of ["close", "minimize"] as const) {
+  test(`7${how === "close" ? "b" : "c"} mini chat: an answer that arrives while it is ${how}d stays new`, async ({
+    page,
+  }) => {
+    const baseBadge = await boot(page);
+    await openMiniChat(page);
+    const sent = await askInMiniChat(page, LUCA, "Ping me later.");
+    await closeMiniChat(page, how);
+    await expect(page.getByTestId("quickchat-panel")).toHaveCount(0);
+    await answerIn(page, sent.channelId, sent.ownerId, LUCA, "Later is now.");
+    await page.waitForTimeout(1_500);
+    const after = await observe(page, sent.channelId, "rail-home-luca");
+    record(`mini_chat_${how}d`, { baseBadge, after });
+    expect(after.row_dot).toBe(true);
+    expect(after.chats_dot).toBe(true);
+    expect(after.app_badge_count).toBe(baseBadge + 1);
+  });
+}
+
+test("7d mini chat: switching agents reads the new one and leaves the other alone", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  await openMiniChat(page);
+  const luca = await askInMiniChat(page, LUCA, "Luca, one thing.");
+  await pickInMiniChat(page, "Atlas");
+  const atlas = await askInMiniChat(page, ATLAS, "Atlas, one thing.");
+  await closeMiniChat(page);
+  // Both answer while the mini chat is closed: two new answers.
+  await answerIn(page, atlas.channelId, atlas.ownerId, ATLAS, "Atlas here.");
+  await answerIn(page, luca.channelId, luca.ownerId, LUCA, "Luca here.");
+  await page.waitForTimeout(1_500);
+  const closed = await observe(page, luca.channelId, "rail-home-luca");
+  const markers = () =>
+    page.evaluate(
+      ({ owner, ids }) => {
+        const stored = JSON.parse(
+          window.localStorage.getItem(`buzz.channel-read-state.v2:${owner}`) ??
+            "{}",
+        ) as Record<string, string>;
+        return ids.map((id) => stored[id] ?? null);
+      },
+      { owner: OWNER, ids: [luca.channelId, atlas.channelId] },
+    );
+  // It opens where it was left: Atlas.
+  await openMiniChat(page);
+  await expect(page.getByTestId("quickchat-panel")).toContainText(
+    "Atlas here.",
+  );
+  await page.waitForTimeout(1_500);
+  const onAtlas = {
+    ...(await observe(page, luca.channelId, "rail-home-luca")),
+    markers: await markers(),
+  };
+  // Switch to Luca: Luca's is read now; Atlas's is left as it was.
+  await pickInMiniChat(page, "Luca");
+  await expect(page.getByTestId("quickchat-panel")).toContainText("Luca here.");
+  await page.waitForTimeout(1_500);
+  const onLuca = {
+    ...(await observe(page, luca.channelId, "rail-home-luca")),
+    markers: await markers(),
+  };
+  // A new answer in the one left behind is new.
+  await answerIn(page, atlas.channelId, atlas.ownerId, ATLAS, "Atlas again.");
+  await page.waitForTimeout(1_500);
+  const afterLeft = {
+    ...(await observe(page, luca.channelId, "rail-home-luca")),
+    markers: await markers(),
+  };
+  record("mini_chat_switch", {
+    baseBadge,
+    luca,
+    atlas,
+    closed,
+    onAtlas,
+    onLuca,
+    afterLeft,
+  });
+  expect(closed.app_badge_count).toBe(baseBadge + 2);
+  expect(onAtlas.row_dot).toBe(true); // Luca's, not on screen
+  expect(onAtlas.app_badge_count).toBe(baseBadge + 1);
+  expect(onLuca.row_dot).toBe(false);
+  expect(onLuca.app_badge_count).toBe(baseBadge);
+  expect(onLuca.markers[1]).toBe(onAtlas.markers[1]);
+  expect(afterLeft.app_badge_count).toBe(baseBadge + 1);
+  expect(afterLeft.markers[1]).toBe(onAtlas.markers[1]);
+});
+
+test("7e mini chat: a reply that lives only in a thread keeps its dot", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  await openMiniChat(page);
+  const sent = await askInMiniChat(page, LUCA, "Start a thread?");
+  await answerIn(
+    page,
+    sent.channelId,
+    sent.ownerId,
+    LUCA,
+    "In the thread.",
+    "thread",
+  );
+  await page.waitForTimeout(1_500);
+  await closeMiniChat(page);
+  await page.waitForTimeout(1_000);
+  const after = await observe(page, sent.channelId, "rail-home-luca");
+  record("mini_chat_thread", { baseBadge, after });
+  expect(after.row_dot).toBe(true);
+  expect(after.app_badge_count).toBe(baseBadge + 1);
 });
 
 test("6 hidden: the history case with the window hidden and unfocused", async ({

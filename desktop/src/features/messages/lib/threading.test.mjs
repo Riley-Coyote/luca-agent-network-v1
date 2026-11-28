@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { findNewestMainFlowMessage, isThreadReply } from "./threading.ts";
+import {
+  findNewestMainFlowMessage,
+  isThreadReply,
+  newestMainFlowReadAt,
+} from "./threading.ts";
 
 const CHANNEL = "0e6b0000-0000-4000-8000-000000000001";
 const OWNER = "deadbeef".repeat(8);
@@ -51,4 +55,17 @@ test("the read side and the unread side draw the same line", () => {
       !isThreadReply(message.tags),
     );
   }
+});
+
+test("the read marker's time is the newest main-flow message's", () => {
+  const at = (message, created_at) => ({ ...message, created_at });
+  assert.equal(
+    newestMainFlowReadAt([
+      at(owner, 100),
+      at(answer, 110),
+      at(threadOnly, 120),
+    ]),
+    new Date(110_000).toISOString(),
+  );
+  assert.equal(newestMainFlowReadAt([at(threadOnly, 120)]), null);
 });
