@@ -31,6 +31,7 @@ import {
 import {
   getThreadReference,
   isBroadcastReply,
+  isThreadReply,
 } from "@/features/messages/lib/threading";
 import {
   hasMentionForEvent,
@@ -304,7 +305,8 @@ export function useUnreadChannels(
   }, [pubkey, relayClient, normalizedRelayUrl]);
 
   // `topLevelOnly` is the passive channel-open path (NIP-RS Option 1): the
-  // caller's `readAt` is already the newest TOP-LEVEL message, so the marker
+  // caller's `readAt` is already the newest main-flow message (top-level or
+  // broadcast, `findNewestMainFlowMessage`), so the marker
   // must land exactly there without folding in `observedLatest` (which counts
   // thread replies) and without clearing observed refs. Leaving the refs intact
   // keeps the sidebar dot lit for a channel whose only unread is an unopened
@@ -411,9 +413,7 @@ export function useUnreadChannels(
         channel?.channelType === "dm" ||
         (normalizedPubkey !== null &&
           isHighPriorityEventForUser(event, normalizedPubkey));
-      const isThreadedReply =
-        getThreadReference(event.tags).parentId !== null &&
-        !isBroadcastReply(event.tags);
+      const isThreadedReply = isThreadReply(event.tags);
       const didRecordUnreadEvent = recordUnreadEvent(
         channelId,
         makeObservedUnreadEvent({
@@ -696,9 +696,7 @@ export function useUnreadChannels(
             ) {
               continue;
             }
-            const evtRef = getThreadReference(event.tags);
-            const isThreadedReply =
-              evtRef.parentId !== null && !isBroadcastReply(event.tags);
+            const isThreadedReply = isThreadReply(event.tags);
             if (event.created_at > maxExternal) {
               maxExternal = event.created_at;
             }

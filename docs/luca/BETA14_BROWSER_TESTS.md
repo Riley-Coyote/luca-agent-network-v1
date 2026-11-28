@@ -35,7 +35,12 @@ With those named, the rerun below kept 1495 of 2051 tests, and each either passe
 sweep or passed alone, apart from those two. The two fixes of that night added 14 tests (7 in
 `luca/quickchat-lens`, 7 in the new `luca/ink-plain-text`). The three fixes of the next
 night added 15 more (11 in the new `luca/messaging-smoothness`, 4 in `luca/quickchat-lens`),
-so at `6895870e4` the suite lists 2080 and the rerun keeps 1524.
+so at `6895870e4` the suite lists 2080 and the rerun keeps 1524. A sixth fix on the
+afternoon of the 28th (the "new" dot, 90998d73a) added 8 in the new `luca/read-dot`: 2088
+listed, 1532 kept. Those 8 and 12 files near them ran on the fix; the full sweep was not
+repeated. A seventh the same afternoon (the mini chat reads, f08d0b573) added 5 more to
+`luca/read-dot`: 2093 listed, 1537 kept, counted with `--list`. Its 13 and 20 files near them
+ran on the fix; the full sweep was not repeated.
 
 **The sweep after the fixes (Nov 28, 4:09 to 4:40 am)** ran all 1524 once on `6895870e4`
 (load up to 23): 1497 passed, 22 skipped, 5 failed. Each failing file was run again alone,
@@ -152,6 +157,15 @@ opens at its end…" (one correction a frame after it draws; the view stays at t
 fail some runs on `a4b5a8608` too, so they are old; cause not traced. `blackout-messaging-
 controls` once more (one test, once in 24 runs of its six): its first check reads the
 message box before the channel has finished loading.
+Side by side on Nov 28 afternoon (`add3b8a47` against f08d0b573, 4 workers, load 10 to 29,
+failed of runs on the old code, then the new): `unread-pill` "03-pill-dismissed-after-scroll"
+5 of 140, 13 of 140 (the pill is not there after scrolling up); `luca/shell-chats-rail` "fix
+1: the rail scrolls to what opens from outside it" 3 of 140, 5 of 140 (line 1083, two values
+where one is expected); `shell-place-rails` "back and forward step through each place's
+picks" 3 of 48, 5 of 48; `luca/conversation-prose-mini` "dark: mini chat…" 3 of 12, 1 of 12
+(30 s timeouts); "a long conversation opens at its end…" 11 of 36, 9 of 36. Each fails on
+both, the same way; run alone on the new code, each passed (the builder's run).
+`BETA14_RELEASE.md` ("The second look") has the read of the pill test's lean.
 
 ## Known in the app
 

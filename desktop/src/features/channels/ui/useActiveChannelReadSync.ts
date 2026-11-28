@@ -5,7 +5,7 @@ import {
   THREAD_PREFIX,
 } from "@/features/channels/readState/readStateFormat";
 import type { ContextParentResolver } from "@/features/channels/readState/readStateManager";
-import { getThreadReference } from "@/features/messages/lib/threading";
+import { newestMainFlowReadAt } from "@/features/messages/lib/threading";
 import type { RelayEvent } from "@/shared/api/types";
 
 type UseActiveChannelReadSyncInput = {
@@ -27,16 +27,10 @@ export function useActiveChannelReadSync({
   messages,
   setContextParentResolver,
 }: UseActiveChannelReadSyncInput) {
-  const activeReadAt = React.useMemo(() => {
-    if (!messages) return null;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (getThreadReference(message.tags).parentId === null) {
-        return new Date(message.created_at * 1_000).toISOString();
-      }
-    }
-    return null;
-  }, [messages]);
+  const activeReadAt = React.useMemo(
+    () => newestMainFlowReadAt(messages ?? []),
+    [messages],
+  );
 
   React.useEffect(() => {
     if (!activeChannelId || isMember === false) return;

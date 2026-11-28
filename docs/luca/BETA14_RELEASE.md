@@ -14,6 +14,15 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   "fix both"). Three are under "Messaging, measured and fixed" below (14f626e25 with
   8911274d5, 124af8202, 6895870e4; Riley: "make sure the visual messaging experience is
   smooth and performs properly"). "The test app" below says which build is on his Mac.
+  **A sixth fix landed on November 28 at 2:35 pm** (90998d73a, joined as 7ade41a94; Riley:
+  "Fix both parts"): a chat that has been read stops showing the "new" dot, under "The
+  second look" below. Checked at 7ade41a94: types, `pnpm run check`, 4,763 of 4,763 units,
+  and in the browser its own spec with 12 files near it. **A seventh landed at 3:52 pm**
+  (f08d0b573, the second part of the same "Fix both parts"): the mini chat marks its
+  conversation read while it is on screen. Checked at f08d0b573: types, `pnpm run check`,
+  4,764 of 4,764 units, and in the browser its spec with 20 files near it, then side by side
+  with the old code (under "The second look"). The full browser run of `6895870e4` was not
+  repeated for either, and the test app on Riley's Mac has neither.
 - **Checks.** At `6895870e4`: types, no errors; `pnpm run check`, clean; frontend units,
   4,760 of 4,760; every browser test outside the named lists, once, on a busy Mac (load up to
   23): 1,497 passed, 22 skipped, 5 failed, and each of the five is accounted for in
@@ -31,7 +40,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   hands-on pass" below). The other is an old timing edge in the picture gallery, unchanged
   since beta.13, which passes when the Mac is not busy. The five fixes since added 29 tests,
   so the suite now lists 2,080 and the rerun keeps 1,524; all 1,524 ran on `6895870e4`
-  (see Checks).
+  (see Checks). The sixth fix adds 8 (`luca/read-dot`) and the seventh 5 more there: 2,093
+  listed, 1,537 kept (counted with `--list` at f08d0b573).
 - **Release-mode practice compile.** `tauri build --no-bundle` with the beta overlay finished
   at `6e2779c33` in its own worktree: version 0.5.0-beta.14, the new layout on, arm64,
   minimum macOS 14.0, Apple's glass classes weak-linked, the six helpers staged. It carries
@@ -42,6 +52,11 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   window (see below). Restarted at 11:34 am, same build, no rebuild: it came up in seconds
   with no prompt. Seen in passing: stopping the earlier build's main process took its relay
   and its three agent programs with it within seconds.
+  **Rebuilt again on November 28 at 4:57 am** (Riley's "fix both" covered one more build):
+  the release line at `c2592e01e` plus the same two files (4525266a7), unsigned, after the
+  build of the 27th was stopped. **Launched on November 28 at 1:11 pm** on Riley's "Open it",
+  the same build, no rebuild. It waited at the keychain prompt for about a minute and then
+  came up whole, not blank. What was looked at in it is "The second look" below.
 - **The hands-on pass (November 27, 11:35 to 11:45 am), by clicks only, in the background.**
   Looked at and working: Home; Settings, every section; Classic layout switched on and off
   again; a conversation with history; the mini chat (it opens where it was left, the "Newest
@@ -55,8 +70,97 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   Riley's walkthrough.
   One thing to know when testing in the background: a window that is fully covered pauses its
   motion, so the lit row in a list can look stuck. With part of the window in view it follows.
+- **The second look (November 28, 1:13 to 1:19 pm), the rebuilt app, by clicks only, in the
+  background.** This is the app's own engine (WebKit), which none of the browser tests ran.
+  - **Seen working.** The conversation with history opens at its end, its coloured phrases
+    in colour, there and in the mini chat. **The Activity page shows those phrases as plain
+    words** ("The update worked. The Ghost app project is created…", the row that showed
+    `[The update worked.](ink:hope?land)` on the 27th): a4b5a8608, seen in the real app. The
+    mini chat opens where it was left and stays there (looked at twice, and across a change
+    of page); the "Newest message" arrow jumps to the end and goes away; scrolling up brings
+    the arrow back; closed at the end, it opens at the end. Home and Activity draw. The
+    app's log for the launch has one warning, the expected "updater unavailable", and no
+    error.
+  - **Still not seen in the real app, because each needs typing or sending:** the mini chat
+    following a fast reply and a typing box that changes height (7331fe57a, 6895870e4);
+    half-written formatting waiting while a reply is written (14f626e25, 8911274d5); a sent
+    message keeping its row (124af8202). For Riley's walkthrough, with the question card and
+    the Mnemos place.
+  - **Seen once, not explained.** The first time the mini chat was opened after the launch
+    it showed the place it was left on the 27th, one message short of the end, with the
+    arrow. Some time in the next 70 seconds it was at the end with no arrow, and no click of
+    this pass had landed on it (the one click aimed at the arrow was refused because the
+    arrow was already gone). Riley was at the Mac, so it may have been his click. It did not
+    happen in three more openings. Not traced.
+  - **A "new" dot on Luca's row with nothing new. Older than beta.14, proven, and fixed
+    (WP-60, November 28; Riley: "Look into it", then "Fix both parts").** With another page open,
+    Luca's row and the Chats button show the dot; opening the conversation clears it;
+    leaving brings it back. A picture from the pass of the 27th (11:35 am, before any of the
+    five fixes) shows the same dot.
+    - **Real, with the window in front.** In the browser build, after an agent's answer has
+      been read and the conversation left, the dot is on the agent's row and on Chats, and
+      the app's badge count is one higher. The same when the answer arrives while the
+      conversation is open, when it is already there at startup, in a project's room, and
+      with the page hidden and unfocused: the background made no difference.
+    - **Cause.** Every answer an agent gives in the main flow is stored as a reply to the
+      message it answers, marked to show in the conversation (`broadcast`, written in
+      `managed_message_event.rs`). The unread side counts such a reply as part of the
+      conversation. Opening the conversation marked it read only up to the newest message
+      with no parent (`useActiveChannelReadSync.ts`), which is the owner's own, so the
+      answer stayed unread until Esc, "mark as read" or the owner's next message. The files
+      that decide this have no difference from `v0.5.0-beta.13`, so beta.13 does the same
+      (by comparison; beta.13 was not built).
+    - **The fix,** 90998d73a, on the release line since November 28, 2:35 pm. 26 lines
+      added and 16 removed in three files. Both sides now use one rule for what is in
+      the main flow (`isThreadReply` and `findNewestMainFlowMessage` in `threading.ts`). The
+      pop-out window and project rooms go through the same hook. A reply that lives only in
+      a thread is still not absorbed by viewing its room. No migration: a stuck dot clears
+      the next time its conversation is opened.
+    - **Proof, the agent's and then the lead's own run.** The new spec `luca/read-dot`, 8
+      tests: on `73b08dc13` five fail (live, from history, project room, pop-out, hidden)
+      and the three others pass; on the fix 8 of 8, and 40 of 40 over five runs. On the fix:
+      types none, check clean, 4,763 unit tests (three new), the build, and the specs for
+      unread marks, badges, threads, the chats list and the pop-out (the agent's run of 24
+      files: 153 passed, 3 skipped, none failed; the lead's run of 13: 78 passed, 1 skipped,
+      1 failed once, `channels` "still offers a separate group DM…", which typed into the
+      message box before it was ready and passes alone 6 of 6 on the fix and 6 of 6 on
+      `73b08dc13`). The pop-out is proven up to the read it asks the main window for; the
+      main window acting on it needs the real app.
+    - **The mini chat half,** f08d0b573, on the release line since November 28, 3:52 pm.
+      16 lines in `useQuickChat.ts`, and one helper (`newestMainFlowReadAt` in
+      `threading.ts`) that the page and the mini chat now share. While the mini chat's
+      conversation is on screen in it (open, and not hidden for a window capture) it is read
+      exactly as on the conversation's page. Closed or minimised it reads nothing: an answer
+      that arrives then stays new until it is seen.
+    - **Proof of that half.** `luca/read-dot` now has 13 tests. On `add3b8a47` three fail
+      (read in the mini chat; an answer that arrives while it is on screen; switching
+      agents) and ten pass; on the fix 13 of 13. On the fix: types none, check clean, 4,764
+      unit tests (one new), the build. In the browser, the lead's run of 21 files: 147
+      passed, 1 skipped, 1 failed (`luca/messaging-smoothness` "a long conversation opens at
+      its end…", on the loose list). The agent's run under load: 269 passed, 7 skipped, 5
+      failed, each passing alone.
+    - **Side by side with the old code, because loose tests failed more on the fix at
+      first.** The same tests, the same repeats, 4 workers, old and new builds in turn,
+      load 10 to 29, and once with the two builds' folders swapped. Failed of runs, new
+      against old: "a long conversation opens at its end…" 9 of 36, 11 of 36; `unread-pill`
+      "03-pill-dismissed-after-scroll" 13 of 140, 5 of 140; `luca/shell-chats-rail` "fix 1:
+      the rail scrolls…" 5 of 140, 3 of 140; `shell-place-rails` "back and forward…" 5 of
+      48, 3 of 48; `luca/conversation-prose-mini` "dark: mini chat…" 1 of 12, 3 of 12. All
+      five together: 33 of 376, 25 of 376. Each fails the same way on both. The pill test
+      is the one that leans: its first 60 runs each gave 5 and 0, and the 80 each run to
+      test exactly that gave 8 and 5. No way was found for the new code to act there: the
+      mini chat is closed in all five but the last, and closed, the new lines stop at their
+      first check (`open` starts false; the page's own hook returns what it did before; the
+      two builds have the same 544 files by name). Read as chance, with that lean written
+      down. All five go on the loose list.
+    - **Left open.** Home's Luca panel shows the same conversation and marks nothing read,
+      so an answer read only there keeps its dot (found by reading the code on November 28;
+      not built, Riley has not been asked). The project agent page marks nothing read
+      either. And a newer answer in the main flow moves the marker past an older, unopened
+      thread reply, as a newer plain message always did.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
-  "fix both"). Not yet seen in the real app: that needs the one rebuild.**
+  "fix both"). In the real app since: the second is seen fixed (November 28, "The second
+  look"); the first needs a live reply and is for Riley's walkthrough.**
   - **The mini chat stopped following a reply that grew fast** (the arrow came back and the
     rest arrived out of sight). This fix had a hole, found and closed the next night: see
     "The mini chat follows when the typing box changes height" below. Fixed in 7331fe57a, `useQuickChatTranscript.ts`: following
@@ -91,7 +195,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
 - **Messaging, measured and fixed (November 27 to 28; Riley: "make sure the visual
   messaging experience is smooth and performs properly").** On the real page in the browser
   build, Chromium only. The Mac was busy all night (load 5 to 46), so positions and counts
-  are the evidence and clock times are second-class. Not yet seen in the real app.
+  are the evidence and clock times are second-class. Not yet seen in the real app: each of
+  these fixes needs a message typed or sent, which the background passes cannot do.
   - **How a reply reaches the screen.** In small pieces, revealed a few letters at a time
     about 25 times a second, growing one row in place; only that row redraws. Finished
     paragraphs are drawn once and kept; only the unfinished end is redrawn. The "streaming
@@ -175,6 +280,11 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
       relay's time is whole seconds and a tie is broken by id. Seen in `popout-shell`
       "opening choices": the owner's choice landed above Luca's greeting, so the choices
       stayed. Old; unchanged by these fixes.
+    - The "20 new messages" pill sometimes does not show when a conversation with new
+      messages is opened on a busy Mac: `unread-pill` "03-pill-dismissed-after-scroll"
+      fails 5 of 140 runs on `add3b8a47` at 4 workers under load (0 of the first 60, 5 of
+      the next 80). Not traced. The likely place is the one look `MessageTimeline.tsx` takes two frames
+      after opening to decide whether the oldest new message is already on screen.
     - New since beta.13, by design (50c6cfaa6): a coloured phrase in view keeps moving at
       about 3 frames a second for as long as it is in view. Nothing a person sees; a little
       power. Whether it should come fully to rest is Riley's call.

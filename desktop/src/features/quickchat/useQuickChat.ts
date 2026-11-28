@@ -23,6 +23,7 @@ import {
   useSendMessageMutation,
 } from "@/features/messages/hooks";
 import { useManagedPresentations } from "@/features/messages/managedPresentationHooks";
+import { useReadWhileShown } from "@/features/channels/ui/useReadWhileShown";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { getChannelDetails, uploadMediaBytes } from "@/shared/api/tauri";
 import {
@@ -166,6 +167,14 @@ export function useQuickChat({
   const captureEpoch = React.useRef(0);
   const [capturing, setCapturing] = React.useState(false);
   const [sending, setSending] = React.useState(false);
+  // While its transcript is on screen (open, and not hidden for a capture) the
+  // mini chat reads its conversation the way the conversation page does.
+  useReadWhileShown({
+    channelId: channel?.id ?? null,
+    isMember: channel?.isMember,
+    messages: history.data,
+    shown: open && !capturing,
+  });
   const sendLock = React.useRef(false);
   const [error, setError] = React.useState<string | null>(null);
   const pendingEffort = React.useRef<{
