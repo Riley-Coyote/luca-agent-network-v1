@@ -66,7 +66,7 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   4:47 pm. It has all eight fixes. Launched at 4:51 pm; Riley answered the keychain prompt
   and it was up 45 seconds later, whole, on Luca's conversation, with one warning in its
   log, the expected "updater unavailable". **The "new" dot, seen fixed in the real app
-  (4:54 pm, one click, in the background):** with Luca's conversation open and then Home
+  (4:53 pm, one click, in the background):** with Luca's conversation open and then Home
   opened, Luca's row and the Chats button have no dot. The same move in the build of
   4:57 am brought the dot back every time ("The second look"). Not seen there yet, because
   each needs a live answer: the mini chat's part and Home's panel's part.
