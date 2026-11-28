@@ -191,6 +191,32 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
       8 on both).
     - **Left open.** A newer answer in the main flow moves the marker past an older,
       unopened thread reply, as a newer plain message always did.
+- **Found in Riley's own use (November 28, 5:03 pm): a linked Mnemos memory is dropped
+  after the Mac restarts, and nothing says so. New in beta.14 (the link is new). Not fixed.**
+  Riley said hello to Luca in the rebuilt test app after a week away. Luca answered that it
+  does not keep going between conversations and has no news. (Its first line, "Right now is
+  where I live too", answered his typo, "its right now" for "its riley now".)
+  - **What Luca had.** In the test app Luca is linked to the test memory (`lighthouse-test`,
+    since November 19). The record of its Claude Code session shows it using that memory on
+    November 19 to 21 (recall, capture, correct). The turn of the 28th opens with the
+    runtime telling it that the twelve `mnemos` tools are gone and the server has
+    disconnected. Its prompt held its founding documents and nothing remembered.
+  - **Cause.** `commands/mnemos_view.rs` keeps the linked file's device number and inode,
+    and `same_file()` needs both to match before `linked_mnemos_mind()` hands the memory
+    to the runtime (`luca/managed_mcp.rs`). macOS gives a disk its device number when it
+    is mounted. The link of November 19 recorded device 16777233; the same file (same
+    path, same inode 662115428) reads 16777231 since the restart of November 26, 11:27 pm.
+    So the check fails and no memory is attached.
+  - **Why it is silent and total.** `mnemos_linked()` does not make that check, so the app
+    still counts the resident as linked: its own notebook stays off
+    (`linked_mind_capsule()` is empty by design, "one memory, never a quiet second one")
+    and `mnemos_view_status` still reports the link. The resident runs with no memory of
+    either kind, and its instructions tell it to be honest about that.
+  - **Also on the same check:** the Mnemos place's grants (`mnemos_place/grant.rs`,
+    `session.rs`). After a restart they stop matching too. Read in the code, not tried;
+    the records made on November 27 and 28 carry the new number.
+  - **Not done.** No fix is built or approved. Unlinking and linking again would write the
+    new number and last until the next restart (not tried).
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
   "fix both"). In the real app since: the second is seen fixed (November 28, "The second
   look"); the first needs a live reply and is for Riley's walkthrough.**
