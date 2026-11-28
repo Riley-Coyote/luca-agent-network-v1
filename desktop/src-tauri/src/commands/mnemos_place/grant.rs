@@ -2,7 +2,10 @@
 //! and mind, bound to the store's file identity as the agent tab's own
 //! connection is. A moved or replaced store asks again.
 use super::session::MindKey;
-use crate::managed_agents::storage::atomic_write_json_restricted;
+use crate::{
+    commands::mnemos_view::identity::{self, FileId},
+    managed_agents::storage::atomic_write_json_restricted,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -21,6 +24,9 @@ struct Grant {
     file: PathBuf,
     device: u64,
     inode: u64,
+    /// When the file was made; none in records from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    birth: Option<std::time::SystemTime>,
 }
 
 /// What the owner has said about showing a mind here.
@@ -59,8 +65,17 @@ pub(crate) fn answer(base: &Path, owner: &str, key: &MindKey) -> Answer {
         return Answer::Unasked;
     };
     match load(&path) {
-        Some(g) if g.owner == owner && g.mind == key.agent => {
-            if g.file == key.file && g.device == key.device && g.inode == key.inode {
+        Some(mut g) if g.owner == owner && g.mind == key.agent => {
+            let mut id = FileId {
+                device: g.device,
+                inode: g.inode,
+                birth: g.birth,
+            };
+            if identity::carry_over(&g.file, &mut id) {
+                g.birth = id.birth;
+                let _ = write(&path, &g);
+            }
+            if g.file == key.file && id.matches(&key.id()) {
                 Answer::Shown
             } else {
                 Answer::Changed
@@ -79,10 +94,15 @@ pub(crate) fn remember(base: &Path, owner: &str, key: &MindKey) -> Result<(), St
         file: key.file.clone(),
         device: key.device,
         inode: key.inode,
+        birth: key.birth,
     };
+    write(&path, &grant)
+}
+
+fn write(path: &Path, grant: &Grant) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
-    let bytes = serde_json::to_vec(&grant).map_err(|_| UNAVAILABLE)?;
-    atomic_write_json_restricted(&path, &bytes).map_err(|_| UNAVAILABLE.into())
+    let bytes = serde_json::to_vec(grant).map_err(|_| UNAVAILABLE)?;
+    atomic_write_json_restricted(path, &bytes).map_err(|_| UNAVAILABLE.into())
 }
 
 fn load(path: &Path) -> Option<Grant> {

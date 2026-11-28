@@ -437,19 +437,18 @@ fn serve(
         );
         // A resident linked to a Mnemos mind wakes as that mind, from its own
         // memory: Polyphonic's capsule orientation would be a second identity.
-        let capsule = if crate::commands::mnemos_linked(
+        let capsule = match crate::commands::mnemos_link(
             &app,
             request.owner_pubkey.as_str(),
             request.resident_pubkey.as_str(),
         ) {
-            linked_mind_capsule()
-        } else {
-            load_capsule_context(
+            Some(reachable) => linked_mind_capsule(reachable),
+            None => load_capsule_context(
                 &state,
                 &request.owner_pubkey,
                 &request.resident_pubkey,
                 remaining.clamp(1, MAX_CAPSULE_LOAD_MILLIS),
-            )
+            ),
         };
         let delivery_trigger = intent.trigger_event_id.clone();
         let delivery_resident = intent.resident_pubkey.clone();
@@ -1219,12 +1218,40 @@ fn capsule_layer_status(status: ContinuityLayerStatusV1) -> ContinuityLayerMater
     })
 }
 
+/// What a linked resident is told when its memory can't be reached.
+const UNREACHABLE_MEMORY: &str = "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none.";
+
 /// The capsule layer for a resident linked to a Mnemos mind: present, and
-/// empty by design.
-fn linked_mind_capsule() -> CapsuleContextV1 {
+/// empty by design while the mind can be reached. When it can't, the layer
+/// is unavailable and carries one identity line saying so, and nothing else.
+fn linked_mind_capsule(reachable: bool) -> CapsuleContextV1 {
+    use sha2::{Digest, Sha256};
+    let told = || {
+        Some(luca_protocol::ContinuityWakeItemV1 {
+            item_id: OpaqueId::parse("linked-memory-unreachable").ok()?,
+            record_kind: OpaqueId::parse("identity").ok()?,
+            author_kind: OpaqueId::parse("system").ok()?,
+            body: UNREACHABLE_MEMORY.to_owned(),
+            source_event_ids: Vec::new(),
+            provenance_refs: vec![Sha256Ref::parse(format!(
+                "sha256:{}",
+                hex::encode(Sha256::digest(UNREACHABLE_MEMORY))
+            ))
+            .ok()?],
+        })
+        .filter(|item| item.validate().is_ok())
+    };
     CapsuleContextV1 {
-        layer: capsule_layer_status(ContinuityLayerStatusV1::Empty),
-        identity_orientation: Vec::new(),
+        layer: capsule_layer_status(if reachable {
+            ContinuityLayerStatusV1::Empty
+        } else {
+            ContinuityLayerStatusV1::Unavailable
+        }),
+        identity_orientation: if reachable {
+            Vec::new()
+        } else {
+            told().into_iter().collect()
+        },
         relationship_orientation: Vec::new(),
     }
 }
@@ -1453,6 +1480,28 @@ mod tests {
     use nostr::{EventBuilder, Keys, Kind, Tag, Timestamp};
 
     use super::*;
+
+    /// (f) A linked resident whose memory can't be reached is told so, in
+    /// one identity line and nothing else. (g) Reachable, it hears nothing.
+    #[test]
+    fn a_linked_mind_that_cannot_be_reached_says_so_once() {
+        let told = linked_mind_capsule(false);
+        assert!(format!("{:?}", told.layer).contains("status: Unavailable"));
+        assert!(told.relationship_orientation.is_empty());
+        let [line] = told.identity_orientation.as_slice() else {
+            panic!("one identity line");
+        };
+        assert!(line.validate().is_ok());
+        assert_eq!(line.record_kind.as_str(), "identity");
+        assert_eq!(
+            line.body,
+            "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none."
+        );
+        let reachable = linked_mind_capsule(true);
+        assert!(format!("{:?}", reachable.layer).contains("status: Empty"));
+        assert!(reachable.identity_orientation.is_empty());
+        assert!(reachable.relationship_orientation.is_empty());
+    }
 
     struct ActiveDispatchFixture {
         _temp: tempfile::TempDir,

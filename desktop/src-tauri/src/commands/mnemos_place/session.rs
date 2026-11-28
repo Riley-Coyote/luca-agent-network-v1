@@ -10,6 +10,7 @@
 //! names are the only ones sent after. An older one refuses the flags, and
 //! is opened as before, for the first eight commands.
 use super::wire::{self, Answered, Exchange, Greeting, Hello, Refusal};
+use crate::commands::mnemos_view::identity::{self, FileId};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -40,31 +41,47 @@ pub(crate) struct Spawn {
 }
 
 /// A mind's store, and the file it was when it was opened.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct MindKey {
     pub(crate) agent: String,
     pub(crate) file: PathBuf,
     pub(crate) device: u64,
     pub(crate) inode: u64,
+    pub(crate) birth: Option<std::time::SystemTime>,
 }
 
 impl MindKey {
     /// The key for the store at `file`, followed to its real path.
     pub(crate) fn of(agent: &str, file: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let file = file.canonicalize().ok()?;
-        let meta = std::fs::metadata(&file).ok()?;
-        meta.is_file().then(|| Self {
+        let (file, id) = FileId::of(file)?;
+        Some(Self {
             agent: agent.to_owned(),
             file,
-            device: meta.dev(),
-            inode: meta.ino(),
+            device: id.device,
+            inode: id.inode,
+            birth: id.birth,
         })
+    }
+
+    /// The file it was, as the one shared rule reads it.
+    pub(crate) fn id(&self) -> FileId {
+        FileId {
+            device: self.device,
+            inode: self.inode,
+            birth: self.birth,
+        }
     }
 
     /// Whether the store is still the same file, at the same path.
     pub(crate) fn same_file(&self) -> bool {
-        Self::of(&self.agent, &self.file).is_some_and(|now| now == *self)
+        identity::still(&self.file, &self.id())
+    }
+}
+
+/// The same mind, in the same file.
+impl PartialEq for MindKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.agent == other.agent && self.file == other.file && self.id().matches(&other.id())
     }
 }
 

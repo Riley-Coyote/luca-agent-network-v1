@@ -28,7 +28,9 @@ async function openView(
     | "disconnected"
     | "damaged"
     | "linkable"
-    | "no-mnemos",
+    | "no-mnemos"
+    | "linked"
+    | "unreachable",
 ) {
   await page.addInitScript(
     ({ subject, key, state }) => {
@@ -38,9 +40,14 @@ async function openView(
       const probe: Probe["memoryProbe"] = { calls: [], reads: [] };
       win.memoryProbe = probe;
       let delegate: Call | undefined;
+      const wasLinked = state === "linked" || state === "unreachable";
       let grant =
-        state === "connected" || state === "damaged" ? "exact-grant" : null;
-      let linked = false;
+        state === "connected" || state === "damaged"
+          ? "exact-grant"
+          : wasLinked
+            ? "linked-grant"
+            : null;
+      let linked = wasLinked;
       let mind = "wren";
       window.localStorage.setItem(key, JSON.stringify({ "shell-frame": true }));
       // Install before the real test bridge; all other app commands pass through.
@@ -91,7 +98,8 @@ async function openView(
                 scope: grant ? scope : null,
                 readerReady: state !== "missing",
                 linked,
-                mnemosReady: state === "linkable",
+                reachable: linked && state !== "unreachable",
+                mnemosReady: state === "linkable" || wasLinked,
               };
             if (cmd === "mnemos_minds") {
               if (state !== "linkable") throw Error("no Mnemos to list");
@@ -409,4 +417,34 @@ test("without Mnemos on the Mac the tab says so plainly", async ({ page }) => {
       ),
     ),
   ).toBe(false);
+});
+
+test.describe("a linked memory its file no longer matches", () => {
+  test.use({ deviceScaleFactor: 2 });
+  for (const state of ["unreachable", "linked"] as const)
+    test(`says so only when it can't be reached (${state})`, async ({
+      page,
+    }, testInfo) => {
+      const view = await openView(page, state);
+      const memory = view.getByRole("region", { name: "Memory", exact: true });
+      await expect(memory.getByText("Linked", { exact: true })).toBeVisible();
+      const line = memory.getByText(
+        "Luca can’t reach this memory right now. Its file has moved or been replaced since it was linked. Unlink it and link it again.",
+      );
+      const usual = memory.getByText(
+        "Luca remembers with this memory, here and in your other apps.",
+      );
+      if (state === "unreachable") {
+        await expect(line).toBeVisible();
+        await expect(usual).toHaveCount(0);
+      } else {
+        await expect(usual).toBeVisible();
+        await expect(line).toHaveCount(0);
+      }
+      await view.locator("summary").click();
+      await expect(
+        view.getByRole("button", { name: "Unlink", exact: true }),
+      ).toBeVisible();
+      await view.screenshot({ path: testInfo.outputPath(`${state}.png`) });
+    });
 });

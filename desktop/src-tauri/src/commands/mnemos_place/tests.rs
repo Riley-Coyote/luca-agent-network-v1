@@ -988,3 +988,27 @@ async fn the_real_interface_writes_as_the_person_under_an_agents_environment() {
     assert!(counts.archived >= 1, "let go is archived, not deleted");
     place.end().await;
 }
+
+/// (h) A grant made before a restart renumbered the disk still matches, and
+/// the open mind's key is still the same file; a replaced store never is.
+#[test]
+fn a_shown_mind_stays_shown_when_the_disk_is_renumbered() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("app");
+    let db = dir.path().join("wren.db");
+    std::fs::write(&db, b"made-up store").unwrap();
+    let key = MindKey::of("wren", &db).unwrap();
+    let owner = "a".repeat(64);
+    let mut before = key.clone();
+    before.device ^= 1;
+    grant::remember(&base, &owner, &before).unwrap();
+    assert_eq!(grant::answer(&base, &owner, &key), Answer::Shown);
+    assert!(before.same_file());
+
+    let other = dir.path().join("other.db");
+    std::fs::write(&other, b"another store").unwrap();
+    std::fs::rename(&other, &db).unwrap();
+    let replaced = MindKey::of("wren", &db).unwrap();
+    assert_eq!(grant::answer(&base, &owner, &replaced), Answer::Changed);
+    assert!(!before.same_file());
+}
