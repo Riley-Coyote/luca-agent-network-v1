@@ -44,10 +44,9 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   and its three agent programs with it within seconds.
   **Rebuilt again on November 28 at 4:57 am** (Riley's "fix both" covered one more build):
   the release line at `c2592e01e` plus the same two files (4525266a7), unsigned, after the
-  build of the 27th was stopped. Not launched. It will ask for the keychain once, and a launch
-  left waiting at that prompt for hours came up blank last time, so it is opened when Riley
-  is at the Mac. Until then no test app is running, and none of the five fixes has been seen
-  in the real app.
+  build of the 27th was stopped. **Launched on November 28 at 1:11 pm** on Riley's "Open it",
+  the same build, no rebuild. It waited at the keychain prompt for about a minute and then
+  came up whole, not blank. What was looked at in it is "The second look" below.
 - **The hands-on pass (November 27, 11:35 to 11:45 am), by clicks only, in the background.**
   Looked at and working: Home; Settings, every section; Classic layout switched on and off
   again; a conversation with history; the mini chat (it opens where it was left, the "Newest
@@ -61,8 +60,42 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   Riley's walkthrough.
   One thing to know when testing in the background: a window that is fully covered pauses its
   motion, so the lit row in a list can look stuck. With part of the window in view it follows.
+- **The second look (November 28, 1:13 to 1:19 pm), the rebuilt app, by clicks only, in the
+  background.** This is the app's own engine (WebKit), which none of the browser tests ran.
+  - **Seen working.** The conversation with history opens at its end, its coloured phrases
+    in colour, there and in the mini chat. **The Activity page shows those phrases as plain
+    words** ("The update worked. The Ghost app project is created…", the row that showed
+    `[The update worked.](ink:hope?land)` on the 27th): a4b5a8608, seen in the real app. The
+    mini chat opens where it was left and stays there (looked at twice, and across a change
+    of page); the "Newest message" arrow jumps to the end and goes away; scrolling up brings
+    the arrow back; closed at the end, it opens at the end. Home and Activity draw. The
+    app's log for the launch has one warning, the expected "updater unavailable", and no
+    error.
+  - **Still not seen in the real app, because each needs typing or sending:** the mini chat
+    following a fast reply and a typing box that changes height (7331fe57a, 6895870e4);
+    half-written formatting waiting while a reply is written (14f626e25, 8911274d5); a sent
+    message keeping its row (124af8202). For Riley's walkthrough, with the question card and
+    the Mnemos place.
+  - **Seen once, not explained.** The first time the mini chat was opened after the launch
+    it showed the place it was left on the 27th, one message short of the end, with the
+    arrow. Some time in the next 70 seconds it was at the end with no arrow, and no click of
+    this pass had landed on it (the one click aimed at the arrow was refused because the
+    arrow was already gone). Riley was at the Mac, so it may have been his click. It did not
+    happen in three more openings. Not traced.
+  - **A "new" dot on Luca's row with nothing new. Older than these fixes.** With another
+    page open, Luca's row and the Chats button show the dot; opening the conversation clears
+    it; leaving brings it back. A picture from the pass of the 27th (11:35 am, before any of
+    the five fixes) shows the same dot. Likely cause, read from the code and the test store
+    and not proven by a run: opening a conversation marks it read only up to the newest
+    message that is not a reply (`useActiveChannelReadSync.ts`, `topLevelOnly`, upstream's
+    rule for threads), and every answer of Luca's is stored as a reply to the message it
+    answers (`e:reply` and `broadcast` on its last four answers in this store), so its
+    latest answer stays unread until Esc, "mark as read" or the owner's next message.
+    Whether it shows in everyday use with the window in front is not known: both passes
+    were in the background. Not changed; it is outside what Riley asked for.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
-  "fix both"). Not yet seen in the real app: that needs the one rebuild.**
+  "fix both"). In the real app since: the second is seen fixed (November 28, "The second
+  look"); the first needs a live reply and is for Riley's walkthrough.**
   - **The mini chat stopped following a reply that grew fast** (the arrow came back and the
     rest arrived out of sight). This fix had a hole, found and closed the next night: see
     "The mini chat follows when the typing box changes height" below. Fixed in 7331fe57a, `useQuickChatTranscript.ts`: following
@@ -97,7 +130,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
 - **Messaging, measured and fixed (November 27 to 28; Riley: "make sure the visual
   messaging experience is smooth and performs properly").** On the real page in the browser
   build, Chromium only. The Mac was busy all night (load 5 to 46), so positions and counts
-  are the evidence and clock times are second-class. Not yet seen in the real app.
+  are the evidence and clock times are second-class. Not yet seen in the real app: each of
+  these fixes needs a message typed or sent, which the background passes cannot do.
   - **How a reply reaches the screen.** In small pieces, revealed a few letters at a time
     about 25 times a second, growing one row in place; only that row redraws. Finished
     paragraphs are drawn once and kept; only the unfinished end is redrawn. The "streaming
