@@ -82,17 +82,44 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
     this pass had landed on it (the one click aimed at the arrow was refused because the
     arrow was already gone). Riley was at the Mac, so it may have been his click. It did not
     happen in three more openings. Not traced.
-  - **A "new" dot on Luca's row with nothing new. Older than these fixes.** With another
-    page open, Luca's row and the Chats button show the dot; opening the conversation clears
-    it; leaving brings it back. A picture from the pass of the 27th (11:35 am, before any of
-    the five fixes) shows the same dot. Likely cause, read from the code and the test store
-    and not proven by a run: opening a conversation marks it read only up to the newest
-    message that is not a reply (`useActiveChannelReadSync.ts`, `topLevelOnly`, upstream's
-    rule for threads), and every answer of Luca's is stored as a reply to the message it
-    answers (`e:reply` and `broadcast` on its last four answers in this store), so its
-    latest answer stays unread until Esc, "mark as read" or the owner's next message.
-    Whether it shows in everyday use with the window in front is not known: both passes
-    were in the background. Not changed; it is outside what Riley asked for.
+  - **A "new" dot on Luca's row with nothing new. Older than beta.14, proven, and its fix
+    waits on Riley (WP-60, November 28; Riley: "Look into it").** With another page open,
+    Luca's row and the Chats button show the dot; opening the conversation clears it;
+    leaving brings it back. A picture from the pass of the 27th (11:35 am, before any of the
+    five fixes) shows the same dot.
+    - **Real, with the window in front.** In the browser build, after an agent's answer has
+      been read and the conversation left, the dot is on the agent's row and on Chats, and
+      the app's badge count is one higher. The same when the answer arrives while the
+      conversation is open, when it is already there at startup, in a project's room, and
+      with the page hidden and unfocused: the background made no difference.
+    - **Cause.** Every answer an agent gives in the main flow is stored as a reply to the
+      message it answers, marked to show in the conversation (`broadcast`, written in
+      `managed_message_event.rs`). The unread side counts such a reply as part of the
+      conversation. Opening the conversation marked it read only up to the newest message
+      with no parent (`useActiveChannelReadSync.ts`), which is the owner's own, so the
+      answer stayed unread until Esc, "mark as read" or the owner's next message. The files
+      that decide this have no difference from `v0.5.0-beta.13`, so beta.13 does the same
+      (by comparison; beta.13 was not built).
+    - **The fix is NOT on the release line:** branch `claude/wp60-read-dot`, 90998d73a. 26
+      lines added and 16 removed in three files. Both sides now use one rule for what is in
+      the main flow (`isThreadReply` and `findNewestMainFlowMessage` in `threading.ts`). The
+      pop-out window and project rooms go through the same hook. A reply that lives only in
+      a thread is still not absorbed by viewing its room. No migration: a stuck dot clears
+      the next time its conversation is opened.
+    - **Proof, the agent's and then the lead's own run.** The new spec `luca/read-dot`, 8
+      tests: on `73b08dc13` five fail (live, from history, project room, pop-out, hidden)
+      and the three others pass; on the fix 8 of 8, and 40 of 40 over five runs. On the fix:
+      types none, check clean, 4,763 unit tests (three new), the build, and the specs for
+      unread marks, badges, threads, the chats list and the pop-out (the agent's run of 24
+      files: 153 passed, 3 skipped, none failed; the lead's run of 13: 78 passed, 1 skipped,
+      1 failed once, `channels` "still offers a separate group DM…", which typed into the
+      message box before it was ready and passes alone 6 of 6 on the fix and 6 of 6 on
+      `73b08dc13`). The pop-out is proven up to the read it asks the main window for; the
+      main window acting on it needs the real app.
+    - **Left open.** The mini chat marks nothing read: an answer read only there leaves the
+      dot on the row until the conversation is opened (the spec records this as it is
+      today). And a newer answer in the main flow now moves the marker past an older,
+      unopened thread reply, as a newer plain message always did.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
   "fix both"). In the real app since: the second is seen fixed (November 28, "The second
   look"); the first needs a live reply and is for Riley's walkthrough.**
