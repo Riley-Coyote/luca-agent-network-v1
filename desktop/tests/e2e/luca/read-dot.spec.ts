@@ -755,6 +755,99 @@ test("7e mini chat: a reply that lives only in a thread keeps its dot", async ({
   expect(after.app_badge_count).toBe(baseBadge + 1);
 });
 
+// Home's Luca panel (stage 3): a second view of Luca's own DM.
+
+/** Luca's DM, the one Home's panel and Luca's row both show. */
+const lucaDmId = (page: Page) =>
+  page.evaluate(
+    async (luca) =>
+      (
+        (await window.__BUZZ_E2E_INVOKE_MOCK_COMMAND__?.("open_dm", {
+          pubkeys: [luca],
+        })) as { id: string }
+      ).id,
+    LUCA,
+  );
+
+/** The owner asks from Home's composer; returns the owner's event id. */
+async function askOnHome(page: Page, channelId: string, text: string) {
+  const home = page.getByTestId("message-composer");
+  await home.locator('[contenteditable="true"]').first().fill(text);
+  await home.getByTestId("send-message").click();
+  await expect(
+    page.locator(".pf-home-luca .pf-home-chat-turn").filter({ hasText: text }),
+  ).toBeVisible();
+  const ownerId = await page.evaluate(
+    ({ channelId, text }) =>
+      (
+        (window.__BUZZ_E2E_QUERY_CLIENT__?.getQueryData([
+          "channel-messages",
+          channelId,
+        ]) ?? []) as Array<{ id: string; content: string }>
+      ).find((event) => event.content.startsWith(text))?.id ?? null,
+    { channelId, text },
+  );
+  if (!ownerId) throw new Error("Expected the owner's event on Home.");
+  return ownerId;
+}
+
+test("8a Home: an answer asked for and read in Luca's panel is read", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  const dm = await lucaDmId(page);
+  const ownerId = await askOnHome(page, dm, "What is on today?");
+  await answerIn(page, dm, ownerId, LUCA, "Two reviews and a call.");
+  await expect(page.locator(".pf-home-luca")).toContainText(
+    "Two reviews and a call.",
+  );
+  await page.waitForTimeout(1_500);
+  const open = await observe(page, dm, "rail-home-luca");
+  await page.getByRole("button", { name: "Close Luca conversation" }).click();
+  await page.waitForTimeout(1_000);
+  const closed = await observe(page, dm, "rail-home-luca");
+  await still(page, "home-panel-after-reading");
+  record("home_panel", { baseBadge, dm, open, closed });
+  expect(open.row_dot).toBe(false);
+  expect(closed.row_dot).toBe(false);
+  expect(closed.chats_dot).toBe(false);
+  expect(closed.app_badge_count).toBe(baseBadge);
+});
+
+test("8b Home: an answer that arrives while the panel is the closed bar stays new", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  const dm = await lucaDmId(page);
+  const ownerId = await askOnHome(page, dm, "Tell me later.");
+  await page.getByRole("button", { name: "Close Luca conversation" }).click();
+  await expect(page.locator(".pf-home-luca")).toHaveCount(0);
+  await answerIn(page, dm, ownerId, LUCA, "Here is later.");
+  await page.waitForTimeout(1_500);
+  const bar = await observe(page, dm, "rail-home-luca");
+  record("home_bar", { baseBadge, bar });
+  expect(bar.row_dot).toBe(true);
+  expect(bar.chats_dot).toBe(true);
+  expect(bar.app_badge_count).toBe(baseBadge + 1);
+});
+
+test("8c Home: an answer that arrives after leaving Home with the panel open stays new", async ({
+  page,
+}) => {
+  const baseBadge = await boot(page);
+  const dm = await lucaDmId(page);
+  const ownerId = await askOnHome(page, dm, "Ping me when done.");
+  await page.getByTestId("open-agents-view").click();
+  await expect(page.locator(".pf-home-luca")).toHaveCount(0);
+  await answerIn(page, dm, ownerId, LUCA, "Done.");
+  await page.waitForTimeout(1_500);
+  const away = await observe(page, dm, "rail-home-luca");
+  record("home_left", { baseBadge, away });
+  // Away from Chats the rail is another place's, so Chats and the badge say it.
+  expect(away.chats_dot).toBe(true);
+  expect(away.app_badge_count).toBe(baseBadge + 1);
+});
+
 test("6 hidden: the history case with the window hidden and unfocused", async ({
   page,
 }) => {

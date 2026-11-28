@@ -4,6 +4,7 @@ import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { useManagedAgentsQuery } from "@/features/agents/hooks";
 import { useConversationPresentation } from "@/features/channels/ui/useConversationPresentation";
+import { useReadWhileShown } from "@/features/channels/ui/useReadWhileShown";
 import { useResidentStopControl } from "@/features/channels/ui/useResidentStopControl";
 import {
   useChannelMessagesQuery,
@@ -32,6 +33,14 @@ export function useHomeConversation(
   const channel = open ? companion.channel : null;
   const history = useChannelMessagesQuery(channel);
   useChannelSubscription(channel, { markVisible: false });
+  // Open, the panel shows Luca's conversation, so it reads it; the closed bar
+  // and a Home that is not on screen (unmounted) read nothing.
+  useReadWhileShown({
+    channelId: channel?.id ?? null,
+    isMember: channel?.isMember,
+    messages: history.data,
+    shown: open,
+  });
   const streams = useManagedPresentations(channel?.id ?? null);
   const relay = useRelaySelfQuery(channel !== null).data;
   const agents = useManagedAgentsQuery();

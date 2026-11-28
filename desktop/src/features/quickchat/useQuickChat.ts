@@ -23,8 +23,7 @@ import {
   useSendMessageMutation,
 } from "@/features/messages/hooks";
 import { useManagedPresentations } from "@/features/messages/managedPresentationHooks";
-import { newestMainFlowReadAt } from "@/features/messages/lib/threading";
-import { useAppShell } from "@/app/AppShellContext";
+import { useReadWhileShown } from "@/features/channels/ui/useReadWhileShown";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { getChannelDetails, uploadMediaBytes } from "@/shared/api/tauri";
 import {
@@ -170,18 +169,12 @@ export function useQuickChat({
   const [sending, setSending] = React.useState(false);
   // While its transcript is on screen (open, and not hidden for a capture) the
   // mini chat reads its conversation the way the conversation page does.
-  const { markChannelRead } = useAppShell();
-  const readAt = React.useMemo(
-    () => newestMainFlowReadAt(history.data ?? []),
-    [history.data],
-  );
-  const onScreen = open && !capturing;
-  const readChannelId = channel?.id ?? null;
-  const isMember = channel?.isMember;
-  React.useEffect(() => {
-    if (!onScreen || !readChannelId || isMember === false) return;
-    markChannelRead(readChannelId, readAt, { topLevelOnly: true });
-  }, [onScreen, readChannelId, isMember, readAt, markChannelRead]);
+  useReadWhileShown({
+    channelId: channel?.id ?? null,
+    isMember: channel?.isMember,
+    messages: history.data,
+    shown: open && !capturing,
+  });
   const sendLock = React.useRef(false);
   const [error, setError] = React.useState<string | null>(null);
   const pendingEffort = React.useRef<{
