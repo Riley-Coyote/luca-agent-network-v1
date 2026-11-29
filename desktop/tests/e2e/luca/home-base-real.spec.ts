@@ -400,7 +400,10 @@ async function controlLists(page: Page, lists: Lists) {
                 ? `listen ${(rest[0] as { event?: string } | undefined)?.event}`
                 : command === "plugin:websocket|send" && recordRead(rest[0])
                   ? "signed record"
-                  : String(command);
+                  : // Each app's session list on its own (WP-69 round 6).
+                    command === "list_harness_sessions"
+                    ? `list_harness_sessions ${(rest[0] as { runtimeFamily?: string } | undefined)?.runtimeFamily}`
+                    : String(command);
             calls[name] = (calls[name] ?? 0) + 1;
             const call = () => inner(command, ...rest);
             if (failing.has(name))
@@ -6140,6 +6143,203 @@ test("WP-69 round 5: a focused name in the sentence is its plate and a line unde
     await context.close();
   }
   measure("wp69r5-focus-mark", seen);
+});
+
+/** When Home opened: when it set its own second, as it first drew (the
+ *  boot's `second`). */
+const homeOpened = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as Window & { __HOME_SECOND__?: number[] })
+        .__HOME_SECOND__?.[0] ?? null,
+  );
+
+/** Round 6's silent reads: each part's own line at eight seconds, Try again
+ *  asks again, the read answers, the part fills, focus as for a failed
+ *  read. */
+const SILENT_PARTS: Array<{
+  name: string;
+  command: string;
+  words: string;
+  /** What the part shows once the read answers. */
+  filled: (page: Page) => Locator;
+  focus: { bar?: boolean; row?: number; section?: string };
+  /** Luca's own chat opened first, as the harness tests do. */
+  settle?: boolean;
+}> = [
+  {
+    name: "the conversation list",
+    command: "get_channels",
+    words: "Conversations could not be loaded.",
+    filled: (page) => page.locator("[data-place='conversation']").first(),
+    focus: { row: 0, section: "Where you left off" },
+  },
+  {
+    name: "On this Mac",
+    command: "list_runtime_connection_status",
+    words: "The tools on this Mac could not be checked.",
+    filled: (page) => page.locator(".pf-home-base-mac").first(),
+    // Nothing follows it: the message bar.
+    focus: { bar: true },
+  },
+  {
+    name: "Codex's session list",
+    command: "list_harness_sessions codex",
+    words: "Codex sessions could not be loaded.",
+    // A Codex session among the places, which only its list can bring.
+    filled: (page) =>
+      page.locator("[data-part='left-off'] [aria-label*='in Codex']").first(),
+    focus: { row: 0, section: "Where you left off" },
+    settle: true,
+  },
+];
+
+for (const part of SILENT_PARTS)
+  test(`WP-69 round 6: ${part.name} silent: its line at eight seconds, Try again asks again, it answers, the part fills`, async ({
+    browser,
+  }) => {
+    const { context, errors, page } = await boot(browser, {
+      never: [part.command],
+      second: true,
+    });
+    // The session lists are read once Luca's own chat is known.
+    if (part.settle) await settle(page);
+    const line = page.locator(".pf-home-base-failed", { hasText: part.words });
+    await expect(line).toBeVisible({ timeout: 15_000 });
+    const lineAt = await page.evaluate(() => performance.now());
+    const opened = await homeOpened(page);
+    await expect(line).toHaveText(`${part.words} Try again`);
+    const asked = await pressWhileSilent(page, line, part.command);
+    // Still silent: the line stays, and can be pressed again.
+    await expect(line).toBeVisible();
+    await answerNow(page, [part.command]);
+    await expect(line).toHaveCount(0, { timeout: 15_000 });
+    await expect(part.filled(page)).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(500);
+    const focus = await whereFocusIs(page);
+    const left = await page
+      .locator("[data-part='left-off']")
+      .evaluate((el) => (el as HTMLElement).innerText)
+      .catch(() => null);
+    measure(`wp69r6-silent-${part.command.replace(/\W+/g, "-")}`, {
+      asked,
+      focus,
+      left,
+      lineAfterOpened: opened === null ? null : Math.round(lineAt - opened),
+    });
+    expect(opened).not.toBeNull();
+    expect(lineAt - (opened ?? 0)).toBeGreaterThanOrEqual(7900);
+    expect(asked).toBeGreaterThanOrEqual(1);
+    if (part.focus.bar) expect(focus.bar).toBe(true);
+    else {
+      expect(focus.section).toBe(part.focus.section);
+      expect(focus.row).toBe(part.focus.row);
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+test("WP-69 round 6: Luca not set up: the session lists are never read, and no line comes for them in twenty seconds", async ({
+  browser,
+}) => {
+  const commands = [
+    "list_harness_sessions claude_code",
+    "list_harness_sessions codex",
+  ];
+  const { context, errors, page } = await boot(browser, {
+    // Luca is there, but not as Polyphonic's own Luca.
+    agents: AGENTS.map((agent) =>
+      agent.pubkey === LUCA
+        ? { name: agent.name, pubkey: agent.pubkey, status: agent.status }
+        : agent,
+    ),
+    never: commands,
+    second: true,
+  });
+  // Its chat opened as the harness tests do: with Luca set up, this is what
+  // has the session lists read.
+  await settle(page);
+  await expect(page.locator("[data-place='conversation']").first()).toBeVisible(
+    { timeout: 15_000 },
+  );
+  const opened = await homeOpened(page);
+  await page.waitForTimeout(20_000);
+  const waited = await page.evaluate(() => performance.now());
+  const lines = await page
+    .locator(".pf-home-base-failed")
+    .evaluateAll((all) => all.map((el) => el.textContent));
+  const reads = await Promise.all(
+    commands.map((command) => timesRead(page, command)),
+  );
+  measure("wp69r6-never-asked", {
+    lines,
+    reads,
+    waitedAfterOpened: opened === null ? null : Math.round(waited - opened),
+  });
+  expect(waited - (opened ?? waited)).toBeGreaterThanOrEqual(20_000);
+  expect(reads).toEqual([0, 0]);
+  expect(lines.filter((text) => /sessions/.test(text ?? ""))).toEqual([]);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 6: a conversation list that answers by itself at ten seconds: its line at eight, gone at ten, the part drawn", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    never: ["get_channels"],
+    second: true,
+  });
+  const line = page.locator(".pf-home-base-failed", {
+    hasText: "Conversations could not be loaded.",
+  });
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  const lineAt = await page.evaluate(() => performance.now());
+  const opened = (await homeOpened(page)) ?? lineAt;
+  // It answers by itself, ten seconds after Home opened: no Try again.
+  const wait = opened + 10_000 - (await page.evaluate(() => performance.now()));
+  if (wait > 0) await page.waitForTimeout(wait);
+  const answeredAt = await page.evaluate(() => performance.now());
+  await answerNow(page, ["get_channels"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  const goneAt = await page.evaluate(() => performance.now());
+  await expect(
+    page.locator("[data-place='conversation']").first(),
+  ).toBeVisible();
+  measure("wp69r6-late-answer", {
+    answeredAfterOpened: Math.round(answeredAt - opened),
+    goneAfterOpened: Math.round(goneAt - opened),
+    lineAfterOpened: Math.round(lineAt - opened),
+  });
+  expect(lineAt - opened).toBeGreaterThanOrEqual(7900);
+  expect(lineAt - opened).toBeLessThan(10_000);
+  expect(answeredAt - opened).toBeGreaterThanOrEqual(10_000);
+  expect(goneAt - answeredAt).toBeLessThan(2000);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 6: the still: Home with Where you left off's line showing (1280, dark)", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    never: ["get_channels"],
+  });
+  const line = page.locator(".pf-home-base-failed", {
+    hasText: "Conversations could not be loaded.",
+  });
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  await page.mouse.move(2, 790);
+  await waitForAnimations(page);
+  measure(
+    "wp69r6-still",
+    await still(
+      page,
+      path.join(SHOTS, "wp69r6-left-off-not-loaded-1280-dark.png"),
+    ),
+  );
+  expect(errors).toEqual([]);
+  await context.close();
 });
 
 test("WP-69 round 3 (report only): Waiting on you's Try again on a list silent eight seconds", async ({
