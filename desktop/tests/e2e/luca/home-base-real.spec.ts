@@ -373,6 +373,33 @@ async function controlLists(page: Page, lists: Lists) {
   }, lists);
 }
 
+/** When Home sets its own second, read on the clock that second runs on
+ *  (WP-68 round 4). As it first draws, Home sets its eight seconds and then
+ *  its one second, one straight after the other: each time a one second
+ *  follows an eight, the clock is read as it is set. Reading it brings
+ *  Playwright's clock up to the real time first, so the second runs from
+ *  the moment it was set, as a browser's own does, and no load can come
+ *  between the two. */
+async function keepHomeSecond(page: Page) {
+  await page.addInitScript(() => {
+    const seconds: number[] = [];
+    (window as Window & { __HOME_SECOND__?: number[] }).__HOME_SECOND__ =
+      seconds;
+    const set = window.setTimeout.bind(window);
+    let last: number | undefined;
+    window.setTimeout = ((
+      handler: TimerHandler,
+      timeout?: number,
+      ...rest: unknown[]
+    ) => {
+      const at = performance.now();
+      if (timeout === 1000 && last === 8000) seconds.push(at);
+      last = timeout;
+      return set(handler, timeout, ...rest);
+    }) as typeof window.setTimeout;
+  });
+}
+
 type Boot = Lists & {
   agents?: typeof AGENTS;
   fixture?: HarnessDashboardFixture | null;
@@ -389,6 +416,8 @@ type Boot = Lists & {
     isAgent?: boolean;
     pubkey: string;
   }[];
+  /** Keep when Home sets its own second (WP-68 round 4). */
+  second?: boolean;
   waiting?: Record<string, unknown>;
   /** Keep what Home does as it arrives (WP-68). */
   watch?: boolean;
@@ -407,6 +436,7 @@ async function boot(
     name,
     never,
     profiles,
+    second = false,
     start = "/dashboard",
     waiting = WAITING,
     watch = false,
@@ -428,6 +458,7 @@ async function boot(
   });
   if (hold || fail || never) await controlLists(page, { fail, hold, never });
   if (watch) await watchArrival(page);
+  if (second) await keepHomeSecond(page);
   if (name)
     await page.addInitScript((name: string) => {
       let invoke: Mock | undefined;
@@ -1153,6 +1184,7 @@ test("arriving: the day, Now and the greeting at once, the rest together, nothin
   // late answer moves nothing above it.
   const { context, page } = await boot(browser, {
     hold: { list_runtime_connection_status: 2500 },
+    second: true,
   });
   await expect(page.locator(".pf-home-base-sentence")).toBeVisible();
   const boxes = () =>
@@ -1176,20 +1208,31 @@ test("arriving: the day, Now and the greeting at once, the rest together, nothin
     page.locator("[data-place='conversation']").first(),
   ).toBeVisible();
   const late = await boxes();
-  const seen = await page.evaluate(
-    () =>
-      (window as Window & { __HOME_SEEN__?: Record<string, number> })
-        .__HOME_SEEN__,
-  );
+  const { seconds, seen } = await page.evaluate(() => {
+    const w = window as Window & {
+      __HOME_SECOND__?: number[];
+      __HOME_SEEN__?: Record<string, number>;
+    };
+    return { seconds: w.__HOME_SECOND__ ?? [], seen: w.__HOME_SEEN__ };
+  });
+  // Home's own second: the last it set before the sentence came.
+  const second = seconds.filter((at) => at <= (seen?.sentence ?? 0)).at(-1);
   const arrival = {
     headlineAfterPage: Math.round((seen?.headline ?? -1) - (seen?.page ?? 0)),
     sentenceAfterPage: Math.round((seen?.sentence ?? 0) - (seen?.page ?? 0)),
     sectionAfterPage: Math.round((seen?.section ?? 0) - (seen?.page ?? 0)),
+    sentenceAfterSecond:
+      second === undefined ? null : Math.round((seen?.sentence ?? 0) - second),
   };
-  measure("real-arrival", { arrival, early, late, seen });
+  measure("real-arrival", { arrival, early, late, seconds, seen });
   // Now, the headline, is drawn with the page, before anything arrives.
   expect(arrival.headlineAfterPage).toBe(0);
-  expect(arrival.sentenceAfterPage).toBeGreaterThanOrEqual(900);
+  // The rest not before Home's own second, counted from the moment Home set
+  // it, on the clock it runs on, which no load can move against it (WP-68
+  // round 4). Counted from when the test first saw the page, as it was, load
+  // could shorten it: 863 ms once.
+  expect(second, "Home set its own second").toBeDefined();
+  expect(arrival.sentenceAfterSecond).toBeGreaterThanOrEqual(1000);
   expect(arrival.sentenceAfterPage).toBeLessThan(1600);
   expect(arrival.sectionAfterPage).toBe(arrival.sentenceAfterPage);
   expect(late).toEqual(early);
