@@ -3808,3 +3808,58 @@ test("WP-68 round 3: only a read answers a list: live asks before the first read
   expect(errors).toEqual([]);
   await context.close();
 });
+
+test("WP-68 round 3: a task list not answered eight seconds after Home opened is shown as failed in In motion, and its rows replace the line when it answers", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    never: ["list_all_runtime_tasks"],
+  });
+  // When In motion's line first showed.
+  await page.evaluate(() => {
+    const w = window as Window & { __MOTION_LINE__?: number };
+    new MutationObserver(() => {
+      if (w.__MOTION_LINE__ !== undefined) return;
+      const motion = [
+        ...document.querySelectorAll(
+          "[data-testid='home-base'] .pf-home-base-section",
+        ),
+      ].find(
+        (each) =>
+          each.querySelector("h2")?.firstChild?.textContent === "In motion",
+      );
+      if (motion?.querySelector(".pf-home-base-failed"))
+        w.__MOTION_LINE__ = performance.now();
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await settle(page);
+  const motion = page.getByRole("region", { name: "In motion" });
+  const line = motion.locator(".pf-home-base-failed");
+  await expect(line).toHaveText("Your tasks could not be loaded. Try again", {
+    timeout: 15_000,
+  });
+  const times = await page.evaluate(() => {
+    const w = window as Window & {
+      __HOME_SEEN__?: Record<string, number>;
+      __MOTION_LINE__?: number;
+    };
+    return { line: w.__MOTION_LINE__ ?? 0, opened: w.__HOME_SEEN__?.page ?? 0 };
+  });
+  // At the eight seconds, as after a failed read: the sentence gives no
+  // count of what is in motion.
+  expect(times.line - times.opened).toBeGreaterThanOrEqual(7900);
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(
+    "Six things are waiting on you.",
+  );
+  // Its read answers later: its rows replace the line.
+  await answerNow(page, ["list_all_runtime_tasks"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(motion.getByText("Mapping the app")).toBeVisible();
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(SENTENCE);
+  measure("in-motion-eight-seconds", {
+    ...times,
+    after: times.line - times.opened,
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});

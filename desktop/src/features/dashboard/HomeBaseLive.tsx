@@ -269,7 +269,8 @@ export function HomeBaseLive({
       : []),
   ];
 
-  // A list still unanswered after eight seconds is shown as failed (WP-68).
+  // A list still unanswered after eight seconds is shown as failed (WP-68),
+  // the task list too (round 3).
   const [overdue, setOverdue] = React.useState(false);
   React.useEffect(() => {
     const timer = window.setTimeout(() => setOverdue(true), 8000);
@@ -363,8 +364,11 @@ export function HomeBaseLive({
           <Motion
             failed={
               // As the sentence reads it: a task's own news after a failed
-              // read is no read of the list, so the line stays (WP-68).
-              tasksStanding === "failed"
+              // read is no read of the list, so the line stays (WP-68); and
+              // a list not answered in eight seconds is as one that failed,
+              // until its read answers (round 3).
+              tasksStanding === "failed" ||
+              (tasksStanding === "unanswered" && overdue)
                 ? {
                     retry: again("motion", () => void taskQuery.refetch()),
                     what: "Your tasks could not be loaded.",
