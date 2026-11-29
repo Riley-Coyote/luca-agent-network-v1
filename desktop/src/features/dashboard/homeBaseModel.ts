@@ -12,6 +12,7 @@ import type {
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import type { Channel } from "@/shared/api/types";
 import {
   KIND_FORUM_COMMENT,
   KIND_FORUM_POST,
@@ -532,10 +533,45 @@ export function homeBaseAway({
 }
 
 /**
+ * A conversation's name in the messages line (WP-69 round 3): a chat
+ * between him and one agent is `your chat with Luca`, as a person would say
+ * it; any other keeps its own name. Told from what Home already holds: the
+ * conversation (direct, and who is in it), who he is, and his agents.
+ */
+export function homeBaseRoomName({
+  agents,
+  channel,
+  name,
+  nameOf,
+  owner,
+}: {
+  /** His agents' keys, lowercase. */
+  agents: ReadonlySet<string>;
+  channel:
+    | Pick<Channel, "channelType" | "memberPubkeys" | "participantPubkeys">
+    | undefined;
+  /** The conversation's own name, as the side conversations name it. */
+  name: string;
+  nameOf: (pubkey: string) => string;
+  owner: string | null;
+}): string {
+  if (channel?.channelType !== "dm" || !owner) return name;
+  const people = channel.participantPubkeys.length
+    ? channel.participantPubkeys
+    : channel.memberPubkeys;
+  const keys = new Set(people.map((key) => key.toLowerCase()));
+  if (!keys.has(owner.toLowerCase())) return name;
+  keys.delete(owner.toLowerCase());
+  const [other] = [...keys];
+  if (keys.size !== 1 || !other || !agents.has(other)) return name;
+  return `your chat with ${nameOf(other)}`;
+}
+
+/**
  * The messages line in its parts, the rooms as themselves so each can open:
  * `5 messages in design, engineering and general`; `1 message in design`;
- * `9 messages in a, b, c and 2 more rooms`; `5 messages` when no room can
- * be named. Null when nothing was said.
+ * `9 messages in a, b, c and 2 others`; `5 messages` when no room can be
+ * named. Null when nothing was said.
  */
 export function homeBaseTalkLine(
   talk: HomeBaseAwayTalk,
@@ -548,7 +584,7 @@ export function homeBaseTalkLine(
   const named: (string | HomeBaseAwayRoom)[] = [...talk.rooms];
   if (talk.moreRooms > 0)
     named.push(
-      `${talk.moreRooms} more ${talk.moreRooms === 1 ? "room" : "rooms"}`,
+      `${talk.moreRooms} ${talk.moreRooms === 1 ? "other" : "others"}`,
     );
   parts.push(" in ");
   named.forEach((item, at) => {

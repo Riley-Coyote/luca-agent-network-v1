@@ -291,32 +291,13 @@ textarea.pf-home-base-now:focus-visible {
 }
 
 /* What was said while he was away: one quiet line, the section's last, in
- * the same small second line, on the rows' words' edge. Each room's name
- * opens that room. */
+ * the same small second line, on the rows' words' edge. Each conversation's
+ * name opens it, and is Waiting on you's `Change…` (`.luca-ask-link`): its
+ * ink at rest, its hover, its focus ring (round 3). */
 .pf-home-base-talk {
   color: var(--home-base-faint);
   font-size: var(--type-label-size);
   margin: 8px 0 0 28px;
-}
-
-.pf-dashboard .pf-home-base .pf-home-base-room {
-  background: none;
-  border: 0;
-  border-radius: 3px;
-  color: inherit;
-  font: inherit;
-  padding: 0;
-}
-
-.pf-dashboard .pf-home-base .pf-home-base-room:hover {
-  color: var(--home-base-second);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.pf-dashboard .pf-home-base .pf-home-base-room:focus-visible {
-  outline: 2px solid var(--pf-home-blue);
-  outline-offset: 2px;
 }
 
 /* Times: the faint ink, right-aligned at the row's end, tabular. */

@@ -12,6 +12,7 @@ import {
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
+  homeBaseRoomName,
   homeBaseSince,
   homeBaseTalkLine,
   homeBaseTaskEnded,
@@ -781,7 +782,7 @@ describe("homeBaseTalkLine", () => {
         moreRooms: 2,
         rooms: [room("a"), room("b"), room("c")],
       }),
-      "9 messages in [a], [b], [c] and 2 more rooms",
+      "9 messages in [a], [b], [c] and 2 others",
     );
     assert.equal(
       words({
@@ -789,8 +790,76 @@ describe("homeBaseTalkLine", () => {
         moreRooms: 1,
         rooms: [room("a"), room("b"), room("c")],
       }),
-      "4 messages in [a], [b], [c] and 1 more room",
+      "4 messages in [a], [b], [c] and 1 other",
     );
     assert.equal(words({ count: 5, moreRooms: 0, rooms: [] }), "5 messages");
+  });
+});
+
+describe("homeBaseRoomName", () => {
+  const owner = "ee";
+  const agents = new Set(["aa", "bb"]);
+  const nameOf = (key) => ({ aa: "Luca", bb: "Wren" })[key] ?? key;
+  const dm = (participantPubkeys, memberPubkeys = []) => ({
+    channelType: "dm",
+    memberPubkeys,
+    participantPubkeys,
+  });
+  const say = (channel, name = "Luca + You") =>
+    homeBaseRoomName({ agents, channel, name, nameOf, owner });
+
+  it("names a chat between him and one agent as a person would", () => {
+    assert.equal(say(dm(["AA", "EE"])), "your chat with Luca");
+    assert.equal(say(dm([], ["ee", "bb"])), "your chat with Wren");
+  });
+
+  it("keeps every other conversation's own name", () => {
+    // Him and a person; two agents and him; agents without him.
+    assert.equal(say(dm(["cc", "ee"]), "Charlie"), "Charlie");
+    assert.equal(say(dm(["aa", "bb", "ee"]), "Luca + Wren"), "Luca + Wren");
+    assert.equal(say(dm(["aa", "bb"]), "Luca + Wren"), "Luca + Wren");
+    // A room, and a conversation Home does not hold.
+    assert.equal(
+      say(
+        {
+          channelType: "stream",
+          memberPubkeys: ["aa", "ee"],
+          participantPubkeys: [],
+        },
+        "general",
+      ),
+      "general",
+    );
+    assert.equal(say(undefined, "design"), "design");
+    assert.equal(
+      homeBaseRoomName({
+        agents,
+        channel: dm(["aa", "ee"]),
+        name: "Luca + You",
+        nameOf,
+        owner: null,
+      }),
+      "Luca + You",
+    );
+  });
+
+  it("reads in the line as it should", () => {
+    const words = (talk) =>
+      homeBaseTalkLine(talk)
+        ?.map((part) => (typeof part === "string" ? part : `[${part.name}]`))
+        .join("");
+    const room = (name) => ({ id: `r-${name}`, name });
+    assert.equal(
+      words({ count: 1, moreRooms: 0, rooms: [room("your chat with Luca")] }),
+      "1 message in [your chat with Luca]",
+    );
+    assert.equal(
+      words({
+        count: 3,
+        moreRooms: 0,
+        rooms: [room("general"), room("design"), room("your chat with Luca")],
+      }),
+      "3 messages in [general], [design] and [your chat with Luca]",
+    );
   });
 });

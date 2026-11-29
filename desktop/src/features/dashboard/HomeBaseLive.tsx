@@ -7,18 +7,22 @@ import {
   NeedsYouAsk,
   useNeedsYouItemsOf,
 } from "@/app/shell/placeRails/NeedsYouCard";
+import { PlaceAskLink } from "@/app/shell/placeRails/PlaceAskRow";
 import { useNeedsYouStanding } from "@/app/shell/placeRails/useNeedsYou";
 import { runtimeTaskAction } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { ALL_RUNTIME_TASKS_KEY } from "@/features/capabilities/useAllRuntimeTasks";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
-import { useChannelsQuery } from "@/features/channels/hooks";
+import { channelsQueryKey, useChannelsQuery } from "@/features/channels/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import { useProfileQuery } from "@/features/profile/hooks";
 import { ProjectProposalSettled } from "@/features/projects/ui/ProjectProposalAsk";
 import { useSettledProjectRequests } from "@/features/projects/useProjectProposals";
-import type { useRuntimeConnectionsQuery } from "@/features/runtime-sessions/hooks";
+import {
+  runtimeConnectionsQueryKey,
+  type useRuntimeConnectionsQuery,
+} from "@/features/runtime-sessions/hooks";
 import {
   useRailAgents,
   useRailChats,
@@ -30,6 +34,7 @@ import type {
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import type { Channel } from "@/shared/api/types";
 import { useQueryListStanding } from "@/shared/lib/listStanding";
 import { dashboardTaskInMotion } from "./DashboardSections";
 import {
@@ -37,6 +42,7 @@ import {
   dashboardTaskTime,
   dashboardTaskWord,
 } from "./dashboardModel";
+import { useAskAgain } from "./homeAskAgain";
 import { homeAwayLooked } from "./homeAway";
 import { Face, Section } from "./HomeBase";
 import { useHomeAway } from "./HomeBaseAway";
@@ -55,7 +61,10 @@ import {
   homeBaseWhen,
 } from "./homeBaseModel";
 import { HomeBaseTop } from "./HomeBaseTop";
-import { useHomeNativeSessionLists } from "./HomeNativeSessions";
+import {
+  homeNativeSessionsKey,
+  useHomeNativeSessionLists,
+} from "./HomeNativeSessions";
 import type { useCompanionHome } from "./useCompanionHome";
 
 type Answerable = Pick<
@@ -71,6 +80,9 @@ type OpenSession = (
 type FailedPart = { what: string; retry: (button: HTMLElement) => void };
 
 const answered = (query: Answerable) => query.isFetched || query.isError;
+
+/** No conversations yet, the same each time. */
+const NO_CHANNELS: readonly Channel[] = [];
 
 /** Whether a read failed and has not worked since: its error stands, or it
  *  is being read again after a first read that failed. The query forgets
@@ -247,9 +259,14 @@ export function HomeBaseLive({
       pressed.current = { button, part };
       read();
     };
+  const askAgain = useAskAgain();
   React.useLayoutEffect(() => {
     const was = pressed.current;
     if (!was || was.button.isConnected) return;
+    // While he was away, the line goes as soon as nothing has failed, and
+    // the section comes back once both records have answered: focus waits
+    // for it, so it lands on its first row (WP-69 round 3).
+    if (was.part === "away" && awayHeld) return;
     pressed.current = null;
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
@@ -261,7 +278,11 @@ export function HomeBaseLive({
       failing(lists[index])
         ? [
             {
-              retry: again("left-off", () => void lists[index]?.refetch()),
+              retry: again("left-off", () =>
+                askAgain(homeNativeSessionsKey(runtime, companion), () =>
+                  lists[index]?.refetch(),
+                ),
+              ),
               what: `${HARNESS_NAMES[runtime]} sessions could not be loaded.`,
             },
           ]
@@ -270,7 +291,9 @@ export function HomeBaseLive({
     ...(failing(conversations.query)
       ? [
           {
-            retry: again("left-off", () => void conversations.query.refetch()),
+            retry: again("left-off", () =>
+              askAgain(channelsQueryKey, () => conversations.query.refetch()),
+            ),
             what: "Conversations could not be loaded.",
           },
         ]
@@ -305,12 +328,15 @@ export function HomeBaseLive({
   // seconds and its one (the Home spec reads the second by that order).
   const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
   const away = useHomeAway({
+    channels: conversations.query.data ?? NO_CHANNELS,
     nameOf: needs.nameOf,
     overdue,
     roomOf: needs.roomOf,
     tasks,
     tasksStanding,
   });
+  /** The away section is waiting for its records after a line went. */
+  const awayHeld = away.open && !away.answered && !away.failed;
   const sessionsRead = Boolean(companion.channel && companion.ready);
   const sources = [taskQuery, connections, conversations.query];
   const arrived =
@@ -395,7 +421,11 @@ export function HomeBaseLive({
               failed={
                 away.failed
                   ? again("away", () =>
-                      away.retry(() => void taskQuery.refetch()),
+                      away.retry(() =>
+                        askAgain(ALL_RUNTIME_TASKS_KEY, () =>
+                          taskQuery.refetch(),
+                        ),
+                      ),
                     )
                   : null
               }
@@ -421,7 +451,11 @@ export function HomeBaseLive({
               tasksStanding === "failed" ||
               (tasksStanding === "unanswered" && overdue)
                 ? {
-                    retry: again("motion", () => void taskQuery.refetch()),
+                    retry: again("motion", () =>
+                      askAgain(ALL_RUNTIME_TASKS_KEY, () =>
+                        taskQuery.refetch(),
+                      ),
+                    ),
                     what: "Your tasks could not be loaded.",
                   }
                 : null
@@ -434,7 +468,11 @@ export function HomeBaseLive({
           {failing(connections) ? (
             <Failed
               part={{
-                retry: again("mac", () => void connections.refetch()),
+                retry: again("mac", () =>
+                  askAgain(runtimeConnectionsQueryKey, () =>
+                    connections.refetch(),
+                  ),
+                ),
                 what: "The tools on this Mac could not be checked.",
               }}
             />
@@ -661,14 +699,12 @@ function Away({
                   typeof part === "string" ? (
                     part
                   ) : (
-                    <button
-                      className="pf-home-base-room"
+                    <PlaceAskLink
                       key={part.id}
                       onClick={() => void goChannel(part.id)}
-                      type="button"
                     >
                       {part.name}
-                    </button>
+                    </PlaceAskLink>
                   ),
                 )}
               </p>

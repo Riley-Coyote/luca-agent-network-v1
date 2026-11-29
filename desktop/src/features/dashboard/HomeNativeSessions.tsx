@@ -11,6 +11,21 @@ import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import type { useCompanionHome } from "./useCompanionHome";
 import { HARNESS_NAMES, dashboardTaskTime } from "./dashboardModel";
 
+/** Where one runtime's native session list is kept, for Home's Try again to
+ *  ask it again by (WP-69 round 3). */
+export function homeNativeSessionsKey(
+  runtimeFamily: "claude_code" | "codex",
+  companion: ReturnType<typeof useCompanionHome>,
+) {
+  return [
+    "harness-sessions",
+    runtimeFamily,
+    companion.channel?.id ?? null,
+    companion.residentPubkey,
+    companion.scope,
+  ];
+}
+
 /** Claude Code's and Codex's native session lists, in that order, read only
  *  while the window is seen and Luca is set up. All work and Home's Where
  *  you left off (WP-66) share them. */
@@ -25,13 +40,7 @@ export function useHomeNativeSessionLists(
   }, []);
   return useQueries({
     queries: (["claude_code", "codex"] as const).map((runtimeFamily) => ({
-      queryKey: [
-        "harness-sessions",
-        runtimeFamily,
-        companion.channel?.id ?? null,
-        companion.residentPubkey,
-        companion.scope,
-      ],
+      queryKey: homeNativeSessionsKey(runtimeFamily, companion),
       queryFn: () =>
         listHarnessSessions(
           runtimeFamily,

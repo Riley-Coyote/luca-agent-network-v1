@@ -427,6 +427,8 @@ type Boot = Lists & {
     isAgent?: boolean;
     pubkey: string;
   }[];
+  /** Pixels to a point (2 unless given; 3 for a close look). */
+  scale?: number;
   /** Keep when Home sets its own second (WP-68 round 4). */
   second?: boolean;
   waiting?: Record<string, unknown>;
@@ -447,6 +449,7 @@ async function boot(
     name,
     never,
     profiles,
+    scale = 2,
     second = false,
     start = "/dashboard",
     waiting = WAITING,
@@ -456,7 +459,7 @@ async function boot(
 ) {
   const context = await browser.newContext({
     colorScheme: mode,
-    deviceScaleFactor: 2,
+    deviceScaleFactor: scale,
     reducedMotion: "reduce",
     viewport: { width, height },
   });
@@ -5097,7 +5100,7 @@ test("WP-69: only messages: the heading and the line alone", async ({
   await context.close();
 });
 
-test("WP-69: messages in five rooms: three named, newest first, then `and 2 more rooms`, which is not a door", async ({
+test("WP-69: messages in five rooms: three named, newest first, then `and 2 others`, which is not a door", async ({
   browser,
 }) => {
   const { context, errors, page } = await boot(browser, {
@@ -5122,7 +5125,7 @@ test("WP-69: messages in five rooms: three named, newest first, then `and 2 more
   await goTo(page, "/dashboard");
   const talk = page.locator("[data-part='away'] .pf-home-base-talk");
   await expect(talk).toHaveText(
-    "5 messages in design, engineering, watercooler and 2 more rooms",
+    "5 messages in design, engineering, watercooler and 2 others",
     { timeout: 15_000 },
   );
   const shown = await awaySection(page);
@@ -5209,6 +5212,458 @@ test("WP-69: a task's title is quoted in curly quotes, a quote mark inside it ke
     'Atlas could not finish “Check the "Ready" copy”',
     "Luca finished “Mapping the app”",
   ]);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+/** His chat with one agent, as Home holds it: its id. */
+const chatWith = (page: Page, agent: string) =>
+  page.evaluate((agent) => {
+    const client = (
+      window as Window & {
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          getQueryData: (key: string[]) => unknown;
+        };
+      }
+    ).__BUZZ_E2E_QUERY_CLIENT__;
+    const channels = (client?.getQueryData(["channels"]) ?? []) as {
+      channelType: string;
+      id: string;
+      memberPubkeys: string[];
+      participantPubkeys: string[];
+    }[];
+    const found = channels.find((channel) => {
+      const people = channel.participantPubkeys.length
+        ? channel.participantPubkeys
+        : channel.memberPubkeys;
+      return (
+        channel.channelType === "dm" &&
+        people.length === 2 &&
+        people.some((key) => key.toLowerCase() === agent)
+      );
+    });
+    return found?.id ?? null;
+  }, agent);
+
+/** An agent posts a message in a conversation named by its id. When. */
+const signIn = (page: Page, pubkey: string, content: string, id: string) =>
+  page.evaluate(
+    ({ content, id, pubkey }) => {
+      const createdAt = Math.floor(Date.now() / 1000);
+      (
+        window as Window & {
+          __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => unknown;
+        }
+      ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+        channelId: id,
+        content,
+        createdAt,
+        kind: 9,
+        pubkey,
+      });
+      return createdAt * 1000;
+    },
+    { content, id, pubkey },
+  );
+
+/** How many times a list's command has been read. */
+const timesRead = (page: Page, command: string) =>
+  page.evaluate(
+    (command) =>
+      (window as Window & { __LISTS__?: { calls: Record<string, number> } })
+        .__LISTS__?.calls[command] ?? 0,
+    command,
+  );
+
+/** Presses a line's Try again from the keyboard while its list is still
+ *  silent: how many new reads were sent in the second after. */
+async function pressWhileSilent(page: Page, line: Locator, command: string) {
+  const before = await timesRead(page, command);
+  await line.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1000);
+  return (await timesRead(page, command)) - before;
+}
+
+test("WP-69 round 3: a chat with one agent is `your chat with Luca`, alone, and its name opens it", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  const chat = await chatWith(page, LUCA);
+  expect(chat, "Luca's own chat is in what Home holds").toBeTruthy();
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const talk = page.locator("[data-part='away'] .pf-home-base-talk");
+  await expect(talk).toHaveText("1 message in your chat with Luca", {
+    timeout: 15_000,
+  });
+  const shown = await awaySection(page);
+  measure("wp69r3-chat-alone", { chat, shown });
+  expect(shown?.rooms).toEqual(["your chat with Luca"]);
+  await talk
+    .getByRole("button", { name: "your chat with Luca", exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => window.location.hash))
+    .toContain(`/channels/${chat}`);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3: a chat with one agent among others, and the names in Change…'s ink", async ({
+  browser,
+}) => {
+  const seen: Record<string, unknown> = {};
+  for (const mode of ["dark", "light"] as const) {
+    const { context, errors, page } = await boot(browser, {
+      fixture: awayFixture(),
+      mode,
+    });
+    await settle(page);
+    const chat = await chatWith(page, LUCA);
+    expect(chat).toBeTruthy();
+    await idle(page, 2);
+    const here = await input(page);
+    await goTo(page, `/channels/${GENERAL}`);
+    await idle(page, 12);
+    const mapped = await endTask(page, "home-task-mapping", "succeeded");
+    await idle(page, 5);
+    const landing = await endTask(page, "home-task-landing", "failed");
+    await idle(page, 3);
+    const pulled = await signWork(
+      page,
+      ATLAS,
+      KIND_GIT_PULL_REQUEST,
+      "Smaller images for the landing page",
+      "engineering",
+    );
+    await idle(page, 1);
+    await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
+    await idle(page, 1);
+    await sign(page, WREN, "The Tidepool words are in the folder.");
+    await idle(page, 1);
+    await sign(page, LUCA, "The release notes are drafted.", "general");
+    await idle(page, 4);
+    await input(page);
+    await goTo(page, "/dashboard");
+    const section = page.locator("[data-part='away']");
+    const talk = section.locator(".pf-home-base-talk");
+    await expect(talk).toHaveText(
+      "3 messages in general, design and your chat with Luca",
+      { timeout: 15_000 },
+    );
+    await expect(section.locator(":scope > ul > li")).toHaveCount(3);
+    const shown = await awaySection(page);
+    expect(shown?.rooms).toEqual(["general", "design", "your chat with Luca"]);
+    // The names and Waiting on you's Change…, at rest, hovered and focused
+    // from the keyboard.
+    const change = page
+      .locator("[data-part='waiting'] .luca-ask-link")
+      .filter({ hasText: "Change…" })
+      .first();
+    const name = talk.getByRole("button", { name: "design", exact: true });
+    const look = (target: Locator) =>
+      target.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          color: style.color,
+          outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`,
+        };
+      });
+    await page.mouse.move(2, 790);
+    const rest = { change: await look(change), name: await look(name) };
+    await change.hover();
+    const changeHover = await look(change);
+    await name.hover();
+    const nameHover = await look(name);
+    await page.mouse.move(2, 790);
+    const focusFromKeys = async (target: Locator) => {
+      await target.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      return look(target);
+    };
+    const focused = {
+      change: await focusFromKeys(change),
+      name: await focusFromKeys(name),
+    };
+    const contrast = await name.evaluate((el) => {
+      const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+      const lum = (c: number[]) =>
+        c
+          .slice(0, 3)
+          .map((v) => {
+            const x = v / 255;
+            return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+          })
+          .reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ground = getComputedStyle(
+        document.querySelector(".pf-dashboard") as Element,
+      ).backgroundColor;
+      const words = getComputedStyle(el.parentElement as Element).color;
+      const ratio = (a: string, b: string) => {
+        const x = lum(rgb(a));
+        const y = lum(rgb(b));
+        return (
+          Math.round(
+            ((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)) * 100,
+          ) / 100
+        );
+      };
+      return {
+        name: ratio(getComputedStyle(el).color, ground),
+        words: ratio(words, ground),
+      };
+    });
+    seen[mode] = {
+      changeHover,
+      contrast,
+      focused,
+      landing,
+      mapped,
+      nameHover,
+      pulled,
+      rest,
+      shown,
+    };
+    expect(rest.name.color).toBe(rest.change.color);
+    expect(nameHover.color).toBe(changeHover.color);
+    expect(focused.name.outline).toBe(focused.change.outline);
+    expect(contrast.name).toBeGreaterThanOrEqual(4.5);
+    if (mode === "dark") {
+      expect(plain(shown?.heading ?? "")).toBe(
+        plain(`While you were away since ${clockText(here)}`),
+      );
+      await page.mouse.move(2, 790);
+      await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await waitForAnimations(page);
+      measure(
+        "wp69r3-still-away",
+        await still(page, path.join(SHOTS, "wp69r3-away-1280-dark.png")),
+      );
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("wp69r3-names-ink", seen);
+});
+
+test("WP-69 round 3: the messages line close up, one name hovered (3×, dark)", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+    scale: 3,
+  });
+  await settle(page);
+  const chat = await chatWith(page, LUCA);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
+  await idle(page, 1);
+  await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 1);
+  await sign(page, LUCA, "The release notes are drafted.", "general");
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const talk = page.locator("[data-part='away'] .pf-home-base-talk");
+  await expect(talk).toHaveText(
+    "3 messages in general, design and your chat with Luca",
+    { timeout: 15_000 },
+  );
+  await talk.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await talk.getByRole("button", { name: "design", exact: true }).hover();
+  await waitForAnimations(page);
+  const box = await talk.boundingBox();
+  if (!box) throw new Error("No messages line.");
+  await page.screenshot({
+    clip: {
+      height: box.height + 24,
+      width: Math.min(box.width, 520) + 24,
+      x: box.x - 12,
+      y: box.y - 12,
+    },
+    path: path.join(SHOTS, "wp69r3-names-3x.png"),
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3: messages in four rooms end `and 1 other`", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  for (const room of ["general", "random", "engineering", "design"]) {
+    await idle(page, 1);
+    await sign(page, WREN, `Something said in ${room}.`, room);
+  }
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const talk = page.locator("[data-part='away'] .pf-home-base-talk");
+  await expect(talk).toHaveText(
+    "4 messages in design, engineering, random and 1 other",
+    { timeout: 15_000 },
+  );
+  await expect(talk.getByRole("button")).toHaveCount(3);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3: a task list silent eight seconds: the away line's Try again asks again, and focus lands on the section's first row", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+    hold: {},
+  });
+  await settle(page);
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 5);
+  await endTask(page, "home-task-landing", "failed");
+  await idle(page, 3);
+  await input(page);
+  // The task list stops answering, and its answer is forgotten; Home opens.
+  await page.evaluate(() => {
+    (
+      window as Window & { __LISTS__?: { keep: (command: string) => void } }
+    ).__LISTS__?.keep("list_all_runtime_tasks");
+    void (
+      window as Window & {
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          resetQueries: (input: { queryKey: string[] }) => Promise<void>;
+        };
+      }
+    ).__BUZZ_E2E_QUERY_CLIENT__?.resetQueries({
+      queryKey: ["runtime-tasks-all"],
+    });
+  });
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  const line = section.locator(".pf-home-base-failed");
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  const asked = await pressWhileSilent(page, line, "list_all_runtime_tasks");
+  // Still silent: the line stays, and can be pressed again.
+  await expect(line).toBeVisible();
+  const again = await pressWhileSilent(page, line, "list_all_runtime_tasks");
+  await answerNow(page, ["list_all_runtime_tasks"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(section.locator(":scope > ul > li")).toHaveCount(2);
+  await page.waitForTimeout(500);
+  const focus = await whereFocusIs(page);
+  measure("wp69r3-away-silent", { again, asked, focus });
+  expect(asked).toBeGreaterThanOrEqual(1);
+  expect(again).toBeGreaterThanOrEqual(1);
+  expect(focus.section).toBe("While you were away");
+  expect(focus.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3: a task list silent eight seconds: In motion's Try again asks again, and focus lands on its first row", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    never: ["list_all_runtime_tasks"],
+  });
+  await settle(page);
+  const motion = page.getByRole("region", { name: "In motion" });
+  const line = motion.locator(".pf-home-base-failed");
+  await expect(line).toHaveText("Your tasks could not be loaded. Try again", {
+    timeout: 15_000,
+  });
+  const asked = await pressWhileSilent(page, line, "list_all_runtime_tasks");
+  await expect(line).toBeVisible();
+  await answerNow(page, ["list_all_runtime_tasks"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(motion.getByText("Mapping the app")).toBeVisible();
+  await page.waitForTimeout(500);
+  const focus = await whereFocusIs(page);
+  measure("wp69r3-motion-silent", { asked, focus });
+  expect(asked).toBeGreaterThanOrEqual(1);
+  expect(focus.section).toBe("In motion");
+  expect(focus.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3: the agents read fails; after Try again focus lands on the away section's first row", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fail: ["list_managed_agents"],
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 3);
+  await signWork(
+    page,
+    WREN,
+    KIND_GIT_ISSUE,
+    "The Tidepool page needs a preview badge",
+    "design",
+  );
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  const line = section.locator(".pf-home-base-failed");
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  await answerNow(page, ["list_managed_agents"]);
+  await line.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(section.locator(":scope > ul > li")).toHaveCount(2, {
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(500);
+  const focus = await whereFocusIs(page);
+  measure("wp69r3-agents-failed", { focus });
+  expect(focus.section).toBe("While you were away");
+  expect(focus.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 3 (report only): Waiting on you's Try again on a list silent eight seconds", async ({
+  browser,
+}) => {
+  const command = LISTS.permissions;
+  const { context, errors, page } = await boot(browser, { never: [command] });
+  await settle(page);
+  const waiting = page.getByRole("region", { name: "Waiting on you" });
+  const line = waiting.locator(".pf-home-base-failed");
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  const asked = await pressWhileSilent(page, line, command);
+  const stays = await line.isVisible();
+  await answerNow(page, [command]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  measure("wp69r3-waiting-silent", { asked, stays });
   expect(errors).toEqual([]);
   await context.close();
 });
