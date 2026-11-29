@@ -3631,6 +3631,9 @@ test("switch off: All activity, its words and its picture, as before the round",
     "The Tidepool page needs a preview badge",
     "design",
   );
+  // A minute apart: two signed in one second are ordered by their ids,
+  // which are new each run.
+  await idle(page, 1);
   await signWork(
     page,
     ATLAS,
