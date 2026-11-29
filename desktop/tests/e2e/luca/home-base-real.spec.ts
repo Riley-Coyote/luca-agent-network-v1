@@ -5378,18 +5378,27 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
           outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`,
         };
       });
+    // Each read once its colour has finished changing.
+    const settled = async (target: Locator) => {
+      await waitForAnimations(page);
+      await page.waitForTimeout(200);
+      return look(target);
+    };
     await page.mouse.move(2, 790);
-    const rest = { change: await look(change), name: await look(name) };
+    const rest = {
+      change: await settled(change),
+      name: await settled(name),
+    };
     await change.hover();
-    const changeHover = await look(change);
+    const changeHover = await settled(change);
     await name.hover();
-    const nameHover = await look(name);
+    const nameHover = await settled(name);
     await page.mouse.move(2, 790);
     const focusFromKeys = async (target: Locator) => {
       await target.focus();
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Tab");
-      return look(target);
+      return settled(target);
     };
     const focused = {
       change: await focusFromKeys(change),
