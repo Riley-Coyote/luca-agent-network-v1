@@ -1,3 +1,9 @@
+import { resolveIdentityDisplayName } from "@/features/profile/lib/identity";
+import {
+  type RailHome,
+  type RailHomes,
+  railHomeList,
+} from "@/features/sidebar/lib/railHomes";
 import type {
   HarnessRuntimeFamily,
   HarnessSession,
@@ -13,13 +19,14 @@ import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 /**
  * A row's face. Each agent wears its own mark, drawn from its key the way the
  * rail draws it (the sample's Luca from the app's own key for Luca); an app
- * wears its maker's mark; a project or a room the rail's line drawing.
+ * wears its maker's mark; a project or a room the rail's line drawing; a
+ * person the app's own mark for a person.
  */
 export type HomeBaseMark =
   | { kind: "luca" }
   | { kind: "agent"; key: string }
   | { kind: "app"; runtimeId: HarnessRuntimeFamily }
-  | { kind: "icon"; icon: "project" | "room" };
+  | { kind: "icon"; icon: "project" | "room" | "person" };
 
 /** The greeting for the hour (0 to 23): morning from 5:00, afternoon from
  *  12:00, evening from 17:00 to 4:59. With no name, the hour's words alone. */
@@ -60,6 +67,67 @@ export type HomeBaseConversation = {
   mark: HomeBaseMark;
   lastMessageAt: string;
 };
+
+/** A home's mark, as the rail marks it (ShellRail's homeFace): an agent's
+ *  own, a project's folder, a room's #. The rail draws no person; a person
+ *  wears the app's mark for a person, never a room's. */
+function homeMark(home: RailHome): HomeBaseMark {
+  if (home.pubkey && (home.kind === "luca" || home.kind === "agent"))
+    return { kind: "agent", key: home.pubkey };
+  return {
+    kind: "icon",
+    icon:
+      home.kind === "project"
+        ? "project"
+        : home.kind === "person"
+          ? "person"
+          : "room",
+  };
+}
+
+/** A person's name as the app reads it: theirs, or the app's word for a
+ *  person with no name ("Person") when all that names them is their key or
+ *  the start of it, never a piece of a key. */
+function personName(name: string, pubkey: string | null) {
+  const words = name.trim().toLowerCase();
+  const keyPiece =
+    /^[0-9a-f]{8,}$/.test(words) &&
+    Boolean(pubkey?.toLowerCase().startsWith(words));
+  return resolveIdentityDisplayName({
+    fallbackName: keyPiece ? null : name,
+    pubkey,
+  });
+}
+
+/**
+ * Every conversation anything has been said in, from the rail's own homes
+ * (useRailHomes), in the rail's order: each named and marked exactly as the
+ * rail names and marks it (a home's own conversation by the home's name, any
+ * other by its own), except where the rail draws none: a person, whose name
+ * and mark are a person's.
+ */
+export function homeBaseConversations(
+  homes: RailHomes,
+): HomeBaseConversation[] {
+  return railHomeList(homes).flatMap((home) => {
+    const mark = homeMark(home);
+    return [home.main, ...home.sessions].flatMap(
+      (chat): HomeBaseConversation[] => {
+        const lastMessageAt = chat?.channel.lastMessageAt;
+        if (!chat || !lastMessageAt) return [];
+        const name = chat === home.main ? home.name : chat.label;
+        return [
+          {
+            channelId: chat.channel.id,
+            lastMessageAt,
+            mark,
+            name: home.kind === "person" ? personName(name, home.pubkey) : name,
+          },
+        ];
+      },
+    );
+  });
+}
 
 /** A place you left off: a harness session (by its folder alone) or a
  *  conversation. */

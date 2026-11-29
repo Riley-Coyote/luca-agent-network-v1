@@ -304,6 +304,12 @@ type Boot = {
    *  page began: every call made before then answers then. */
   hold?: Record<string, number>;
   mode?: Mode;
+  /** Others known from their profiles: people, and agents not on this Mac. */
+  profiles?: {
+    displayName: string | null;
+    isAgent?: boolean;
+    pubkey: string;
+  }[];
   waiting?: Record<string, unknown>;
   width?: number;
 };
@@ -316,6 +322,7 @@ async function boot(
     height = 800,
     hold,
     mode = "dark",
+    profiles,
     waiting = WAITING,
     width = 1280,
   }: Boot = {},
@@ -361,6 +368,7 @@ async function boot(
     }, hold);
   await installMockBridge(page, {
     managedAgents: agents.map((agent) => ({ ...agent })),
+    ...(profiles ? { searchProfiles: profiles } : {}),
     ...waiting,
   });
   await page.addInitScript(
@@ -511,6 +519,11 @@ async function read(page: Page) {
       label: text(section.querySelector("h2")),
       rows: [...section.querySelectorAll(":scope > ul > li")].map((row) => ({
         face: row.querySelector<HTMLElement>("[data-face]")?.dataset.face,
+        // The line drawing a face is, by its lucide name ("hash", "folder").
+        icon:
+          /lucide-([a-z-]+)/.exec(
+            row.querySelector("[data-face] svg")?.getAttribute("class") ?? "",
+          )?.[1] ?? null,
         key: row.querySelector<HTMLElement>("[data-agent-key]")?.dataset
           .agentKey,
         kind: (row as HTMLElement).dataset.needsKind ?? null,
@@ -1473,4 +1486,245 @@ test("long words never hide an ask or cover an answer, and the page never scroll
       expect(errors).toEqual([]);
       await context.close();
     }
+});
+
+/** Others in Polyphonic, known from their profiles (WP-66 round 2, decision
+ *  4): two people, an agent that is not on this Mac, and a person with no
+ *  name, whom the mock names by the start of their key. */
+const SAM = "5a".repeat(32);
+const ORION = "0e".repeat(32);
+const JUNO = "4b".repeat(32);
+const NAMELESS = "7f3a9c21e4b05d68".repeat(4);
+const PEOPLE = [
+  { displayName: "Sam Rivera", pubkey: SAM },
+  { displayName: "Orion", isAgent: true, pubkey: ORION },
+  { displayName: "Juno Park", pubkey: JUNO },
+  { displayName: null, pubkey: NAMELESS },
+];
+
+/** A person, the agent known only from its profile, the person with no name
+ *  and a group with no name of its own, each last spoken in a minute apart
+ *  from a minute before the clock; and a room nothing is said in. */
+async function converse(page: Page) {
+  const ids = await page.evaluate(
+    async ({ at, juno, nameless, orion, sam }) => {
+      const runtime = window as typeof window & {
+        __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: Mock;
+        __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: {
+          channelId: string;
+          content: string;
+          createdAt: number;
+          pubkey: string;
+        }) => unknown;
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          invalidateQueries: (input: { queryKey: string[] }) => Promise<void>;
+        };
+      };
+      const mock = runtime.__BUZZ_E2E_INVOKE_MOCK_COMMAND__;
+      const emit = runtime.__BUZZ_E2E_EMIT_MOCK_MESSAGE__;
+      const client = runtime.__BUZZ_E2E_QUERY_CLIENT__;
+      if (!mock || !emit || !client)
+        throw new Error("The mock bridge is unavailable.");
+      const made = async (command: string, input: unknown) =>
+        ((await mock(command, input)) as { id: string }).id;
+      const ids = {
+        person: await made("open_dm", { pubkeys: [sam] }),
+        agent: await made("open_dm", { pubkeys: [orion] }),
+        nameless: await made("open_dm", { pubkeys: [nameless] }),
+        group: await made("open_dm", { pubkeys: [sam, juno] }),
+        room: await made("create_channel", {
+          channelType: "stream",
+          name: "Quiet room",
+          visibility: "open",
+        }),
+      };
+      const said = [
+        [ids.person, sam],
+        [ids.agent, orion],
+        [ids.nameless, nameless],
+        [ids.group, juno],
+      ];
+      for (const [index, [channelId, pubkey]] of said.entries())
+        emit({
+          channelId,
+          content: "Here when you are.",
+          createdAt: at - 60 * (index + 1),
+          pubkey,
+        });
+      await client.invalidateQueries({ queryKey: ["channels"] });
+      return ids;
+    },
+    {
+      at: Math.floor(T / 1000),
+      juno: JUNO,
+      nameless: NAMELESS,
+      orion: ORION,
+      sam: SAM,
+    },
+  );
+  await page.waitForTimeout(800);
+  return ids;
+}
+
+/** Shows an agent in Chats, as its own Show in Chats switch keeps the choice
+ *  (agentRailVisibility.ts): on this Mac, under this owner and community. */
+async function showInChats(page: Page, pubkey: string) {
+  await page.evaluate(async (pubkey) => {
+    const mock = (
+      window as typeof window & { __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: Mock }
+    ).__BUZZ_E2E_INVOKE_MOCK_COMMAND__;
+    const owner = (
+      (await mock?.("get_identity")) as { pubkey?: string } | undefined
+    )?.pubkey;
+    const communities = JSON.parse(
+      localStorage.getItem("buzz-communities") ?? "[]",
+    ) as { id: string; relayUrl: string }[];
+    const active =
+      communities.find(
+        (each) => each.id === localStorage.getItem("buzz-active-community-id"),
+      ) ?? communities[0];
+    if (!owner || !active) throw new Error("No owner or community to keep it.");
+    const key = `polyphonic.agent-rail-visibility.v1:${encodeURIComponent(active.relayUrl)}:${encodeURIComponent(active.id)}:${owner.toLowerCase()}`;
+    const choices = JSON.parse(localStorage.getItem(key) ?? "{}");
+    localStorage.setItem(key, JSON.stringify({ ...choices, [pubkey]: true }));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  }, pubkey);
+}
+
+type Mark = { face: string | null; icon: string | null; key: string | null };
+
+/** Each conversation's own row in the Chats rail, if it has one: the name
+ *  and the mark the rail draws. */
+async function railRows(page: Page, ids: Record<string, string>) {
+  return page.evaluate(
+    ({ ids, luca }) => {
+      const rail = document.querySelector("[data-shell-rail]");
+      if (!rail) throw new Error("The rail is not drawn.");
+      return Object.fromEntries(
+        Object.entries(ids).map(([what, id]) => {
+          const row = rail.querySelector<HTMLElement>(
+            `.luca-rail-row[data-channel-id="${id}"]`,
+          );
+          if (!row) return [what, null];
+          const face = row.querySelector<HTMLElement>(".luca-rail-face");
+          return [
+            what,
+            {
+              name:
+                row.querySelector(".luca-rail-row-name")?.textContent?.trim() ??
+                "",
+              mark: {
+                face: face?.dataset.face ?? null,
+                icon:
+                  /lucide-([a-z-]+)/.exec(
+                    face?.querySelector("svg")?.getAttribute("class") ?? "",
+                  )?.[1] ?? null,
+                key:
+                  row.dataset.homeKind === "luca"
+                    ? luca
+                    : (row.dataset.agentPubkey ?? null),
+              },
+            },
+          ];
+        }),
+      ) as Record<string, { name: string; mark: Mark } | null>;
+    },
+    { ids, luca: LUCA },
+  );
+}
+
+test("a conversation wears the rail's name and mark: people, a profile's agent, a group, a quiet room", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, { profiles: PEOPLE });
+  const luca = await settle(page);
+  if (!luca) throw new Error("Luca's conversation was not made.");
+  const ids = { luca, ...(await converse(page)) };
+
+  // The rail, in Chats: as it is, then with Orion shown by its own choice.
+  await page.goto("/#/");
+  await expect(page.locator("[data-shell-rail]")).toBeVisible();
+  await expect(page.getByTestId(`rail-home-room:${ids.group}`)).toBeVisible();
+  await expect(page.getByTestId(`rail-home-room:${ids.room}`)).toBeVisible();
+  const rail = await railRows(page, ids);
+  await showInChats(page, ORION);
+  await expect(page.getByTestId(`rail-home-agent:${ORION}`)).toBeVisible();
+  const chosen = await railRows(page, ids);
+
+  // Home: every place, Earlier unfolded.
+  await page.goto("/#/dashboard");
+  await expect(page.locator("[data-place]").nth(2)).toBeVisible();
+  await page
+    .getByRole("button", { name: "Earlier places you left off" })
+    .click();
+  await expect(page.locator("[data-place]").nth(6)).toBeVisible();
+  await waitForAnimations(page);
+  const shown = await read(page);
+  const places = shown.sections[1]?.rows ?? [];
+  const home = Object.fromEntries(
+    Object.keys(ids).map((what) => {
+      const name =
+        what === "person"
+          ? "Sam Rivera"
+          : what === "nameless"
+            ? "Person"
+            : what === "agent"
+              ? (chosen.agent?.name ?? "Orion")
+              : (rail[what]?.name ?? "");
+      const row = places.find((each) => each.lead === name);
+      return [
+        what,
+        row
+          ? {
+              name: row.lead,
+              mark: {
+                face: row.face ?? null,
+                icon: row.icon,
+                key: row.key ?? null,
+              },
+            }
+          : null,
+      ];
+    }),
+  );
+  const picture = await still(
+    page,
+    path.join(SHOTS, "fix-left-off-names-dark.png"),
+  );
+  const seen = { chosen, home, ids, picture, places, rail };
+  measure("fix-left-off-names", seen);
+
+  // What the rail draws, Home wears exactly: Luca, the group by its
+  // members, and Orion once Chats shows it.
+  for (const what of ["luca", "group"] as const) {
+    expect.soft(rail[what], `${what} in the rail`).not.toBeNull();
+    expect.soft(home[what], what).toEqual(rail[what]);
+  }
+  expect.soft(rail.group?.name).toBe("Juno Park + Sam Rivera");
+  expect.soft(rail.agent, "Orion before it is shown").toBeNull();
+  expect.soft(chosen.agent).toEqual({
+    name: "Orion",
+    mark: { face: "agent", icon: null, key: ORION },
+  });
+  expect.soft(home.agent, "Orion").toEqual(chosen.agent);
+
+  // The rail draws no person: Home lists them, in the app's person mark,
+  // never a room's; one with no name as the app reads them, never by key.
+  const person = { face: "icon", icon: "user-round", key: null };
+  for (const what of ["person", "nameless"] as const)
+    expect.soft(rail[what], `${what} in the rail`).toBeNull();
+  expect.soft(home.person).toEqual({ name: "Sam Rivera", mark: person });
+  expect.soft(home.nameless).toEqual({ name: "Person", mark: person });
+  for (const words of [shown.all, ...shown.spoken])
+    expect.soft(words).not.toContain(NAMELESS.slice(0, 8));
+
+  // The quiet room is the rail's (as recent as its making); Home lists a
+  // conversation by its last message, so not this one.
+  expect.soft(rail.room).toEqual({
+    name: "Quiet room",
+    mark: { face: "icon", icon: "hash", key: null },
+  });
+  expect.soft(home.room).toBeNull();
+  expect(errors).toEqual([]);
+  await context.close();
 });

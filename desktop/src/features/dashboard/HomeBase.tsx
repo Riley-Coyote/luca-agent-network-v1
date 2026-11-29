@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Folder, Hash } from "lucide-react";
+import { Folder, Hash, UserRound } from "lucide-react";
 
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
@@ -22,7 +22,8 @@ export const HOME_BASE_BAR_HINT = "Park a thought, or ask Luca…";
  * the agent's key as the rail gives it (Luca's is the app's own key for Luca;
  * with no Luca known yet, the face stays empty). In the rail's choir, so one
  * mark on screen regrows at a time. An app wears its maker's mark; a project
- * and a room the rail's line drawings.
+ * and a room the rail's line drawings; a person the app's own drawing of a
+ * person (ProfileAvatar's, for one with no picture).
  */
 export function Face({ mark }: { mark?: HomeBaseMark }) {
   const lucaKey = useCanonicalLucaPubkey();
@@ -42,6 +43,8 @@ export function Face({ mark }: { mark?: HomeBaseMark }) {
       {mark?.kind === "icon" ? (
         mark.icon === "project" ? (
           <Folder size={15} />
+        ) : mark.icon === "person" ? (
+          <UserRound size={15} />
         ) : (
           <Hash size={15} />
         )

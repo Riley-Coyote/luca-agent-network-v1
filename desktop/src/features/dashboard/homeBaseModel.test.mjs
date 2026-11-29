@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { buildRailHomes } from "@/features/sidebar/lib/railHomes.ts";
 import {
+  homeBaseConversations,
   homeBaseDrewOn,
   homeBaseGreeting,
   homeBaseNowText,
@@ -204,6 +206,114 @@ describe("homeBasePlaces", () => {
         assert.ok(!drawn.some((words) => words.includes(id)), id);
     assert.ok(!drawn.some((words) => /session [0-9a-f]{8}/i.test(words)));
     assert.deepEqual(drawn, ["app", "b"]);
+  });
+});
+
+describe("homeBaseConversations", () => {
+  const ME = "1".repeat(64);
+  const LUCA = "a".repeat(64);
+  const SAM = "5a".repeat(32);
+  const ORION = "0e".repeat(32);
+  const JUNO = "4b".repeat(32);
+  const NAMELESS = "7f3a9c21e4b05d68".repeat(4);
+  /** One of the rail's chats (chatListModel's ChatListItem). */
+  const chat = (
+    id,
+    { at = null, label, name = "DM", type = "dm", others },
+  ) => ({
+    channel: {
+      channelType: type,
+      id,
+      lastMessageAt: at,
+      memberPubkeys: [ME, ...others],
+      name,
+      participantPubkeys: [ME, ...others],
+      visibility: "private",
+    },
+    label: label ?? name,
+    markPubkeys: [],
+    participants: others,
+  });
+  const at = (minute) => `2026-11-28T19:${minute}:00Z`;
+  const ghost = { id: "ghost", label: "Ghost app" };
+  const homesOf = (items, more = {}) =>
+    buildRailHomes({
+      agents: [{ name: "Luca", pubkey: LUCA }],
+      agentPubkeys: new Set([ORION]),
+      items,
+      names: new Map([
+        [ORION, "Orion"],
+        [JUNO, "Juno Park"],
+      ]),
+      primaryPubkey: LUCA,
+      projectByChannelId: new Map([["design", ghost]]),
+      projects: [ghost],
+      ...more,
+    });
+
+  it("names and marks each as the rail does, a person in a person's mark", () => {
+    const homes = homesOf([
+      chat("luca", { at: at(20), label: "Luca", others: [LUCA] }),
+      chat("plan", {
+        at: at(21),
+        name: "plan",
+        others: [LUCA],
+        type: "stream",
+      }),
+      chat("design", {
+        at: at(22),
+        name: "design",
+        others: [],
+        type: "stream",
+      }),
+      chat("orion", { at: at(23), label: "Orion", others: [ORION] }),
+      chat("sam", { at: at(25), label: "Sam Rivera", others: [SAM] }),
+      chat("nameless", { at: at(24), label: "7f3a9c21", others: [NAMELESS] }),
+      chat("group", {
+        at: at(26),
+        label: "Juno Park, Sam Rivera",
+        name: "Group DM (3)",
+        others: [SAM, JUNO],
+      }),
+      chat("quiet", { name: "Quiet room", others: [], type: "stream" }),
+    ]);
+    // Luca's own, then Luca's session by its own name; a project's room by
+    // its own; the agent known from its profile; the people, newest first;
+    // the group by its members. Nothing said in the quiet room: not listed.
+    assert.deepEqual(
+      homeBaseConversations(homes).map((each) => [
+        each.channelId,
+        each.name,
+        each.mark,
+      ]),
+      [
+        ["luca", "Luca", { kind: "agent", key: LUCA }],
+        ["plan", "plan", { kind: "agent", key: LUCA }],
+        ["design", "design", { kind: "icon", icon: "project" }],
+        ["orion", "Orion", { kind: "agent", key: ORION }],
+        ["sam", "Sam Rivera", { kind: "icon", icon: "person" }],
+        ["nameless", "Person", { kind: "icon", icon: "person" }],
+        ["group", "Juno Park + Sam Rivera", { kind: "icon", icon: "room" }],
+      ],
+    );
+  });
+
+  it("never names a person by their key or a piece of it", () => {
+    const named = (label) =>
+      homeBaseConversations(
+        homesOf([chat("x", { at: at(20), label, others: [NAMELESS] })]),
+      )[0]?.name;
+    for (const label of [
+      "",
+      NAMELESS,
+      NAMELESS.slice(0, 8),
+      NAMELESS.slice(0, 12).toUpperCase(),
+      `${NAMELESS.slice(0, 8)}…${NAMELESS.slice(-4)}`,
+    ])
+      assert.equal(named(label), "Person", label);
+    // A name of their own stays theirs, even one a key could spell.
+    assert.equal(named("cafe0123"), "cafe0123");
+    assert.equal(named("Dee"), "Dee");
   });
 });
 

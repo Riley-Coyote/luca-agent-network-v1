@@ -8,29 +8,22 @@ import {
   NeedsYouAsk,
   useNeedsYouItems,
 } from "@/app/shell/placeRails/NeedsYouCard";
-import { useManagedAgentsQuery } from "@/features/agents/hooks";
 import {
   mergeRuntimeTasks,
   runtimeTaskAction,
 } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { ALL_RUNTIME_TASKS_KEY } from "@/features/capabilities/useAllRuntimeTasks";
 import { useChannelsQuery } from "@/features/channels/hooks";
-import {
-  useRoomProjectCatalog,
-  useRoomProjects,
-} from "@/features/channels/lib/roomProjects";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import { useProfileQuery } from "@/features/profile/hooks";
 import type { useRuntimeConnectionsQuery } from "@/features/runtime-sessions/hooks";
-import { buildChatListItems } from "@/features/sidebar/lib/chatListModel";
 import {
-  buildRailHomes,
-  type RailHome,
-  railHomeList,
-} from "@/features/sidebar/lib/railHomes";
-import { useDmSidebarMetadata } from "@/features/sidebar/useDmSidebarMetadata";
+  useRailAgents,
+  useRailChats,
+  useRailHomes,
+} from "@/features/sidebar/lib/useRailHomes";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import type {
   HarnessRuntimeFamily,
@@ -48,9 +41,8 @@ import {
 } from "./dashboardModel";
 import { Face, Section } from "./HomeBase";
 import {
-  type HomeBaseConversation,
-  type HomeBaseMark,
   type HomeBasePlace,
+  homeBaseConversations,
   homeBaseGreeting,
   homeBaseOnThisMac,
   homeBasePlaces,
@@ -98,21 +90,17 @@ function More({ children, ...rest }: React.ComponentProps<"button">) {
   );
 }
 
-/** A conversation wears its home's face, as the rail draws it. */
-function homeMark(home: RailHome): HomeBaseMark {
-  return home.pubkey && (home.kind === "luca" || home.kind === "agent")
-    ? { kind: "agent", key: home.pubkey }
-    : { kind: "icon", icon: home.kind === "project" ? "project" : "room" };
-}
-
-/** Polyphonic's own conversations as the rail keeps them (railHomes.ts),
- *  each named and marked by its home, with its last message. */
+/** Polyphonic's own conversations, each named and marked exactly as the
+ *  rail names and marks it: from the rail's own homes, gathered by the
+ *  rail's own hooks (useRailHomes.ts), with its last message. */
 function useConversations() {
   const query = useChannelsQuery();
-  const owner = useIdentityQuery().data?.pubkey;
-  const relay = useCommunities().activeCommunity?.relayUrl;
-  const agents = useManagedAgentsQuery().data;
-  const luca = useCanonicalLucaPubkey();
+  const identity = useIdentityQuery().data;
+  const profile = useProfileQuery().data;
+  const relayUrl = useCommunities().activeCommunity?.relayUrl;
+  const primaryPubkey = useCanonicalLucaPubkey();
+  // The rail's channels, as AppShell hands them to it: those you are in and
+  // have not archived.
   const channels = React.useMemo(
     () =>
       (query.data ?? []).filter(
@@ -120,51 +108,23 @@ function useConversations() {
       ),
     [query.data],
   );
-  const directMessages = React.useMemo(
-    () => channels.filter((channel) => channel.channelType === "dm"),
-    [channels],
-  );
-  const { dmChannelLabels } = useDmSidebarMetadata({
-    currentPubkey: owner,
-    directMessages,
-  });
-  const projectByChannelId = useRoomProjects(channels, owner, relay);
-  const projects = useRoomProjectCatalog(channels, owner, relay);
-  const list = React.useMemo(() => {
-    const homes = buildRailHomes({
-      agents: (agents ?? []).map(({ name, pubkey }) => ({ name, pubkey })),
-      items: buildChatListItems({
-        channels,
-        currentPubkey: owner,
-        labels: dmChannelLabels,
-      }),
-      primaryPubkey: luca,
-      projectByChannelId,
-      projects,
-    });
-    return railHomeList(homes).flatMap((home) =>
-      [home.main, ...home.sessions].flatMap((chat): HomeBaseConversation[] =>
-        chat?.channel.lastMessageAt
-          ? [
-              {
-                channelId: chat.channel.id,
-                lastMessageAt: chat.channel.lastMessageAt,
-                mark: homeMark(home),
-                name: chat === home.main ? home.name : chat.label,
-              },
-            ]
-          : [],
-      ),
-    );
-  }, [
-    agents,
+  const agents = useRailAgents();
+  const { chatListItems, projectCatalog, roomProjects } = useRailChats({
     channels,
-    dmChannelLabels,
-    luca,
-    owner,
-    projectByChannelId,
-    projects,
-  ]);
+    currentPubkey: identity?.pubkey,
+    fallbackDisplayName: identity?.displayName,
+    openChannelId: null,
+    profileDisplayName: profile?.displayName,
+    relayUrl,
+  });
+  const { homes } = useRailHomes({
+    agents,
+    items: chatListItems,
+    primaryPubkey,
+    projectByChannelId: roomProjects,
+    projects: projectCatalog,
+  });
+  const list = React.useMemo(() => homeBaseConversations(homes), [homes]);
   return { list, query };
 }
 
