@@ -3095,9 +3095,15 @@ test("WP-68: the chat renders no more often than before", async ({
   const beforeFile = path.join(PROOF, "renders-before.json");
   if (RENDERS !== "after" || !existsSync(beforeFile)) return;
   const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  // Counted from the chat open to both answers settled (WP-69 round 2): what
+  // the app does before the chat opens follows the order its first reads
+  // answer in, and moves the total by 11 on either build (12102 or 12113,
+  // the release line's own build 5 times in 9 at the higher). From the open
+  // on, the steps are the same each run, so this is the chat's own count.
   const middle = (all: typeof runs, key: string) =>
-    [...all.map((each) => each.answered[key] ?? 0)].sort((a, b) => a - b)[1] ??
-    0;
+    [
+      ...all.map((each) => (each.answered[key] ?? 0) - (each.opened[key] ?? 0)),
+    ].sort((a, b) => a - b)[1] ?? 0;
   // Every component that rendered, those in the chat, and the commits in
   // which anything rendered. A commit in which nothing rendered is counted
   // and kept, not compared: how many there are follows the timers.
