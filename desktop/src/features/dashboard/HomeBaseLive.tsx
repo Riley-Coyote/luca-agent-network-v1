@@ -59,17 +59,64 @@ type OpenSession = (
   runtime: HarnessRuntimeFamily,
   session: HarnessSession,
 ) => void;
-/** A part that could not be loaded: what to say, and how to ask again. */
-type FailedPart = { what: string; retry: () => void };
+/** A part that could not be loaded: what to say, and how to ask again from
+ *  its Try again. */
+type FailedPart = { what: string; retry: (button: HTMLElement) => void };
 
 const answered = (query: Answerable) => query.isFetched || query.isError;
+
+/** Whether a read failed and has not worked since: its error stands, or it
+ *  is being read again after a first read that failed. The query forgets
+ *  the error while a list it never read is read again; the line stays until
+ *  a read works, so Try again never takes it away early (WP-68). */
+const failing = (
+  query:
+    | Pick<
+        UseQueryResult<unknown>,
+        "errorUpdateCount" | "isError" | "isFetching" | "isPending"
+      >
+    | undefined,
+) =>
+  Boolean(
+    query &&
+      (query.isError ||
+        (query.isPending && query.isFetching && query.errorUpdateCount > 0)),
+  );
+
+/** Home's parts that can say they could not be loaded, in their order down
+ *  the page; the tools on this Mac are last, and have no rows. */
+const PARTS = ["waiting", "left-off", "motion", "mac"] as const;
+type Part = (typeof PARTS)[number];
+
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Where focus goes when a Try again that works takes its line away: the
+ *  first row of its part, else of the next part down the page with one,
+ *  else the message bar; never the page itself (WP-68). */
+function firstRowFrom(home: HTMLElement | null, part: Part) {
+  for (const each of PARTS.slice(PARTS.indexOf(part))) {
+    const row = home?.querySelector(`[data-part="${each}"] > ul > li`);
+    const first = row?.querySelector<HTMLElement>(FOCUSABLE);
+    if (first) return first;
+  }
+  return (
+    home
+      ?.closest(".pf-dashboard")
+      ?.querySelector<HTMLElement>("[data-testid='message-input']") ?? null
+  );
+}
 
 /** A part that could not be loaded, in its place: one quiet line. */
 function Failed({ part }: { part: FailedPart }) {
   return (
     <p className="pf-home-base-failed" role="status">
       {part.what}{" "}
-      <button className="pf-home-base-quiet" onClick={part.retry} type="button">
+      <button
+        className="pf-home-base-quiet"
+        onClick={(event) => part.retry(event.currentTarget)}
+        type="button"
+      >
         Try again
       </button>
     </p>
@@ -177,21 +224,45 @@ export function HomeBaseLive({
       }),
     [claude, codex, conversations.list],
   );
+
+  // A Try again pressed is kept until its line goes, which is when its read
+  // has worked: focus then goes to the first row of its part, else on down
+  // the page (firstRowFrom), unless it has gone somewhere else meanwhile
+  // (WP-68).
+  const pageRef = React.useRef<HTMLDivElement>(null);
+  const pressed = React.useRef<{ button: HTMLElement; part: Part } | null>(
+    null,
+  );
+  const again =
+    (part: Part, read: () => void) =>
+    (button: HTMLElement): void => {
+      pressed.current = { button, part };
+      read();
+    };
+  React.useLayoutEffect(() => {
+    const was = pressed.current;
+    if (!was || was.button.isConnected) return;
+    pressed.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    firstRowFrom(pageRef.current, was.part)?.focus();
+  });
+
   const unread: FailedPart[] = [
     ...(["claude_code", "codex"] as const).flatMap((runtime, index) =>
-      lists[index]?.isError
+      failing(lists[index])
         ? [
             {
-              retry: () => void lists[index]?.refetch(),
+              retry: again("left-off", () => void lists[index]?.refetch()),
               what: `${HARNESS_NAMES[runtime]} sessions could not be loaded.`,
             },
           ]
         : [],
     ),
-    ...(conversations.query.isError
+    ...(failing(conversations.query)
       ? [
           {
-            retry: () => void conversations.query.refetch(),
+            retry: again("left-off", () => void conversations.query.refetch()),
             what: "Conversations could not be loaded.",
           },
         ]
@@ -246,7 +317,6 @@ export function HomeBaseLive({
   const day = new Date(now);
   const greeting = homeBaseGreeting(day.getHours(), name);
   const mac = homeBaseOnThisMac(connections.data ?? []);
-  const pageRef = React.useRef<HTMLDivElement>(null);
   return (
     <div
       className="pf-home-base"
@@ -277,7 +347,9 @@ export function HomeBaseLive({
         <>
           {waiting.known ? (
             <Waiting
-              failed={waiting.failed.length > 0 ? retryFailed : null}
+              failed={
+                waiting.failed.length > 0 ? again("waiting", retryFailed) : null
+              }
               needs={needs}
               page={pageRef}
             />
@@ -294,7 +366,7 @@ export function HomeBaseLive({
               // read is no read of the list, so the line stays (WP-68).
               tasksStanding === "failed"
                 ? {
-                    retry: () => void taskQuery.refetch(),
+                    retry: again("motion", () => void taskQuery.refetch()),
                     what: "Your tasks could not be loaded.",
                   }
                 : null
@@ -304,10 +376,10 @@ export function HomeBaseLive({
             onAllWork={onAllWork}
             openTask={openTask}
           />
-          {connections.isError ? (
+          {failing(connections) ? (
             <Failed
               part={{
-                retry: () => void connections.refetch(),
+                retry: again("mac", () => void connections.refetch()),
                 what: "The tools on this Mac could not be checked.",
               }}
             />
@@ -337,7 +409,7 @@ function Waiting({
   page,
 }: {
   /** Reads again the lists that failed, when any did. */
-  failed: (() => void) | null;
+  failed: FailedPart["retry"] | null;
   needs: ReturnType<typeof useNeedsYouItemsOf>;
   /** Home itself, to find what follows this section. */
   page: React.RefObject<HTMLElement | null>;
@@ -457,6 +529,7 @@ function Waiting({
     <Section
       label="Waiting on you"
       list={{ className: "pf-home-base-asks", onFocus, ref: listRef }}
+      part="waiting"
       more={
         <>
           {more > 0 ? (
@@ -519,6 +592,7 @@ function LeftOff({
           ))}
         </>
       }
+      part="left-off"
     >
       {(all ? places : places.slice(0, 3)).map((place, index) => {
         const when = dashboardTaskTime(new Date(place.at).toISOString(), now);
@@ -598,6 +672,7 @@ function Motion({
           {failed ? <Failed part={failed} /> : null}
         </>
       }
+      part="motion"
     >
       {moving.slice(0, 5).map((task) => {
         const harness = HARNESS_NAMES[task.runtimeFamily];

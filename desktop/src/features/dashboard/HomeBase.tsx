@@ -75,6 +75,7 @@ export function Section({
   label,
   list,
   more,
+  part,
 }: {
   aside?: string;
   children: React.ReactNode;
@@ -82,10 +83,16 @@ export function Section({
   /** The list's own attributes, for a list that hands focus on. */
   list?: React.ComponentProps<"ul">;
   more?: React.ReactNode;
+  /** Which part of Home this is, for focus to find it (HomeBaseLive.tsx). */
+  part?: string;
 }) {
   const id = React.useId();
   return (
-    <section aria-labelledby={id} className="pf-home-base-section">
+    <section
+      aria-labelledby={id}
+      className="pf-home-base-section"
+      data-part={part}
+    >
       <h2 className="pf-home-base-label type-eyebrow" id={id}>
         {label}
         {aside ? (

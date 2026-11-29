@@ -2548,6 +2548,242 @@ test("WP-68 round 2: In motion's failure line follows the task list's standing: 
   await context.close();
 });
 
+/** Where focus is: the section and which of its rows, the message bar, or
+ *  the page itself (WP-68 round 2). */
+const whereFocusIs = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    const section = el?.closest(".pf-home-base-section");
+    const row = el?.closest("li");
+    return {
+      bar: el?.getAttribute("data-testid") === "message-input",
+      name:
+        el?.getAttribute("aria-label") ??
+        el?.textContent?.replace(/\s+/g, " ").trim() ??
+        null,
+      page:
+        !el ||
+        el === document.body ||
+        el.matches(".pf-dashboard, .pf-home-scroll, .pf-home-base"),
+      row:
+        row && section
+          ? [...section.querySelectorAll(":scope > ul > li")].indexOf(row)
+          : null,
+      section: section?.querySelector("h2")?.firstChild?.textContent ?? null,
+    };
+  });
+
+/** Lets these commands answer from now on. */
+const answerNow = (page: Page, commands: readonly string[]) =>
+  page.evaluate((commands) => {
+    const lists = (
+      window as Window & { __LISTS__?: { answer: (command: string) => void } }
+    ).__LISTS__;
+    for (const command of commands) lists?.answer(command);
+  }, commands);
+
+/** Presses a line's Try again from the keyboard while its read still fails:
+ *  whether the line stayed all the while (its own button, never one drawn
+ *  again), and where focus is once the read has failed again (most of the
+ *  app's reads try once more, a second later). */
+async function tryAgainFailing(page: Page, line: Locator) {
+  const button = line.getByRole("button", { name: "Try again" });
+  await button.evaluate((each) => {
+    each.dataset.pressedBefore = "";
+  });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(2500);
+  return {
+    focus: await whereFocusIs(page),
+    stayed: await page.evaluate(() =>
+      Boolean(document.querySelector("[data-pressed-before]")),
+    ),
+  };
+}
+
+/** Presses a line's Try again from the keyboard once its read works: where
+ *  focus is in the render the line goes in (rows read later may still come
+ *  in above it), and a moment later. */
+async function tryAgain(page: Page, line: Locator) {
+  await line.evaluate((gone) => {
+    const w = window as Window & { __LINE_GONE__?: unknown };
+    w.__LINE_GONE__ = null;
+    const watch = new MutationObserver(() => {
+      if (gone.isConnected) return;
+      watch.disconnect();
+      const el = document.activeElement as HTMLElement | null;
+      const section = el?.closest(".pf-home-base-section");
+      const row = el?.closest("li");
+      w.__LINE_GONE__ = {
+        bar: el?.getAttribute("data-testid") === "message-input",
+        name: el?.getAttribute("aria-label") ?? null,
+        page:
+          !el ||
+          el === document.body ||
+          el.matches(".pf-dashboard, .pf-home-scroll, .pf-home-base"),
+        row:
+          row && section
+            ? [...section.querySelectorAll(":scope > ul > li")].indexOf(row)
+            : null,
+        section: section?.querySelector("h2")?.firstChild?.textContent ?? null,
+      };
+    });
+    watch.observe(document, { childList: true, subtree: true });
+  });
+  await line.getByRole("button", { name: "Try again" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  return {
+    gone: await page.evaluate(
+      () => (window as Window & { __LINE_GONE__?: unknown }).__LINE_GONE__,
+    ),
+    later: await whereFocusIs(page),
+  };
+}
+
+/** A fixture whose Codex sessions cannot be read (a harness the fixture
+ *  does not know is a failed read of that list). */
+const withoutCodex = () => {
+  const fixture = harness();
+  delete (fixture.lists as Partial<typeof fixture.lists>).codex;
+  return fixture;
+};
+
+/** Each of Home's failure lines: how to make it, where it is, how its read
+ *  comes to work, and where focus goes after a Try again that works. */
+const TRY_AGAIN_CASES: Array<{
+  name: string;
+  boot: Boot;
+  line: (page: Page) => Locator;
+  works: (page: Page) => Promise<unknown>;
+  focus: Record<string, unknown>;
+  /** Whether the console stays quiet: a failed read of the conversations
+   *  is also the rail's, which says so there. */
+  quiet?: boolean;
+}> = [
+  {
+    // Its rows come back: the first of them.
+    name: "waiting",
+    boot: { fail: [LISTS.permissions] },
+    line: (page) =>
+      page
+        .getByRole("region", { name: "Waiting on you" })
+        .locator(".pf-home-base-failed"),
+    works: (page) => answerNow(page, [LISTS.permissions]),
+    focus: { page: false, row: 0, section: "Waiting on you" },
+  },
+  {
+    // Nothing in it once read: it goes, and focus goes on to the next
+    // section's first row.
+    name: "waiting, nothing in it",
+    boot: { fail: Object.values(LISTS), waiting: {} },
+    line: (page) =>
+      page
+        .getByRole("region", { name: "Waiting on you" })
+        .locator(".pf-home-base-failed"),
+    works: (page) => answerNow(page, Object.values(LISTS)),
+    focus: { page: false, row: 0, section: "Where you left off" },
+  },
+  {
+    name: "a harness's sessions",
+    boot: { fixture: withoutCodex() },
+    line: (page) =>
+      page.locator(".pf-home-base-failed", {
+        hasText: "Codex sessions could not be loaded.",
+      }),
+    works: (page) =>
+      page.evaluate((list) => {
+        const runtime = window as Window & {
+          __BUZZ_E2E_HARNESS_DASHBOARD__?: HarnessDashboardFixture;
+        };
+        if (runtime.__BUZZ_E2E_HARNESS_DASHBOARD__)
+          runtime.__BUZZ_E2E_HARNESS_DASHBOARD__.lists.codex = list;
+      }, harness().lists.codex),
+    focus: { page: false, row: 0, section: "Where you left off" },
+  },
+  {
+    name: "conversations",
+    boot: { fail: ["get_channels"] },
+    line: (page) =>
+      page.locator(".pf-home-base-failed", {
+        hasText: "Conversations could not be loaded.",
+      }),
+    works: (page) => answerNow(page, ["get_channels"]),
+    focus: { page: false, row: 0, section: "Where you left off" },
+    quiet: false,
+  },
+  {
+    name: "in motion",
+    boot: { fail: ["list_all_runtime_tasks"] },
+    line: (page) =>
+      page
+        .getByRole("region", { name: "In motion" })
+        .locator(".pf-home-base-failed"),
+    works: (page) => answerNow(page, ["list_all_runtime_tasks"]),
+    focus: { page: false, row: 0, section: "In motion" },
+  },
+  {
+    // Nothing moving once read: nothing follows it, so the message bar.
+    name: "in motion, nothing moving",
+    boot: {
+      fail: ["list_all_runtime_tasks"],
+      fixture: { ...harness(), tasks: [] },
+    },
+    line: (page) =>
+      page
+        .getByRole("region", { name: "In motion" })
+        .locator(".pf-home-base-failed"),
+    works: (page) => answerNow(page, ["list_all_runtime_tasks"]),
+    focus: { bar: true, page: false },
+  },
+  {
+    // Nothing follows: the message bar.
+    name: "the tools on this Mac",
+    boot: { fail: ["list_runtime_connection_status"] },
+    line: (page) =>
+      page.locator(".pf-home-base-failed", {
+        hasText: "The tools on this Mac could not be checked.",
+      }),
+    works: (page) => answerNow(page, ["list_runtime_connection_status"]),
+    focus: { bar: true, page: false },
+  },
+];
+
+test("WP-68 round 2: a Try again that fails keeps its line and focus; one that works sends focus to the first row of its section, else on down the page, never to the page", async ({
+  browser,
+}) => {
+  const seen: Record<string, unknown> = {};
+  for (const each of TRY_AGAIN_CASES) {
+    const { context, errors, page } = await boot(browser, each.boot);
+    await settle(page);
+    const line = each.line(page);
+    await expect(line, each.name).toBeVisible();
+    // Its read still fails: the line stays, and focus on its Try again.
+    const failingStill = await tryAgainFailing(page, line);
+    await expect(line, each.name).toBeVisible();
+    // Its read works: the line goes, and focus goes on.
+    await each.works(page);
+    const after = await tryAgain(page, line);
+    seen[each.name] = { after, failingStill };
+    expect
+      .soft(failingStill, `${each.name}: a Try again that fails`)
+      .toMatchObject({
+        focus: { name: "Try again", page: false },
+        stayed: true,
+      });
+    expect
+      .soft(after.gone, `${each.name}: a Try again that works`)
+      .toMatchObject(each.focus);
+    expect
+      .soft(after.later, `${each.name}: and focus stays`)
+      .toMatchObject({ page: false });
+    if (each.quiet !== false) expect(errors, each.name).toEqual([]);
+    await context.close();
+  }
+  measure("focus-after-try-again", seen);
+});
+
 /** The paragraph under the headline: how many lines tall it is, how many
  *  lines its words take (by where the words themselves are drawn, never the
  *  boxes around them), and one line's height. A line it holds with no words
