@@ -442,6 +442,13 @@ textarea.pf-home-base-now:focus-visible {
   padding: 2px 0 14px 28px;
 }
 
+/* A project made here: Needs you's own line in its row's place, its words on
+ * the rows' words' edge (WP-66 round 2, decision 7). */
+.pf-dashboard .pf-home-base-asks > .pf-home-base-settled {
+  margin: 0 -8px;
+  padding: 8px 8px 8px 36px;
+}
+
 /* A part that could not be loaded: one faint line on the words' edge, its
  * Try again beside it. */
 .pf-home-base-failed {

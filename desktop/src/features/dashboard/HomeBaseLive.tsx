@@ -18,6 +18,8 @@ import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import { useProfileQuery } from "@/features/profile/hooks";
+import { ProjectProposalSettled } from "@/features/projects/ui/ProjectProposalAsk";
+import { useSettledProjectRequests } from "@/features/projects/useProjectProposals";
 import type { useRuntimeConnectionsQuery } from "@/features/runtime-sessions/hooks";
 import {
   useRailAgents,
@@ -331,7 +333,57 @@ function Waiting({
     ) ?? [])
       name.title = name.textContent ?? "";
   });
-  if (shown.length === 0) return null;
+  // A project answered here leaves Needs you's own line in its row's place,
+  // until it is closed or you leave the page, as in Needs you; it no longer
+  // waits, so it is never counted.
+  const [answeredHere, setAnsweredHere] = React.useState<
+    readonly { requestId: string; slot: number }[]
+  >([]);
+  const onAnswered = (requestId: string) =>
+    setAnsweredHere((current) => [
+      ...current,
+      { requestId, slot: keys.indexOf(`project:${requestId}`) },
+    ]);
+  const answeredIds = React.useMemo(
+    () => answeredHere.map((each) => each.requestId),
+    [answeredHere],
+  );
+  const settled = useSettledProjectRequests(answeredIds);
+  if (shown.length === 0 && settled.lines.length === 0) return null;
+  const rows: React.ReactNode[] = shown.map((item) => (
+    <NeedsYouAsk
+      common={{
+        "data-ask-key": item.key,
+        "data-needs-kind": item.kind,
+        "data-testid": `home-base-ask-${item.key}`,
+        face: <Face mark={{ kind: "agent", key: item.askedBy }} />,
+        onOpen: () => needs.openItem(item),
+      }}
+      item={item}
+      key={item.key}
+      nameOf={needs.nameOf}
+      onAnswered={onAnswered}
+      projectSourceIds={needs.sourceIdsOf(item.conversationId)}
+      summary={needs.nameOf(item.askedBy)}
+    />
+  ));
+  for (const { requestId, slot } of [...answeredHere].sort(
+    (a, b) => a.slot - b.slot,
+  )) {
+    const line = settled.lines.find((each) => each.requestId === requestId);
+    if (!line) continue;
+    rows.splice(
+      Math.min(Math.max(0, slot), rows.length),
+      0,
+      <li className="pf-home-base-settled" key={`settled:${requestId}`}>
+        <ProjectProposalSettled
+          line={line}
+          onDismiss={() => settled.dismiss(requestId)}
+          onPage
+        />
+      </li>,
+    );
+  }
   const more = needs.items.length - shown.length;
   return (
     <Section
@@ -343,22 +395,7 @@ function Waiting({
         ) : null
       }
     >
-      {shown.map((item) => (
-        <NeedsYouAsk
-          common={{
-            "data-ask-key": item.key,
-            "data-needs-kind": item.kind,
-            "data-testid": `home-base-ask-${item.key}`,
-            face: <Face mark={{ kind: "agent", key: item.askedBy }} />,
-            onOpen: () => needs.openItem(item),
-          }}
-          item={item}
-          key={item.key}
-          nameOf={needs.nameOf}
-          projectSourceIds={needs.sourceIdsOf(item.conversationId)}
-          summary={needs.nameOf(item.askedBy)}
-        />
-      ))}
+      {rows}
     </Section>
   );
 }

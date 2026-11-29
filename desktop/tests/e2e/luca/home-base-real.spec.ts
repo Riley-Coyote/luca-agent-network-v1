@@ -1802,3 +1802,100 @@ test("after the last answer, focus goes on to the next section's first row, else
   }
   measure("fix-focus-after-last", seen);
 });
+
+test("Create on Home leaves Needs you's own line in the row's place, and it leaves as it does there", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser);
+  await settle(page);
+  const home = page.getByTestId("home-base");
+  const row = page.getByTestId("home-base-ask-project:project-ghost");
+  await expect(row).toBeVisible();
+  // Waiting's rows, in order, and where the project's row stands.
+  const slots = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".pf-home-base-asks > li")].map((li) =>
+        li.querySelector("[data-testid='project-proposal-settled']")
+          ? "line"
+          : ((li as HTMLElement).dataset.askKey ?? "?"),
+      ),
+    );
+  const before = await slots();
+  const rowBox = await row.boundingBox();
+  await row.getByRole("button", { name: "Create", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(row).toHaveCount(0, { timeout: 15_000 });
+
+  // Needs you's own line, in its words, the way in focused.
+  const line = home.getByTestId("project-proposal-settled");
+  await expect(line).toHaveCount(1);
+  await expect(line).toContainText("Ghost app is in your projects.");
+  const open = line.getByTestId("project-proposal-open");
+  await expect(open).toHaveText("Open Ghost app");
+  await expect(open).toBeFocused();
+  // In the row's place: its slot, its top, its words on the rows' edge.
+  const after = await slots();
+  const lineBox = await home
+    .locator(".pf-home-base-asks > li")
+    .filter({ has: page.getByTestId("project-proposal-settled") })
+    .boundingBox();
+  const edges = await page.evaluate(() => ({
+    line: document
+      .querySelector(".pf-home-base-asks .luca-project-settled__words")
+      ?.getBoundingClientRect().x,
+    rows: [
+      ...document.querySelectorAll(
+        ".pf-home-base-asks .luca-place-row-summary",
+      ),
+    ].map((name) => name.getBoundingClientRect().x),
+  }));
+  // Made, it no longer waits: five do now, and the sixth has come up.
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(
+    "Five things are waiting on you. Two tasks are in motion.",
+  );
+  const seen = { after, before, edges, lineBox, rowBox };
+  measure("fix-project-created-line", seen);
+  expect
+    .soft(after.indexOf("line"))
+    .toBe(before.indexOf("project:project-ghost"));
+  expect.soft(after).toContain("proposal:proposal-images");
+  expect
+    .soft(Math.abs((lineBox?.y ?? 0) - (rowBox?.y ?? 0)))
+    .toBeLessThanOrEqual(1);
+  for (const x of edges.rows)
+    expect.soft(Math.abs((edges.line ?? 0) - x)).toBeLessThanOrEqual(1);
+  await still(page, path.join(PROOF, "fix-project-created-line-dark.png"));
+
+  // It leaves as in Needs you: its own Dismiss, for good.
+  await line.getByTestId("project-proposal-dismiss").click();
+  await expect(line).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+
+  // Made again, then the owner leaves the page: the line goes too.
+  await page.evaluate(
+    (seed) =>
+      (
+        window as Window & {
+          __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (seed: unknown) => void;
+        }
+      ).__BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?.(seed),
+    {
+      ...WAITING.projectProposals[0],
+      projectName: "Field notes",
+      requestId: "project-field",
+    },
+  );
+  const field = page.getByTestId("home-base-ask-project:project-field");
+  await expect(field).toBeVisible({ timeout: 15_000 });
+  await field.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(line).toContainText("Field notes is in your projects.", {
+    timeout: 15_000,
+  });
+  await page.goto("/#/needs-you");
+  await expect(page.getByTestId("needs-you-card")).toBeVisible();
+  await page.goto("/#/dashboard");
+  await expect(home.locator(".pf-home-base-section").first()).toBeVisible();
+  await expect(line).toHaveCount(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
