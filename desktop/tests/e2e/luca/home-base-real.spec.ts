@@ -328,60 +328,102 @@ type Lists = {
  *  command named here is held, failed or kept waiting, and every call is
  *  counted. `window.__LISTS__.answer(command)` lets one answer from then on
  *  and releases the calls kept waiting; `keep(command)` keeps its calls
- *  waiting from then on (WP-68 round 3). */
+ *  waiting from then on (WP-68 round 3). A read of the signed record goes
+ *  to the relay, not to a command, and is named `signed record` (WP-69
+ *  round 4). */
 async function controlLists(page: Page, lists: Lists) {
-  await page.addInitScript(({ fail = [], hold = {}, never = [] }: Lists) => {
-    type Invoke = (...call: unknown[]) => Promise<unknown>;
-    let inner: Invoke = () => Promise.reject(new Error("No mock yet."));
-    const failing = new Set(fail);
-    const waiting = new Set(never);
-    const kept = new Map<string, Array<() => void>>();
-    const calls: Record<string, number> = {};
-    (window as Window & { __LISTS__?: unknown }).__LISTS__ = {
-      answer(command: string) {
-        failing.delete(command);
-        waiting.delete(command);
-        for (const go of kept.get(command) ?? []) go();
-        kept.delete(command);
-      },
-      calls,
-      keep(command: string) {
-        failing.delete(command);
-        waiting.add(command);
-      },
-    };
-    const internals = {};
-    Object.defineProperty(internals, "invoke", {
-      configurable: true,
-      get:
-        (): Invoke =>
-        (command, ...rest) => {
-          // A listener is named by its event, so that one can be kept
-          // waiting on its own (WP-68 round 3).
-          const name =
-            command === "plugin:event|listen"
-              ? `listen ${(rest[0] as { event?: string } | undefined)?.event}`
-              : String(command);
-          calls[name] = (calls[name] ?? 0) + 1;
-          const call = () => inner(command, ...rest);
-          if (failing.has(name))
-            return Promise.reject(new Error(`${name} could not be read.`));
-          if (waiting.has(name))
-            return new Promise<void>((go) =>
-              kept.set(name, [...(kept.get(name) ?? []), go]),
-            ).then(call);
-          const wait = (hold[name] ?? 0) - performance.now();
-          return wait > 0
-            ? new Promise((done) => setTimeout(done, wait)).then(call)
-            : call();
+  await page.addInitScript(
+    ({
+      fail = [],
+      hold = {},
+      never = [],
+      recordKind,
+    }: Lists & { recordKind: number }) => {
+      type Invoke = (...call: unknown[]) => Promise<unknown>;
+      // As the mock tells its own signed-record read apart: a history REQ
+      // naming minds, in no conversation, for the record's kinds.
+      const recordRead = (payload: unknown) => {
+        try {
+          const sent = (payload as { message?: { data?: string } } | undefined)
+            ?.message?.data;
+          const [type, subId, filter] = JSON.parse(sent ?? "[]") as [
+            string,
+            string,
+            Record<string, unknown> | undefined,
+          ];
+          const authors = filter?.authors;
+          const kinds = filter?.kinds;
+          return (
+            type === "REQ" &&
+            !String(subId).startsWith("live-") &&
+            Array.isArray(authors) &&
+            authors.length > 0 &&
+            !filter?.["#h"] &&
+            !filter?.["#a"] &&
+            !filter?.["#e"] &&
+            !filter?.ids &&
+            Array.isArray(kinds) &&
+            kinds.includes(recordKind)
+          );
+        } catch {
+          return false;
+        }
+      };
+      let inner: Invoke = () => Promise.reject(new Error("No mock yet."));
+      const failing = new Set(fail);
+      const waiting = new Set(never);
+      const kept = new Map<string, Array<() => void>>();
+      const calls: Record<string, number> = {};
+      (window as Window & { __LISTS__?: unknown }).__LISTS__ = {
+        answer(command: string) {
+          failing.delete(command);
+          waiting.delete(command);
+          for (const go of kept.get(command) ?? []) go();
+          kept.delete(command);
         },
-      set: (invoke: Invoke) => {
-        inner = invoke;
-      },
-    });
-    (window as Window & { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ =
-      internals;
-  }, lists);
+        calls,
+        keep(command: string) {
+          failing.delete(command);
+          waiting.add(command);
+        },
+      };
+      const internals = {};
+      Object.defineProperty(internals, "invoke", {
+        configurable: true,
+        get:
+          (): Invoke =>
+          (command, ...rest) => {
+            // A listener is named by its event, so that one can be kept
+            // waiting on its own (WP-68 round 3).
+            const name =
+              command === "plugin:event|listen"
+                ? `listen ${(rest[0] as { event?: string } | undefined)?.event}`
+                : command === "plugin:websocket|send" && recordRead(rest[0])
+                  ? "signed record"
+                  : String(command);
+            calls[name] = (calls[name] ?? 0) + 1;
+            const call = () => inner(command, ...rest);
+            if (failing.has(name))
+              return Promise.reject(new Error(`${name} could not be read.`));
+            if (waiting.has(name))
+              return new Promise<void>((go) =>
+                kept.set(name, [...(kept.get(name) ?? []), go]),
+              ).then(call);
+            const wait = (hold[name] ?? 0) - performance.now();
+            return wait > 0
+              ? new Promise((done) => setTimeout(done, wait)).then(call)
+              : call();
+          },
+        set: (invoke: Invoke) => {
+          inner = invoke;
+        },
+      });
+      (
+        window as Window & { __TAURI_INTERNALS__?: object }
+      ).__TAURI_INTERNALS__ = internals;
+    },
+    { ...lists, recordKind: KIND_GIT_ISSUE },
+  );
 }
 
 /** When Home sets its own second, read on the clock that second runs on
@@ -3572,6 +3614,88 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
   }
 });
 
+/** Run once against the build before a round with HOME_BASE_PHASE=base, then
+ *  against this one (WP-69 round 4: the signed record's key moved into the
+ *  hook's own file). */
+test("switch off: All activity, its words and its picture, as before the round", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await bootOff(browser, "/", (page) =>
+    expect(page.locator("[data-shell-rail]")).toBeVisible(),
+  );
+  await expect(page.getByTestId("home-base")).toHaveCount(0);
+  await signWork(
+    page,
+    WREN,
+    KIND_GIT_ISSUE,
+    "The Tidepool page needs a preview badge",
+    "design",
+  );
+  await signWork(
+    page,
+    ATLAS,
+    KIND_GIT_PULL_REQUEST,
+    "Smaller images for the landing page",
+    "engineering",
+  );
+  await goTo(page, "/pulse");
+  const card = page.getByTestId("all-activity-card");
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(
+    card.getByText("Smaller images for the landing page"),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(800);
+  await waitForAnimations(page);
+  const mask = [];
+  for (const canvas of await page.locator("canvas").all()) {
+    const box = await canvas.boundingBox();
+    if (box && box.width < 200 && box.height < 200) mask.push(canvas);
+  }
+  const file = path.join(
+    PROOF,
+    `all-activity-off-${BASE_PHASE ? "base" : "ours"}.png`,
+  );
+  mkdirSync(PROOF, { recursive: true });
+  await card.screenshot({
+    animations: "disabled",
+    caret: "hide",
+    mask,
+    path: file,
+  });
+  const seen = {
+    labels: await card
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent),
+      ),
+    picture: sha(file),
+    text: await card.evaluate((el) => (el as HTMLElement).innerText),
+  };
+  expect(errors).toEqual([]);
+  await context.close();
+  if (BASE_PHASE) {
+    measure("all-activity-off-base", seen);
+    return;
+  }
+  const baseFile = path.join(PROOF, "all-activity-off-base.json");
+  const base: typeof seen | null = existsSync(baseFile)
+    ? JSON.parse(readFileSync(baseFile, "utf8"))
+    : null;
+  measure("all-activity-off", {
+    compared: Boolean(base),
+    labels: base
+      ? JSON.stringify(seen.labels) === JSON.stringify(base.labels)
+      : null,
+    picture: base ? seen.picture === base.picture : null,
+    text: base ? seen.text === base.text : null,
+  });
+  expect(base, "the base was kept first").toBeTruthy();
+  expect(seen.text).toBe(base?.text);
+  expect(seen.labels).toEqual(base?.labels);
+  expect(seen.picture).toBe(base?.picture);
+});
+
 /** WP-68 round 3: the count Home's sentence gives, or null while it gives
  *  none. */
 const COUNT_WORDS =
@@ -5659,6 +5783,256 @@ test("WP-69 round 3: the agents read fails; after Try again focus lands on the a
   measure("wp69r3-agents-failed", { focus });
   expect(focus.section).toBe("While you were away");
   expect(focus.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 4: the signed record silent eight seconds: Try again asks it again, it answers, and focus lands on the section's first row", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+    hold: {},
+  });
+  await settle(page);
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 3);
+  await signWork(
+    page,
+    WREN,
+    KIND_GIT_ISSUE,
+    "The Tidepool page needs a preview badge",
+    "design",
+  );
+  await idle(page, 2);
+  await input(page);
+  // The agents have answered; the signed record stops answering, and what it
+  // said is forgotten. Home opens.
+  await page.evaluate(() => {
+    (
+      window as Window & { __LISTS__?: { keep: (command: string) => void } }
+    ).__LISTS__?.keep("signed record");
+    void (
+      window as Window & {
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          resetQueries: (input: { queryKey: string[] }) => Promise<void>;
+        };
+      }
+    ).__BUZZ_E2E_QUERY_CLIENT__?.resetQueries({
+      queryKey: ["provenance-all"],
+    });
+  });
+  const opened = await page.evaluate(() => performance.now());
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  const line = section.locator(".pf-home-base-failed");
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  const lineAt = await page.evaluate(() => performance.now());
+  const agentsHeld = await page.evaluate(
+    () =>
+      (
+        window as Window & {
+          __BUZZ_E2E_QUERY_CLIENT__?: {
+            getQueryData: (key: string[]) => unknown;
+          };
+        }
+      ).__BUZZ_E2E_QUERY_CLIENT__?.getQueryData(["managed-agents"]) !==
+      undefined,
+  );
+  const asked = await pressWhileSilent(page, line, "signed record");
+  await expect(line).toBeVisible();
+  await answerNow(page, ["signed record"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(section.locator(":scope > ul > li")).toHaveCount(2, {
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(500);
+  const focus = await whereFocusIs(page);
+  const shown = await awaySection(page);
+  measure("wp69r4-record-silent", {
+    agentsHeld,
+    asked,
+    focus,
+    lineAfter: lineAt - opened,
+    rows: shown?.rows.map((row) => row.sentence),
+  });
+  expect(agentsHeld).toBe(true);
+  expect(lineAt - opened).toBeGreaterThanOrEqual(7900);
+  expect(asked).toBeGreaterThanOrEqual(1);
+  expect(focus.section).toBe("While you were away");
+  expect(focus.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69 round 4: a name's ring hugs the word inside the sentence, and the sentence never moves (3×, dark)", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+    scale: 3,
+  });
+  await settle(page);
+  const chat = await chatWith(page, LUCA);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
+  await idle(page, 1);
+  await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 1);
+  await sign(page, LUCA, "The release notes are drafted.", "general");
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const talk = page.locator("[data-part='away'] .pf-home-base-talk");
+  await expect(talk).toHaveText(
+    "3 messages in general, design and your chat with Luca",
+    { timeout: 15_000 },
+  );
+  await talk.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  // Where the sentence and each name sit, and for one name its ring's box
+  // against the first letter of the word after it.
+  const layout = (name?: string) =>
+    talk.evaluate((el, name) => {
+      const box = (r: DOMRect) => ({
+        bottom: Math.round(r.bottom * 100) / 100,
+        left: Math.round(r.left * 100) / 100,
+        right: Math.round(r.right * 100) / 100,
+        top: Math.round(r.top * 100) / 100,
+      });
+      const whole = document.createRange();
+      whole.selectNodeContents(el);
+      const names = [...el.querySelectorAll("button")].map((b) =>
+        box(b.getBoundingClientRect()),
+      );
+      const sentence = {
+        height: Math.round(el.getBoundingClientRect().height * 100) / 100,
+        width: Math.round(whole.getBoundingClientRect().width * 100) / 100,
+      };
+      if (!name) return { names, sentence };
+      const button = [...el.querySelectorAll("button")].find(
+        (b) => b.textContent === name,
+      ) as HTMLElement;
+      const style = getComputedStyle(button);
+      const reach =
+        (style.outlineStyle === "none"
+          ? 0
+          : Number.parseFloat(style.outlineWidth)) +
+        Number.parseFloat(style.outlineOffset);
+      const own = button.getBoundingClientRect();
+      const ring = {
+        bottom: own.bottom + reach,
+        left: own.left - reach,
+        right: own.right + reach,
+        top: own.top - reach,
+      };
+      // The next word: the first letter after the name that is not a comma
+      // or a space.
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let letter: DOMRect | null = null;
+      // And, kept to report, the last letter of the word before it.
+      let before: DOMRect | null = null;
+      let after = false;
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        if (button.contains(node)) {
+          after = true;
+          continue;
+        }
+        if (!after) {
+          const text = node.textContent ?? "";
+          const at = text.search(/\S\s*$/);
+          if (at < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + 1);
+          before = range.getBoundingClientRect();
+          continue;
+        }
+        const text = node.textContent ?? "";
+        const at = text.search(/[^\s,]/);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        letter = range.getBoundingClientRect();
+        break;
+      }
+      return {
+        names,
+        ring: box(
+          new DOMRect(
+            ring.left,
+            ring.top,
+            ring.right - ring.left,
+            ring.bottom - ring.top,
+          ),
+        ),
+        nextLetter: letter ? box(letter) : null,
+        lastLetterBefore: before ? box(before) : null,
+        outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineOffset}`,
+        padding: style.padding,
+        sentence,
+        clear: letter ? ring.right <= letter.left : null,
+      };
+    }, name);
+  await page.mouse.move(2, 790);
+  await waitForAnimations(page);
+  const rest = await layout();
+  const seen: Record<string, unknown> = { rest };
+  for (const name of ["general", "design"]) {
+    const button = talk.getByRole("button", { name, exact: true });
+    await button.hover();
+    await waitForAnimations(page);
+    seen[`${name} hovered`] = await layout();
+    await page.mouse.move(2, 790);
+    await button.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await waitForAnimations(page);
+    seen[`${name} focused`] = await layout(name);
+  }
+  measure("wp69r4-ring", seen);
+  for (const name of ["general", "design"]) {
+    const focused = seen[`${name} focused`] as {
+      clear: boolean | null;
+      names: unknown;
+      sentence: unknown;
+    };
+    const hovered = seen[`${name} hovered`] as {
+      names: unknown;
+      sentence: unknown;
+    };
+    expect(focused.clear, `${name}'s ring stops before the next word`).toBe(
+      true,
+    );
+    expect(focused.sentence).toEqual(rest.sentence);
+    expect(focused.names).toEqual(rest.names);
+    expect(hovered.sentence).toEqual(rest.sentence);
+    expect(hovered.names).toEqual(rest.names);
+  }
+  // The still: focus from the keyboard on `general`, which a comma and then
+  // `design` follow.
+  const general = talk.getByRole("button", { name: "general", exact: true });
+  await general.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await waitForAnimations(page);
+  const box = await talk.boundingBox();
+  if (!box) throw new Error("No messages line.");
+  await page.screenshot({
+    clip: {
+      height: box.height + 24,
+      width: Math.min(box.width, 520) + 24,
+      x: box.x - 12,
+      y: box.y - 12,
+    },
+    path: path.join(SHOTS, "wp69r4-name-focused-3x.png"),
+  });
   expect(errors).toEqual([]);
   await context.close();
 });
