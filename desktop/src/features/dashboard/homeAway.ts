@@ -51,15 +51,23 @@ export type HomeAwayStory = {
   backAt: number;
 };
 
-/** A kept record, if it is one. */
+/** The earliest a kept time can be: this app did not exist before 2024. */
+const EARLIEST = Date.UTC(2024, 0, 1);
+
+/** A kept time that is a real time: a finite number, not before 2024. */
+const realTime = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= EARLIEST;
+
+/** A kept record, if it is one: a record whose times are not real times is
+ *  as none (WP-69 round 3), so no story ever starts before this app was. */
 export function homeAwayParse(raw: string | null): HomeAwayRecord | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Partial<HomeAwayRecord> | null;
     if (
       !value ||
-      !Number.isFinite(value.lastHere) ||
-      !Number.isFinite(value.since) ||
+      !realTime(value.lastHere) ||
+      !realTime(value.since) ||
       typeof value.looked !== "boolean"
     )
       return null;

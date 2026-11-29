@@ -67,12 +67,65 @@ describe("homeAwayParse", () => {
   it("reads only a whole record", () => {
     assert.equal(homeAwayParse(null), null);
     assert.equal(homeAwayParse("not json"), null);
-    assert.equal(homeAwayParse('{"lastHere":1,"since":2}'), null);
-    assert.deepEqual(homeAwayParse('{"lastHere":1,"since":2,"looked":false}'), {
-      lastHere: 1,
-      looked: false,
-      since: 2,
+    assert.equal(
+      homeAwayParse(JSON.stringify({ lastHere: T, since: T })),
+      null,
+    );
+    assert.deepEqual(
+      homeAwayParse(JSON.stringify({ lastHere: T, looked: false, since: T })),
+      { lastHere: T, looked: false, since: T },
+    );
+  });
+
+  it("a time that is not a real time is a first run (WP-69 round 3)", () => {
+    const kept = (lastHere, since) =>
+      homeAwayParse(JSON.stringify({ lastHere, looked: true, since }));
+    const old = Date.parse("2019-06-01T12:00:00Z");
+    for (const bad of [-5, 0, 1, old]) {
+      assert.equal(kept(bad, bad), null, `both ${bad}`);
+      // One good value beside one bad one is no record either.
+      assert.equal(kept(T, bad), null, `since ${bad}`);
+      assert.equal(kept(bad, T), null, `lastHere ${bad}`);
+    }
+    assert.equal(kept(T, "1"), null);
+    assert.equal(
+      homeAwayParse('{"lastHere":1e999,"since":1,"looked":true}'),
+      null,
+    );
+    assert.deepEqual(kept(T, T - 5), {
+      lastHere: T,
+      looked: true,
+      since: T - 5,
     });
+  });
+
+  it("the store starts a first run over a record of unreal times", () => {
+    const store = new Map([
+      [
+        "polyphonic-home-away-v1:one",
+        JSON.stringify({ lastHere: -5, looked: true, since: -5 }),
+      ],
+    ]);
+    const target = new EventTarget();
+    globalThis.window = {
+      addEventListener: (...all) => target.addEventListener(...all),
+      removeEventListener: (...all) => target.removeEventListener(...all),
+    };
+    globalThis.localStorage = {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, String(value)),
+    };
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: T });
+    try {
+      const stop = startHomeAway("one", { main: true });
+      assert.deepEqual(homeAwayStory(), { away: false, backAt: T, since: T });
+      stop();
+    } finally {
+      resetHomeAway();
+      mock.timers.reset();
+      delete globalThis.window;
+      delete globalThis.localStorage;
+    }
   });
 });
 
@@ -208,7 +261,7 @@ describe("startHomeAway", () => {
   it("another window keeps only the time, and tells no story", () => {
     fake.store.set(
       key,
-      JSON.stringify({ lastHere: T, looked: true, since: 7 }),
+      JSON.stringify({ lastHere: T, looked: true, since: T - 7 }),
     );
     startHomeAway("one", { main: false });
     assert.equal(homeAwayStory(), null);
@@ -217,7 +270,7 @@ describe("startHomeAway", () => {
     assert.deepEqual(kept(), {
       lastHere: T + 2 * MINUTE,
       looked: true,
-      since: 7,
+      since: T - 7,
     });
     assert.equal(fake.counts.storage ?? 0, 0);
   });
