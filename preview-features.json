@@ -66,6 +66,14 @@
       "platforms": [
         "desktop"
       ]
+    },
+    {
+      "id": "home-base",
+      "name": "Home as your home base",
+      "description": "A design study of Home with sample content: what is waiting on you, where you left off, and what happened while you were away",
+      "platforms": [
+        "desktop"
+      ]
     }
   ]
 }
