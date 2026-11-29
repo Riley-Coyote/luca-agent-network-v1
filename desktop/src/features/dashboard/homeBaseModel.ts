@@ -69,11 +69,6 @@ export function homeBaseSentence(
   return `${waits} ${moving === 1 ? "One task is in motion." : `${many(moving)} tasks are in motion.`}`;
 }
 
-/** The longest of Home's sentences (the words for a failure, and a count of
- *  five letters), which its line keeps room for from the first paint
- *  (WP-68). */
-export const HOME_BASE_LONGEST_SENTENCE = homeBaseSentence(null, 7);
-
 /** The five lists of what waits on you, in the order a person meets them. */
 const WAITING_LISTS: readonly NeedsYouList[] = [
   "permissions",

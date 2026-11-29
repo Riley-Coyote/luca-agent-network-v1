@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 
 import { buildRailHomes } from "@/features/sidebar/lib/railHomes.ts";
 import {
-  HOME_BASE_LONGEST_SENTENCE,
   homeBaseConversations,
   homeBaseDrewOn,
   homeBaseGreeting,
@@ -89,13 +88,6 @@ describe("homeBaseSentence", () => {
     assert.equal(
       homeBaseSentence(null, null),
       "Not everything waiting on you could be loaded.",
-    );
-  });
-
-  it("keeps room for its longest", () => {
-    assert.equal(
-      HOME_BASE_LONGEST_SENTENCE,
-      "Not everything waiting on you could be loaded. Seven tasks are in motion.",
     );
   });
 });

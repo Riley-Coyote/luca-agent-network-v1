@@ -39,7 +39,6 @@ import {
 } from "./dashboardModel";
 import { Face, Section } from "./HomeBase";
 import {
-  HOME_BASE_LONGEST_SENTENCE,
   type HomeBasePlace,
   homeBaseConversations,
   homeBaseGreeting,
@@ -262,9 +261,8 @@ export function HomeBaseLive({
           day: "numeric",
         })}
         nowKey={nowKey}
-        room={`${greeting} ${HOME_BASE_LONGEST_SENTENCE}`}
         standfirst={
-          <span>
+          <>
             {greeting}
             {sentence ? (
               <>
@@ -272,7 +270,7 @@ export function HomeBaseLive({
                 <span className="pf-home-base-sentence">{sentence}</span>
               </>
             ) : null}
-          </span>
+          </>
         }
       />
       {arrived ? (

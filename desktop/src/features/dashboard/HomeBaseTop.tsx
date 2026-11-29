@@ -69,15 +69,10 @@ type Origin = "headline" | "change";
 export function HomeBaseTop({
   day,
   nowKey,
-  room,
   standfirst,
 }: {
   day: React.ReactNode;
   nowKey: string | null;
-  /** The longest the standfirst can say: its line keeps that much room from
-   *  the first paint, so nothing moves when its words arrive (WP-68). The
-   *  standfirst is then one element. */
-  room?: string;
   standfirst: React.ReactNode;
 }) {
   const now = useHomeBaseNow(nowKey);
@@ -195,9 +190,7 @@ export function HomeBaseTop({
           Change
         </button>
       </div>
-      <p className="pf-home-base-read" data-room={room}>
-        {standfirst}
-      </p>
+      <p className="pf-home-base-read">{standfirst}</p>
     </header>
   );
 }

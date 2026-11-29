@@ -368,6 +368,9 @@ type Boot = Lists & {
   fixture?: HarnessDashboardFixture | null;
   height?: number;
   mode?: Mode;
+  /** The person's own name, there before Home first draws (WP-68 round 2):
+   *  given to the mock as soon as the mock is made. */
+  name?: string;
   /** Others known from their profiles: people, and agents not on this Mac. */
   profiles?: {
     displayName: string | null;
@@ -389,6 +392,7 @@ async function boot(
     height = 800,
     hold,
     mode = "dark",
+    name,
     never,
     profiles,
     waiting = WAITING,
@@ -411,6 +415,18 @@ async function boot(
   });
   if (hold || fail || never) await controlLists(page, { fail, hold, never });
   if (watch) await watchArrival(page);
+  if (name)
+    await page.addInitScript((name: string) => {
+      let invoke: Mock | undefined;
+      Object.defineProperty(window, "__BUZZ_E2E_INVOKE_MOCK_COMMAND__", {
+        configurable: true,
+        get: () => invoke,
+        set: (made: Mock) => {
+          invoke = made;
+          void made("update_profile", { displayName: name });
+        },
+      });
+    }, name);
   await installMockBridge(page, {
     managedAgents: agents.map((agent) => ({ ...agent })),
     ...(profiles ? { searchProfiles: profiles } : {}),
@@ -2001,7 +2017,8 @@ const NOT_EVERYTHING =
  *  the rows it came with, each wording the sentence had, when the line
  *  saying a list failed first showed, where the top stood at its first
  *  paint, each place the first section below Waiting on you's stood, and
- *  each new arrangement of every section (WP-68 round 2). */
+ *  each new arrangement of every section and each new height or wording of
+ *  the paragraph under the headline (WP-68 round 2). */
 async function watchArrival(page: Page) {
   await page.addInitScript(() => {
     type Box = { y: number; height: number } | null;
@@ -2009,6 +2026,7 @@ async function watchArrival(page: Page) {
       below: [] as { at: number; name: string; y: number }[],
       failedLine: null as number | null,
       layout: [] as { at: number; sections: [string, number][] }[],
+      paragraph: [] as { at: number; height: number; text: string }[],
       sentences: [] as { at: number; text: string }[],
       top: null as { headline: Box; read: Box } | null,
       waiting: [] as { at: number; keys: string[]; present: boolean }[],
@@ -2062,6 +2080,14 @@ async function watchArrival(page: Page) {
         JSON.stringify(seen.layout.at(-1)?.sections ?? [])
       )
         seen.layout.push({ at, sections });
+      const read = home.querySelector(".pf-home-base-read");
+      if (read) {
+        const { height } = read.getBoundingClientRect();
+        const text = read.textContent ?? "";
+        const was = seen.paragraph.at(-1);
+        if (was?.height !== height || was.text !== text)
+          seen.paragraph.push({ at, height, text });
+      }
       const text =
         home.querySelector(".pf-home-base-sentence")?.textContent ?? "";
       if (text !== (seen.sentences.at(-1)?.text ?? ""))
@@ -2093,6 +2119,7 @@ async function arrival(page: Page) {
         below: { at: number; name: string; y: number }[];
         failedLine: number | null;
         layout: { at: number; sections: [string, number][] }[];
+        paragraph: { at: number; height: number; text: string }[];
         sentences: { at: number; text: string }[];
         top: Record<string, { height: number; y: number } | null> | null;
         waiting: { at: number; keys: string[]; present: boolean }[];
@@ -2104,6 +2131,7 @@ async function arrival(page: Page) {
         below: [],
         failedLine: null,
         layout: [],
+        paragraph: [],
         sentences: [],
         top: null,
         waiting: [],
@@ -2319,17 +2347,28 @@ test("WP-68: with every list quick, Waiting on you, the sections under it and th
 });
 
 /** Every section's place on the page, from the first time it was drawn to
- *  now: how many times it moved, and how far in all (WP-68 round 2). */
+ *  now: when it was drawn, how many times it moved and when it last did, and
+ *  how far in all (WP-68 round 2). */
 function sectionMoves(seen: Awaited<ReturnType<typeof arrival>>) {
-  const moves: Record<string, { first: number; moves: number; px: number }> =
-    {};
-  for (const { sections } of seen.layout)
+  const moves: Record<
+    string,
+    {
+      drawn: number;
+      first: number;
+      moved: number | null;
+      moves: number;
+      px: number;
+    }
+  > = {};
+  for (const { at, sections } of seen.layout)
     for (const [name, y] of sections) {
       const was = moves[name];
-      if (!was) moves[name] = { first: y, moves: 0, px: 0 };
+      if (!was)
+        moves[name] = { drawn: at, first: y, moved: null, moves: 0, px: 0 };
       else if (was.first + was.px !== y)
         moves[name] = {
-          first: was.first,
+          ...was,
+          moved: at,
           moves: was.moves + 1,
           px: y - was.first,
         };
@@ -2470,85 +2509,143 @@ test("WP-68: after the task list fails, a task's own news does not bring back wh
   await context.close();
 });
 
-/** The sentence's line: how many lines tall it is, how many lines its words
- *  take (by where the words themselves are drawn, not their box, which the
- *  room stretches), and one line's height. */
-const roomOf = (page: Page) =>
+/** The paragraph under the headline: how many lines tall it is, how many
+ *  lines its words take (by where the words themselves are drawn, never the
+ *  boxes around them), and one line's height. A line it holds with no words
+ *  on it is a blank one. */
+const paragraphOf = (page: Page) =>
   page.evaluate(() => {
     const read = document.querySelector(".pf-home-base-read");
-    const words = read?.firstElementChild;
-    if (!read || !words) return null;
+    if (!read) return null;
     const line = Number.parseFloat(getComputedStyle(read).lineHeight);
     const box = read.getBoundingClientRect();
-    const range = document.createRange();
-    range.selectNodeContents(words);
-    const drawn = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    const drawn: DOMRect[] = [];
+    const texts = document.createTreeWalker(read, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      drawn.push(
+        ...[...range.getClientRects()].filter((rect) => rect.width > 0),
+      );
+    }
     const wordLines = new Set(
       drawn.map((rect) =>
         Math.floor((rect.top + rect.height / 2 - box.top) / line),
       ),
     ).size;
-    const roomLines = Math.round(box.height / line);
+    const lines = Math.round(box.height / line);
     return {
-      emptyLines: roomLines - wordLines,
+      blankLines: lines - wordLines,
+      height: box.height,
       line,
-      room: box.height,
-      roomLines,
+      lines,
       wordLines,
-      words: words.textContent,
+      words: read.textContent,
     };
   });
 
-test("WP-68: at 1280, 900 and 800 the sentence's line holds its longest words, and a short sentence keeps the room", async ({
-  browser,
-}) => {
-  const widths: Record<number, unknown> = {};
-  for (const [width, height] of [
-    [1280, 800],
-    [900, 700],
-    [800, 500],
-  ]) {
-    // A list late: its words come into the room kept for them.
-    const late = await boot(browser, {
-      height,
-      hold: { [LISTS.permissions]: 2500 },
-      watch: true,
-      width,
-    });
-    await settle(late.page);
-    await expect(late.page.locator(".pf-home-base-sentence")).toHaveText(
-      SENTENCE,
-      { timeout: 15_000 },
-    );
-    const seen = await arrival(late.page);
-    const busy = await roomOf(late.page);
-    // The room is never read out: only the words are.
-    const heard = await late.page.locator(".pf-home-base-read").ariaSnapshot();
-    expect(heard).toContain(SENTENCE);
-    expect(heard).not.toContain("could be loaded");
-    if (width === 900)
-      await still(late.page, path.join(PROOF, "room-900-dark.png"));
-    expect(late.errors).toEqual([]);
-    await late.context.close();
-    // A calm day: the shortest words, in the same room.
-    const calm = await boot(browser, {
-      fixture: null,
-      height,
-      waiting: {},
-      width,
-    });
-    await settle(calm.page, { calm: true });
-    await expect(calm.page.locator(".pf-home-base-sentence")).toHaveText(
-      "Nothing is waiting on you.",
-    );
-    const quiet = await roomOf(calm.page);
-    expect(calm.errors).toEqual([]);
-    await calm.context.close();
-    widths[width] = { busy, calm: quiet, now: seen.now, top: seen.top };
-    expect(seen.now, `${width}: nothing above moved`).toEqual(seen.top);
-  }
-  measure("room", widths);
-});
+/** Each time the paragraph's height changed after its first paint, from
+ *  what to what, and when. */
+const heightChanges = (seen: Awaited<ReturnType<typeof arrival>>) =>
+  seen.paragraph.flatMap((each, index) => {
+    const was = seen.paragraph[index - 1];
+    return was && was.height !== each.height
+      ? [{ at: each.at, from: was.height, to: each.height }]
+      : [];
+  });
+
+/** The paragraph's four cases: the usual words and the words for a list that
+ *  failed, each coming with the first sections or after them. */
+const PARAGRAPH_CASES = {
+  "usual, with the sections": { lists: {}, words: SENTENCE },
+  "usual, later": {
+    lists: { hold: { [LISTS.permissions]: 2500 } },
+    words: SENTENCE,
+  },
+  "failure, with the sections": {
+    lists: { fail: [LISTS.permissions] },
+    words: NOT_EVERYTHING,
+  },
+  "failure, later": {
+    lists: { never: [LISTS.permissions] },
+    words: NOT_EVERYTHING,
+  },
+} satisfies Record<string, { lists: Lists; words: string }>;
+
+for (const [width, height] of [
+  [1280, 800],
+  [900, 700],
+  [800, 500],
+] as const)
+  test(`WP-68 round 2: at ${width}, no room under the greeting: the paragraph is as tall as its words, and grows only with them`, async ({
+    browser,
+  }) => {
+    const record: Record<string, unknown> = {};
+    for (const [label, { lists, words }] of Object.entries(PARAGRAPH_CASES)) {
+      const { context, errors, page } = await boot(browser, {
+        ...lists,
+        height,
+        name: "Riley",
+        watch: true,
+        width,
+      });
+      await expect(page.locator(".pf-home-base-sentence")).toHaveText(words, {
+        timeout: 15_000,
+      });
+      await page.waitForTimeout(300);
+      const seen = await arrival(page);
+      const paragraph = await paragraphOf(page);
+      const changes = heightChanges(seen);
+      const moved = sectionMoves(seen);
+      const wordsAt = seen.sentences[0]?.at ?? null;
+      const sectionsAt = seen.layout[0]?.at ?? null;
+      record[label] = {
+        changes,
+        firstPaint: seen.paragraph[0] ?? null,
+        moved,
+        paragraph,
+        sectionsAt,
+        wordsAt,
+      };
+      // No blank line, before the words or after: the paragraph is as tall
+      // as what it says.
+      expect(paragraph?.blankLines, `${label}: no blank line`).toBe(0);
+      expect(
+        seen.paragraph[0]?.height,
+        `${label}: the greeting alone is one line`,
+      ).toBe(paragraph?.line);
+      // Its height changed once at most, by one line, in the render the
+      // words came in.
+      expect(changes.length, label).toBeLessThanOrEqual(1);
+      for (const change of changes) {
+        expect(change.at, `${label}: with its words`).toBe(wordsAt);
+        expect(change.to - change.from, label).toBe(paragraph?.line);
+      }
+      if (label.endsWith("with the sections")) {
+        // The words came with the first sections: nothing moved.
+        expect(wordsAt, label).toBe(sectionsAt);
+        for (const [name, each] of Object.entries(moved))
+          expect(each.moves, `${label}: ${name}`).toBe(0);
+      } else {
+        // The words came after: what moved, moved once, with them.
+        expect(wordsAt ?? 0, label).toBeGreaterThan(sectionsAt ?? 0);
+        for (const [name, each] of Object.entries(moved)) {
+          expect(each.moves, `${label}: ${name}`).toBeLessThanOrEqual(1);
+          if (each.moves) expect(each.moved, `${label}: ${name}`).toBe(wordsAt);
+        }
+      }
+      expect(seen.now.headline, label).toEqual(seen.top?.headline);
+      if (width === 900 && label === "usual, with the sections") {
+        // What a person sees: their conversation with Luca, and the rest.
+        await settle(page);
+        expect((await paragraphOf(page))?.blankLines).toBe(0);
+        await still(page, path.join(PROOF, "wp68r2-no-room-900-dark.png"));
+      }
+      expect(errors, label).toEqual([]);
+      await context.close();
+    }
+    measure(`paragraph-${width}`, record);
+  });
 
 /** WP-68: how often the chat renders. Run with HOME_BASE_RENDERS=before
  *  against the build before the lists could say where they stand, then with
