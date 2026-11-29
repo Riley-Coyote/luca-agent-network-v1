@@ -4,6 +4,10 @@ import { AgentSessionDialog } from "@/features/sidebar/ui/AgentSessionDialog";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { useRevealEngagedRailAgents } from "@/features/sidebar/lib/useRevealEngagedRailAgents";
 import {
+  useRailAgents,
+  useRailChats,
+} from "@/features/sidebar/lib/useRailHomes";
+import {
   agentRailStorageKey,
   railHomesStorageKey,
 } from "@/features/sidebar/lib/agentRailState";
@@ -19,14 +23,12 @@ import type { AppSidebarProps } from "@/features/sidebar/ui/AppSidebar.types";
 import { AddCommunityDialog } from "@/features/communities/ui/AddCommunityDialog";
 import { useResidentMoteWarmup } from "@/features/luca/residents/ResidentMote";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
-import { useDeferredLoad } from "@/shared/hooks/useDeferredStartup";
 import { useStableCallback } from "@/shared/hooks/useStableReference";
 import {
   useChannelSections,
   type ChannelSection,
 } from "@/features/sidebar/lib/useChannelSections";
 import { useActiveWorkingChannelsById } from "@/features/sidebar/lib/useActiveWorkingChannelsById";
-import { useDmSidebarMetadata } from "@/features/sidebar/useDmSidebarMetadata";
 import { sortDmChannelsForSidebar } from "@/features/sidebar/lib/dmSidebarSort";
 import {
   sectionSortGroupKey,
@@ -49,18 +51,11 @@ import {
 } from "@/features/sidebar/ui/AppSidebarPinnedHeader";
 import { MoreUnreadButton } from "@/features/sidebar/ui/MoreUnreadButton";
 import { RailGlass } from "@/features/sidebar/ui/RailGlass";
-import {
-  useRoomProjectCatalog,
-  useRoomProjects,
-} from "@/features/channels/lib/roomProjects";
 import { useManagedAgentsQuery } from "@/features/agents/hooks";
-import {
-  PENDING_NATIVE_IMPORT_PREFIX,
-  usePendingNativeImports,
-} from "@/features/onboarding/onboardingBackgroundImport";
+import { PENDING_NATIVE_IMPORT_PREFIX } from "@/features/onboarding/onboardingBackgroundImport";
 import { cn } from "@/shared/lib/cn";
 import { SidebarSection } from "@/features/sidebar/ui/SidebarSection";
-import { buildChatListItems, ChatList } from "@/features/sidebar/ui/ChatList";
+import { ChatList } from "@/features/sidebar/ui/ChatList";
 import { CreateRoomProjectDialog } from "@/features/projects/ui/CreateRoomProjectDialog";
 import { useRoomProjectCreation } from "@/features/projects/useRoomProjectCreation";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
@@ -299,37 +294,7 @@ export function AppSidebar({
       agent.pubkey === newSessionPubkey &&
       (frame || agent.pubkey !== primaryPubkey),
   );
-  // Agents chosen during setup are brought in behind the first conversation.
-  // They are in the rail from the first moment, in the state the rail already
-  // has for a resident that exists but is not up yet, and their row becomes an
-  // ordinary one the instant the real record arrives.
-  const pendingImports = usePendingNativeImports();
-  const railAgents = React.useMemo(() => {
-    const residents = [...(managedAgentsQuery.data ?? [])].map((agent) => ({
-      name: agent.name,
-      avatarUrl: agent.avatarUrl,
-      personaId: agent.personaId,
-      pubkey: agent.pubkey,
-      waking: agent.waking,
-      lastError: agent.lastError,
-    }));
-    const present = new Set(
-      residents.map((agent) => agent.name.toLocaleLowerCase()),
-    );
-    const arriving = pendingImports
-      .filter((entry) => !present.has(entry.displayName.toLocaleLowerCase()))
-      .map((entry) => ({
-        name: entry.displayName,
-        avatarUrl: null,
-        personaId: null,
-        pubkey: `${PENDING_NATIVE_IMPORT_PREFIX}${entry.semanticId}`,
-        waking: entry.error === null,
-        lastError: entry.error,
-      }));
-    return [...residents, ...arriving].sort((a, b) =>
-      a.name.localeCompare(b.name),
-    );
-  }, [managedAgentsQuery.data, pendingImports]);
+  const railAgents = useRailAgents();
   useRevealEngagedRailAgents(railAgents, channels);
   useResidentMoteWarmup(railAgents.length > 0);
   const projectResidentOptions = React.useMemo(
@@ -342,16 +307,6 @@ export function AppSidebar({
           status: resident.status.replaceAll("_", " "),
         })),
     [managedAgentsQuery.data],
-  );
-  const roomProjects = useRoomProjects(
-    channels,
-    currentPubkey,
-    activeCommunity?.relayUrl,
-  );
-  const projectCatalog = useRoomProjectCatalog(
-    channels,
-    currentPubkey,
-    activeCommunity?.relayUrl,
   );
   React.useEffect(() => {
     const el = scrollRef.current;
@@ -568,30 +523,22 @@ export function AppSidebar({
     [createSection, assignChannel, createSectionState.pendingChannelId],
   );
 
-  const directMessages = React.useMemo(
-    () => channels.filter((channel) => channel.channelType === "dm"),
-    [channels],
-  );
-  const isSelectedDirectMessage =
-    selectedView === "channel" &&
-    directMessages.some((channel) => channel.id === selectedChannelId);
-  const shouldLoadDmMetadata = useDeferredLoad({
-    immediate: isSelectedDirectMessage,
-    timeoutMs: 400,
+  const {
+    chatListItems,
+    directMessages,
+    dmChannelLabels,
+    dmParticipantsByChannelId,
+    dmPresenceByChannelId,
+    projectCatalog,
+    roomProjects,
+  } = useRailChats({
+    channels,
+    currentPubkey,
+    fallbackDisplayName,
+    openChannelId: selectedView === "channel" ? selectedChannelId : null,
+    profileDisplayName: profile?.displayName,
+    relayUrl: activeCommunity?.relayUrl,
   });
-  const { dmChannelLabels, dmParticipantsByChannelId, dmPresenceByChannelId } =
-    useDmSidebarMetadata({
-      currentPubkey,
-      directMessages,
-      enabled: shouldLoadDmMetadata,
-      fallbackDisplayName,
-      profileDisplayName: profile?.displayName,
-    });
-  const chatListItems = React.useMemo(
-    () =>
-      buildChatListItems({ channels, labels: dmChannelLabels, currentPubkey }),
-    [channels, currentPubkey, dmChannelLabels],
-  );
   const sortedDirectMessages = React.useMemo(
     () =>
       sortDmChannelsForSidebar(
