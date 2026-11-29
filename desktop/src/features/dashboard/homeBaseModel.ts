@@ -195,3 +195,51 @@ export function homeBaseOnThisMac(
       .map((status) => status.label),
   };
 }
+
+/** Now is one line of at most this many characters. */
+export const HOME_BASE_NOW_LIMIT = 80;
+
+/** Over this many characters, Now steps down one size on the app's ramp. */
+export const HOME_BASE_NOW_LONG = 48;
+
+/** Now as it is kept: one line, every run of spaces or line breaks one
+ *  space, nothing before or after, at most 80 characters. Empty is none. */
+export function homeBaseNowText(value: string): string {
+  return value
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, HOME_BASE_NOW_LIMIT)
+    .trimEnd();
+}
+
+/**
+ * The line under a drawing: who drew it, and when, by the day's name within
+ * six days (`on Saturday`) and by its date beyond (`on October 25`). `when`
+ * is the day it was drawn, `YYYY-MM-DD`, read on the reader's own calendar.
+ * Null when there is no name or `when` is not a day.
+ */
+export function homeBaseDrewOn(
+  by: string,
+  when: string,
+  now: number,
+): string | null {
+  const who = by.trim();
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(when);
+  if (!who || !parts) return null;
+  const [year, month, date] = parts.slice(1).map(Number);
+  const day = new Date(year, month - 1, date);
+  if (day.getMonth() !== month - 1 || day.getDate() !== date) return null;
+  const today = new Date(now);
+  const midnight = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+  );
+  // Rounded, so a day an hour short or long (the clocks changing) is a day.
+  const ago = Math.round((midnight.getTime() - day.getTime()) / 86_400_000);
+  const on =
+    ago >= 0 && ago <= 6
+      ? day.toLocaleDateString(undefined, { weekday: "long" })
+      : day.toLocaleDateString(undefined, { month: "long", day: "numeric" });
+  return `${who} drew this on ${on}.`;
+}

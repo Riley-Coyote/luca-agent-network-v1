@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  homeBaseDrewOn,
   homeBaseGreeting,
+  homeBaseNowText,
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
@@ -269,5 +271,60 @@ describe("homeBaseOnThisMac", () => {
       },
     );
     assert.deepEqual(homeBaseOnThisMac([]), { ready: [], signIn: [] });
+  });
+});
+
+describe("homeBaseNowText", () => {
+  it("keeps one line, its spaces single, nothing before or after", () => {
+    assert.equal(
+      homeBaseNowText("  Getting the beta\nready   to\tship  "),
+      "Getting the beta ready to ship",
+    );
+    assert.equal(homeBaseNowText(" \n "), "");
+  });
+
+  it("keeps 80 characters at most, never ending on a space", () => {
+    assert.equal(homeBaseNowText("x".repeat(100)), "x".repeat(80));
+    assert.equal(homeBaseNowText(`${"y".repeat(79)} and on`), "y".repeat(79));
+    assert.equal(homeBaseNowText("z".repeat(80)).length, 80);
+  });
+});
+
+describe("homeBaseDrewOn", () => {
+  // Saturday, November 28, 7:30 pm on this calendar.
+  const now = new Date(2026, 10, 28, 19, 30).getTime();
+
+  it("names the day within six days and the date beyond", () => {
+    assert.equal(
+      homeBaseDrewOn("Anima", "2026-11-28", now),
+      "Anima drew this on Saturday.",
+    );
+    assert.equal(
+      homeBaseDrewOn("Anima", "2026-11-22", now),
+      "Anima drew this on Sunday.",
+    );
+    assert.equal(
+      homeBaseDrewOn("Anima", "2026-11-21", now),
+      "Anima drew this on November 21.",
+    );
+    assert.equal(
+      homeBaseDrewOn(" Anima ", "2026-10-25", now),
+      "Anima drew this on October 25.",
+    );
+  });
+
+  it("reads the day on the reader's calendar, a day early nowhere", () => {
+    // Read as midnight in London, the 25th would be the 24th here.
+    const early = new Date(2026, 9, 25, 0, 30).getTime();
+    assert.equal(
+      homeBaseDrewOn("Anima", "2026-10-25", early),
+      "Anima drew this on Sunday.",
+    );
+  });
+
+  it("says nothing without a name or a real day", () => {
+    assert.equal(homeBaseDrewOn("", "2026-10-25", now), null);
+    assert.equal(homeBaseDrewOn("Anima", "October 25", now), null);
+    assert.equal(homeBaseDrewOn("Anima", "2026-02-31", now), null);
   });
 });
