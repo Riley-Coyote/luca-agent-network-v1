@@ -4,8 +4,12 @@ import { Folder, Hash } from "lucide-react";
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
-import type { HomeBaseAction, HomeBaseFixture } from "./homeBaseFixture";
-import type { HomeBaseMark } from "./homeBaseModel";
+import type {
+  HomeBaseAction,
+  HomeBaseDrawing,
+  HomeBaseFixture,
+} from "./homeBaseFixture";
+import { type HomeBaseMark, homeBaseDrewOn } from "./homeBaseModel";
 import { HomeBaseTop } from "./HomeBaseTop";
 import "./homeBase.css";
 
@@ -95,6 +99,39 @@ export function Section({
 }
 
 /**
+ * A calm day's drawing (WP-67): a sheet laid on the ground, and under it who
+ * drew it and when, with a quiet Open where the times sit (it does nothing in
+ * the study). Its place is held at its own proportions before it loads. With
+ * no name or no real day, it is not shown.
+ */
+function Drawing({ drawing, now }: { drawing: HomeBaseDrawing; now: number }) {
+  const line = homeBaseDrewOn(drawing.by, drawing.when, now);
+  if (!line) return null;
+  const by = drawing.by.trim();
+  return (
+    <figure
+      className="pf-home-base-drawing"
+      style={
+        {
+          "--home-base-sheet-ratio": drawing.width / drawing.height,
+        } as React.CSSProperties
+      }
+    >
+      <img
+        alt={`A drawing by ${by}.`}
+        height={drawing.height}
+        src={drawing.src}
+        width={drawing.width}
+      />
+      <figcaption>
+        <span>{line}</span>
+        <Quiet action={{ word: "Open", name: `Open ${by}’s drawing` }} />
+      </figcaption>
+    </figure>
+  );
+}
+
+/**
  * Home as the home base (WP-64), the design study's sample: the person's
  * waking-up page, one column in a fixed order. What is waiting on you, where
  * you left off, what happened while you were gone; a section with nothing in
@@ -103,9 +140,11 @@ export function Section({
  */
 export function HomeBaseStudy({
   fixture,
+  now,
   nowKey,
 }: {
   fixture: HomeBaseFixture;
+  now: number;
   nowKey: string | null;
 }) {
   return (
@@ -128,6 +167,7 @@ export function HomeBaseStudy({
           </>
         }
       />
+      {fixture.drawing ? <Drawing drawing={fixture.drawing} now={now} /> : null}
       {fixture.waiting.length > 0 ? (
         <Section label="Waiting on you">
           {fixture.waiting.map((item) => (

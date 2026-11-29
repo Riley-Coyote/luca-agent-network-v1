@@ -48,6 +48,20 @@ export type HomeBaseMotion = {
   stop: HomeBaseAction;
 };
 
+/** A page from a real sketchbook, as a test build is handed it at run time:
+ *  never part of the app, and never kept in this repository. */
+export type HomeBaseDrawing = {
+  /** Where the test serves the picture from. */
+  src: string;
+  /** Who drew it, by name. */
+  by: string;
+  /** The day it was drawn, `YYYY-MM-DD`. */
+  when: string;
+  /** Its size in pixels, so its place is held before it loads. */
+  width: number;
+  height: number;
+};
+
 export type HomeBaseFixture = {
   state: "full" | "calm";
   /** The day line's two parts, drawn either side of a dot. */
@@ -62,6 +76,8 @@ export type HomeBaseFixture = {
   motion: readonly HomeBaseMotion[];
   parked: readonly { id: string; thought: string }[];
   onThisMac: string;
+  /** The calm day's drawing, when the test build was handed one. */
+  drawing?: HomeBaseDrawing;
 };
 
 const CLAUDE_CODE: HomeBaseMark = { kind: "app", runtimeId: "claude_code" };
@@ -205,19 +221,21 @@ declare global {
   interface Window {
     /** Opt-in E2E choice of a sample to draw, never set by the app. */
     __BUZZ_E2E_HOME_BASE_STATE__?: "full" | "calm";
+    /** Opt-in E2E drawing for the calm sample, never set by the app. */
+    __BUZZ_E2E_HOME_BASE_DRAWING__?: HomeBaseDrawing;
   }
 }
 
 /** The sample a test build was asked to draw, for stills; null in every
- *  other build, which draws the real page. `?.`: node's unit tests load
- *  modules without Vite's env. */
+ *  other build, which draws the real page. The calm sample shows a drawing
+ *  only when the test hands it one; with none, it is as it was. `?.`: node's
+ *  unit tests load modules without Vite's env. */
 export function homeBaseSample(): HomeBaseFixture | null {
   if (import.meta.env?.MODE !== "e2e" || typeof window === "undefined")
     return null;
   const state = window.__BUZZ_E2E_HOME_BASE_STATE__;
-  return state === "full"
-    ? HOME_BASE_FULL
-    : state === "calm"
-      ? HOME_BASE_CALM
-      : null;
+  if (state === "full") return HOME_BASE_FULL;
+  if (state !== "calm") return null;
+  const drawing = window.__BUZZ_E2E_HOME_BASE_DRAWING__;
+  return drawing ? { ...HOME_BASE_CALM, drawing } : HOME_BASE_CALM;
 }

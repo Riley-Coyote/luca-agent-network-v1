@@ -302,6 +302,7 @@ export function HomeDashboard({
               {sample ? (
                 <HomeBaseStudy
                   fixture={sample}
+                  now={now}
                   nowKey={homeBaseNowKey(companion)}
                 />
               ) : (

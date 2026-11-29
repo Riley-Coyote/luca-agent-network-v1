@@ -178,7 +178,8 @@ function useConversations() {
  * you, where you left off and what is in motion, every row from the lists,
  * hooks and calls Needs you, Work in motion and All work already use. The
  * day, Now and the greeting show at once; the rest arrives together, at its
- * first answers or after one second. A part that failed says so in place.
+ * first answers or after one second. A part that failed says so in place. It
+ * shows no drawing: the app has no source of them yet.
  */
 export function HomeBaseLive({
   companion,

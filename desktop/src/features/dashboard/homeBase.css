@@ -14,8 +14,15 @@
   --home-base-ink: var(--pf-home-ink);
   --home-base-second: hsl(var(--mn-ink-muted));
   --home-base-faint: hsl(var(--mn-ink-faint));
+  /* A sheet's one shadow: the soft fall under the theme's cards
+   * (conversation-shell.css, --mn-card-edge), cast in each mode's own way. */
+  --home-base-sheet-shadow: 0 12px 32px -8px hsl(var(--mn-ink) / 0.12);
   max-width: 45rem;
   padding-bottom: 12px;
+}
+
+.dark .pf-home-base {
+  --home-base-sheet-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
 }
 
 /* The day: Home's own date line (.pf-home-eyebrow, its dot and spacing), in
@@ -135,6 +142,46 @@ textarea.pf-home-base-now:focus-visible {
   color: var(--home-base-second);
   font-size: var(--type-ui-size);
   line-height: 1.5;
+}
+
+/* ── A calm day's drawing (WP-67) ────────────────────────────────────
+ * A sheet laid on the ground: its own paper, the app's smallest corners, one
+ * soft shadow from above, no border and no card; its left edge on the
+ * column's. Its height is the most it can take while, at 1280 by 800, "Where
+ * you left off" and its first row stay whole above the bar; in a narrower
+ * column it keeps its proportions. Under it, one line in the second ink, and
+ * a quiet Open where the times sit. */
+.pf-home-base-drawing {
+  --home-base-sheet-height: 18.5rem;
+  margin: 26px 0 0;
+}
+
+.pf-home-base-drawing > img {
+  aspect-ratio: var(--home-base-sheet-ratio);
+  border-radius: calc(var(--radius) - 4px);
+  box-shadow: var(--home-base-sheet-shadow);
+  display: block;
+  height: auto;
+  width: min(
+    100%,
+    calc(var(--home-base-sheet-height) * var(--home-base-sheet-ratio))
+  );
+}
+
+.pf-home-base-drawing > figcaption {
+  align-items: baseline;
+  color: var(--home-base-second);
+  display: flex;
+  font-size: var(--type-ui-size);
+  gap: 14px;
+  justify-content: space-between;
+  line-height: var(--type-ui-leading);
+  margin-top: 8px;
+}
+
+.pf-home-base-drawing > figcaption > .pf-home-base-quiet {
+  flex: none;
+  margin-right: -8px;
 }
 
 /* A section: its label in the rail's own style (CHATS, PROJECTS), then its
