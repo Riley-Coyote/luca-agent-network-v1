@@ -197,7 +197,9 @@ export function HomeBase() {
               key={item.id}
             >
               <button className="pf-home-base-open" type="button">
-                <Face mark={item.mark} />
+                {/* A sentence that begins with its agent's name: no mark,
+                    its words on the column's words edge, as Parked's. */}
+                <Face />
                 <span className="pf-home-base-words">
                   <span className="pf-home-base-lead">{item.who}</span>{" "}
                   <span className="pf-home-base-rest">{item.rest}</span>

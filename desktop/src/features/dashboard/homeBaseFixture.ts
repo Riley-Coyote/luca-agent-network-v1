@@ -36,9 +36,9 @@ export type HomeBaseLeftOff = {
   when: string;
 };
 
+/** A sentence that begins with who did it: it wears no mark. */
 export type HomeBaseAway = {
   id: string;
-  mark: HomeBaseMark;
   who: string;
   /** The rest of the sentence, after `who`. */
   rest: string;
@@ -73,15 +73,11 @@ export type HomeBaseFixture = {
 const CLAUDE_CODE: HomeBaseMark = { kind: "app", runtimeId: "claude_code" };
 const CODEX: HomeBaseMark = { kind: "app", runtimeId: "codex" };
 const LUCA: HomeBaseMark = { kind: "luca" };
-/** Vektor and Anima are sample agents with no key in the app: each carries a
- *  fixed sample key, and wears the mark the app draws for it. */
+/** Vektor is a sample agent with no key in the app: it carries a fixed sample
+ *  key, and wears the mark the app draws for it. */
 const VEKTOR: HomeBaseMark = {
   kind: "agent",
   key: "1e2bb3b8dfdd6801df5387d8cd476c940f75d45f8b3e365e94222e75d800e7d3",
-};
-const ANIMA: HomeBaseMark = {
-  kind: "agent",
-  key: "5ab851e0d48d7ca87b25947e0100134f0cb7f022b524d25834c0e51d24b2b73d",
 };
 
 const LEFT_OFF: readonly HomeBaseLeftOff[] = [
@@ -161,14 +157,12 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
     items: [
       {
         id: "journal",
-        mark: ANIMA,
         who: "Anima",
         rest: "wrote two journal pages.",
         action: { word: "Read", name: "Read Anima’s two journal pages" },
       },
       {
         id: "pricing",
-        mark: VEKTOR,
         who: "Vektor",
         rest: "finished “Compare the three pricing pages” and left a summary.",
         action: {
@@ -178,7 +172,6 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
       },
       {
         id: "fixes",
-        mark: LUCA,
         who: "Luca",
         rest: "kept up with Claude Code in luca-agent-network-v1: nine fixes landed.",
       },

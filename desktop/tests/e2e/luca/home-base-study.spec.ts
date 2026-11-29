@@ -583,8 +583,9 @@ test.describe("the study", () => {
     expect(measured.overflowX).toBe(false);
     expect(measured.moving).toBe(0);
     expect(measured.study.w).toBeLessThanOrEqual(720);
-    // Each agent wears its own mark, as the rail draws it; the generic
-    // agent mark is nowhere on the page.
+    // Each agent wears its own mark, as the rail draws it, on Waiting on you,
+    // Where you left off and In motion; the sentences of While you were away
+    // and the parked thoughts wear none. The generic agent mark is nowhere.
     expect(marks.robots).toBe(0);
     expect(marks.rows.map((row) => [row.row, row.face, row.drawnBy])).toEqual([
       ["Luca", "luca", "AgentDendrite"],
@@ -592,25 +593,24 @@ test.describe("the study", () => {
       ["luca-agent-network-v1", "app", "HarnessFace"],
       ["mnemos-engine-page", "app", "HarnessFace"],
       ["Ghost app", "luca", "AgentDendrite"],
-      ["Anima", "agent", "AgentDendrite"],
-      ["Vektor", "agent", "AgentDendrite"],
-      ["Luca", "luca", "AgentDendrite"],
+      ["Anima", "none", "none"],
+      ["Vektor", "none", "none"],
+      ["Luca", "none", "none"],
       ["Mapping the app", "app", "HarnessFace"],
       ["Weather on Home?", "none", "none"],
       ["Check the domain renewal", "none", "none"],
     ]);
-    // The rail draws its Luca the same way, and Luca's three rows are given
-    // the key the rail gives it: the app's own key for Luca (the test app's
-    // Luca is LUCA). Vektor's two rows share one key; three agents, three.
+    // The rail draws its Luca the same way, and Luca's rows are given the key
+    // the rail gives it: the app's own key for Luca (the test app's Luca is
+    // LUCA). Vektor wears his own.
     expect(marks.railMarks).toBeGreaterThanOrEqual(1);
     const keysOf = (match: (row: (typeof marks.rows)[number]) => boolean) =>
       new Set(marks.rows.filter(match).map((row) => row.key));
     const luca = keysOf((row) => row.face === "luca");
-    const vektor = keysOf((row) => row.row === "Vektor");
-    const anima = keysOf((row) => row.row === "Anima");
+    const vektor = keysOf((row) => row.face === "agent");
     expect([...luca]).toEqual([LUCA]);
     expect(vektor.size).toBe(1);
-    expect(new Set([...luca, ...vektor, ...anima]).size).toBe(3);
+    expect(vektor.has(LUCA)).toBe(false);
     // The fold: "While you were away" and its first row whole above the bar,
     // and the Now line keeps at least 24 on each side.
     expect(measured.above.awayLabel?.bottom).toBeLessThanOrEqual(
