@@ -6329,6 +6329,10 @@ test("WP-69 round 6: the still: Home with Where you left off's line showing (128
     hasText: "Conversations could not be loaded.",
   });
   await expect(line).toBeVisible({ timeout: 15_000 });
+  // Where you left off in view, its line clear of the message bar.
+  await page
+    .locator("[data-part='left-off']")
+    .evaluate((el) => el.scrollIntoView({ block: "center" }));
   await page.mouse.move(2, 790);
   await waitForAnimations(page);
   measure(
