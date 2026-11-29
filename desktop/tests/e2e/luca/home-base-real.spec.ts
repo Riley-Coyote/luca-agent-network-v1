@@ -316,7 +316,8 @@ type Lists = {
 /** The mock installs its invoke on this object (mockIPC); each call of a
  *  command named here is held, failed or kept waiting, and every call is
  *  counted. `window.__LISTS__.answer(command)` lets one answer from then on
- *  and releases the calls kept waiting. */
+ *  and releases the calls kept waiting; `keep(command)` keeps its calls
+ *  waiting from then on (WP-68 round 3). */
 async function controlLists(page: Page, lists: Lists) {
   await page.addInitScript(({ fail = [], hold = {}, never = [] }: Lists) => {
     type Invoke = (...call: unknown[]) => Promise<unknown>;
@@ -333,6 +334,10 @@ async function controlLists(page: Page, lists: Lists) {
         kept.delete(command);
       },
       calls,
+      keep(command: string) {
+        failing.delete(command);
+        waiting.add(command);
+      },
     };
     const internals = {};
     Object.defineProperty(internals, "invoke", {
@@ -3280,4 +3285,402 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       .soft(seen[name]?.picture, `${name} picture`)
       .toBe(base[name]?.picture);
   }
+});
+
+/** WP-68 round 3: the count Home's sentence gives, or null while it gives
+ *  none. */
+const COUNT_WORDS =
+  "Nothing One Two Three Four Five Six Seven Eight Nine Ten".split(" ");
+const homeCount = (page: Page) =>
+  page.evaluate((words) => {
+    const text =
+      document.querySelector(".pf-home-base-sentence")?.textContent ?? "";
+    const word = /^(\w+) (?:things are|thing is|is) waiting on you\./.exec(
+      text,
+    )?.[1];
+    const index = word ? words.indexOf(word) : -1;
+    return index < 0 ? null : index;
+  }, COUNT_WORDS);
+
+/** The number the rail's Needs you row shows (none is nothing). */
+const railCount = (page: Page) =>
+  page.evaluate(() => {
+    const note = document.querySelector(
+      "[data-testid='rail-needs-you-count']",
+    )?.textContent;
+    return note ? Number(note) : 0;
+  });
+
+/** Needs you's rows, opened from the rail as a person would. */
+async function needsYouRows(page: Page) {
+  await page.getByTestId("rail-needs-you").getByRole("button").first().click();
+  await expect(page.getByTestId("needs-you-card")).toBeVisible();
+  await page.waitForTimeout(1000);
+  return page.evaluate(
+    () =>
+      [...document.querySelectorAll("[data-testid^='needs-you-']")].filter(
+        (each) =>
+          /^needs-you-(permission|question|proposal|project|exchange):/.test(
+            each.getAttribute("data-testid") ?? "",
+          ),
+      ).length,
+  );
+}
+
+/** Reads `read` until it gives `want`, or for `ms`: what it gave last, and
+ *  after how long. */
+async function until<T>(
+  page: Page,
+  read: () => Promise<T>,
+  want: T,
+  ms = 5000,
+) {
+  const began = Date.now();
+  for (;;) {
+    const got = await read();
+    const after = Date.now() - began;
+    if (JSON.stringify(got) === JSON.stringify(want) || after > ms)
+      return { after, got };
+    await page.waitForTimeout(100);
+  }
+}
+
+/** Waiting on you's line saying a list of it failed. */
+const waitingLine = (page: Page) =>
+  page
+    .getByRole("region", { name: "Waiting on you" })
+    .locator(".pf-home-base-failed");
+
+/** What waits on you, as Home and the rail count it. */
+const counted = async (page: Page) => ({
+  home: await homeCount(page),
+  rail: await railCount(page),
+});
+
+test("WP-68 round 3: a Try again on Home reads the list again for every reader, so Home, the rail and Needs you agree, for each of the five lists", async ({
+  browser,
+}) => {
+  const seen: Record<string, unknown> = {};
+  for (const [list, command] of Object.entries(LISTS) as [ListName, string][]) {
+    const { context, errors, page } = await boot(browser, { fail: [command] });
+    await settle(page);
+    const line = waitingLine(page);
+    await expect(line, list).toBeVisible();
+    const before = await counted(page);
+    // The list can be read now; Home's Try again reads it.
+    await answerNow(page, [command]);
+    await line.getByRole("button", { name: "Try again" }).click();
+    await expect(line, list).toHaveCount(0, { timeout: 15_000 });
+    // Every reader read it again: Home and the rail agree within the time a
+    // read takes.
+    const after = await until(page, () => counted(page), { home: 6, rail: 6 });
+    const needsYou = await needsYouRows(page);
+    seen[list] = { after, before, needsYou };
+    expect.soft(after.got, list).toEqual({ home: 6, rail: 6 });
+    expect.soft(needsYou, `${list}: Needs you's rows`).toBe(6);
+    expect(errors, list).toEqual([]);
+    await context.close();
+  }
+  measure("reread-for-everyone", seen);
+});
+
+test("WP-68 round 3: an answer while Home reads a list again: Home and the rail end on one number", async ({
+  browser,
+}) => {
+  const waiting = (page: Page) =>
+    page.getByRole("region", { name: "Waiting on you" });
+  const cases = [
+    {
+      // The finding: Home 5, the rail 3.
+      answer: (page: Page) =>
+        waiting(page)
+          .getByRole("button", { name: "Deny", exact: true })
+          .click(),
+      name: "the questions read again, the permission denied meanwhile",
+      reading: LISTS.questions,
+    },
+    {
+      answer: async (page: Page) => {
+        await waiting(page)
+          .getByRole("button", { name: "Preview", exact: true })
+          .click();
+        await waiting(page)
+          .getByRole("button", { name: "Send", exact: true })
+          .click();
+      },
+      name: "the permissions read again, the question answered meanwhile",
+      reading: LISTS.permissions,
+    },
+  ];
+  const seen: Record<string, unknown> = {};
+  for (const each of cases) {
+    const { context, errors, page } = await boot(browser, {
+      fail: [each.reading],
+    });
+    await settle(page);
+    const line = waitingLine(page);
+    await expect(line, each.name).toBeVisible();
+    // The list can be read now, but its reads wait until let go: the answer
+    // comes while Home's Try again is under way.
+    await page.evaluate((command) => {
+      (
+        window as Window & { __LISTS__?: { keep: (command: string) => void } }
+      ).__LISTS__?.keep(command);
+    }, each.reading);
+    await line.getByRole("button", { name: "Try again" }).click();
+    await each.answer(page);
+    await page.waitForTimeout(500);
+    const during = await counted(page);
+    await answerNow(page, [each.reading]);
+    await expect(line, each.name).toHaveCount(0, { timeout: 15_000 });
+    const end = await until(page, () => counted(page), { home: 5, rail: 5 });
+    seen[each.name] = { during, end };
+    expect.soft(end.got, each.name).toEqual({ home: 5, rail: 5 });
+    expect(errors, each.name).toEqual([]);
+    await context.close();
+  }
+  measure("answer-during-reread", seen);
+});
+
+/** WP-68 round 3: how each reader reads the lists while nobody presses Try
+ *  again. Run with HOME_BASE_READS=before against the build before, then with
+ *  HOME_BASE_READS=after against this one, which compares. */
+const READS = process.env.HOME_BASE_READS;
+
+/** The reads of the lists of asks and of tasks, by command, as the mock
+ *  logged them. */
+const readsOf = (page: Page) =>
+  page.evaluate(
+    (names) => {
+      const log =
+        (
+          window as Window & {
+            __BUZZ_E2E_COMMAND_LOG__?: Array<{ command: string }>;
+          }
+        ).__BUZZ_E2E_COMMAND_LOG__ ?? [];
+      return Object.fromEntries(
+        names.map((name) => [
+          name,
+          log.filter((each) => each.command === name).length,
+        ]),
+      );
+    },
+    [...Object.values(LISTS), "list_all_runtime_tasks"],
+  );
+
+/** A new permission request, in a conversation and from a resident, as the
+ *  host announces one: it joins the mock's list, then the event goes out. */
+const askPermission = (page: Page, seed: ReturnType<typeof permission>) =>
+  page.evaluate((seed) => {
+    const w = window as Window & {
+      __BUZZ_E2E__?: { mock?: { managedPermissions?: unknown[] } };
+      __BUZZ_E2E_EMIT_TAURI_EVENT__?: (event: string, payload: unknown) => void;
+    };
+    const mock = w.__BUZZ_E2E__?.mock;
+    if (mock)
+      mock.managedPermissions = [...(mock.managedPermissions ?? []), seed];
+    w.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("managed-permission-pending", {
+      pendingId: seed.pendingId,
+    });
+  }, seed);
+
+/** Goes to a place in the app as a link inside it would. */
+const goInside = (page: Page, hash: string) =>
+  page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, hash);
+
+test("WP-68 round 3: while nobody presses Try again, every reader reads as often as before and shows the same", async ({
+  browser,
+}) => {
+  test.skip(!READS, "A measure, run on its own against two builds.");
+  const runs: Array<Record<string, unknown>> = [];
+  for (let run = 0; run < 2; run += 1) {
+    const { context, errors, page } = await boot(browser);
+    await settle(page);
+    const steps: Record<string, unknown> = {};
+    const note = async (step: string) => {
+      await page.waitForTimeout(1500);
+      steps[step] = { ...(await counted(page)), reads: await readsOf(page) };
+    };
+    await note("home");
+    // A new ask comes, two are answered on Home, then the asks are seen in a
+    // chat, the mini chat and Needs you.
+    await askPermission(page, {
+      ...permission("permission-later", "Open the staging build"),
+    });
+    await note("a permission came");
+    const waiting = page.getByRole("region", { name: "Waiting on you" });
+    await waiting.getByRole("button", { name: "Preview", exact: true }).click();
+    await waiting.getByRole("button", { name: "Send", exact: true }).click();
+    await note("the question answered");
+    await waiting
+      .getByRole("button", { name: "Deny", exact: true })
+      .first()
+      .click();
+    await note("a permission denied");
+    await goInside(page, `#/channels/${GENERAL}`);
+    await expect(page.getByTestId("conversation-activity-shelf")).toBeVisible();
+    await note("a chat");
+    steps.chatCards = await page
+      .locator("main")
+      .getByRole("button", { name: "Deny", exact: true })
+      .count();
+    await page.getByTestId("quickchat-launcher").click();
+    await note("the mini chat");
+    steps.needsYou = await needsYouRows(page);
+    await note("Needs you");
+    runs.push(steps);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure(`reads-${READS}`, runs);
+  const beforeFile = path.join(PROOF, "reads-before.json");
+  if (READS !== "after" || !existsSync(beforeFile)) return;
+  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  expect(runs).toEqual(before);
+});
+
+/** The commands an answer sent: every one the mock logged from `from` on,
+ *  but the reads. */
+const sentFrom = (page: Page, from: number) =>
+  page.evaluate(
+    (from) =>
+      (
+        (
+          window as Window & {
+            __BUZZ_E2E_COMMAND_LOG__?: Array<{
+              command: string;
+              payload: unknown;
+            }>;
+          }
+        ).__BUZZ_E2E_COMMAND_LOG__ ?? []
+      )
+        .slice(from)
+        .filter((each) => !/^(list_|get_|plugin:)/.test(each.command)),
+    from,
+  );
+const logLength = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as Window & { __BUZZ_E2E_COMMAND_LOG__?: unknown[] })
+        .__BUZZ_E2E_COMMAND_LOG__?.length ?? 0,
+  );
+
+/** The mini chat's conversation and the resident it talks with, once it has
+ *  one, as it keeps them: the one picked, else its companion's. */
+const miniChatRoom = (page: Page) =>
+  page.evaluate(() => {
+    type Rooms = Record<string, { channelId?: unknown } | undefined>;
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index) ?? "";
+      if (!key.startsWith("luca:quickchat:v1:")) continue;
+      const state = JSON.parse(localStorage.getItem(key) ?? "{}") as {
+        companionRooms?: Rooms;
+        rooms?: Rooms;
+        selectedPubkey?: unknown;
+      };
+      const picked =
+        typeof state.selectedPubkey === "string"
+          ? ([
+              state.selectedPubkey,
+              state.rooms?.[state.selectedPubkey],
+            ] as const)
+          : Object.entries(state.companionRooms ?? {})[0];
+      const channelId = picked?.[1]?.channelId;
+      if (picked && typeof channelId === "string")
+        return { channelId, pubkey: picked[0] };
+    }
+    return null;
+  });
+
+test("switch off: an answer from Needs you, a chat's cards and the mini chat sends the release line's commands", async ({
+  browser,
+}) => {
+  const answerBoth = async (page: Page, within: Locator) => {
+    const from = await logLength(page);
+    await within.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(within.getByText("Run the release script")).toHaveCount(0);
+    await within.getByRole("button", { name: "Beta", exact: true }).click();
+    await within.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(
+      within.getByText("Should the Tidepool page say preview or beta?"),
+    ).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    return sentFrom(page, from);
+  };
+  const seen: Record<string, unknown> = {};
+  {
+    const { context, errors, page } = await bootOff(
+      browser,
+      "/needs-you",
+      (page) => expect(page.getByTestId("needs-you-card")).toBeVisible(),
+    );
+    seen["needs-you"] = await answerBoth(
+      page,
+      page.getByTestId("needs-you-card"),
+    );
+    expect(errors, "needs-you").toEqual([]);
+    await context.close();
+  }
+  {
+    const { context, errors, page } = await bootOff(
+      browser,
+      `/channels/${GENERAL}`,
+      async (page) => {
+        await expect(
+          page.getByTestId("conversation-activity-shelf"),
+        ).toBeVisible();
+        await composerSettled(page);
+      },
+      { waiting: ASKED_IN_GENERAL },
+    );
+    seen.chat = await answerBoth(page, page.locator("main"));
+    expect(errors, "chat").toEqual([]);
+    await context.close();
+  }
+  {
+    // The mini chat holds the permissions asked in its own conversation, by
+    // the resident it talks with: one is asked there once it is open.
+    const { context, errors, page } = await bootOff(
+      browser,
+      "/",
+      async (page) => {
+        await expect(page.locator("[data-shell-rail]")).toBeVisible();
+        await composerSettled(page);
+      },
+    );
+    await page.getByTestId("quickchat-launcher").click();
+    await expect
+      .poll(() => miniChatRoom(page), { timeout: 15_000 })
+      .not.toBeNull();
+    const room = await miniChatRoom(page);
+    if (!room) throw new Error("The mini chat has no conversation.");
+    const asked = permission("permission-mini", "Run the release script");
+    await askPermission(page, {
+      ...asked,
+      request: {
+        ...asked.request,
+        conversation_id: room.channelId,
+        resident_pubkey: room.pubkey,
+      },
+    });
+    const mini = page.locator("[data-quickchat]");
+    await expect(mini.getByText("Run the release script")).toBeVisible();
+    const from = await logLength(page);
+    await mini.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(mini.getByText("Run the release script")).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    seen["mini-chat"] = await sentFrom(page, from);
+    expect(errors, "mini-chat").toEqual([]);
+    await context.close();
+  }
+  const baseFile = path.join(PROOF, "answers-base.json");
+  if (BASE_PHASE) {
+    measure("answers-base", seen);
+    return;
+  }
+  measure("answers", seen);
+  expect(existsSync(baseFile), "the release line's answers, kept").toBe(true);
+  expect(seen).toEqual(JSON.parse(readFileSync(baseFile, "utf8")));
 });

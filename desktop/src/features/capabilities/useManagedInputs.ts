@@ -10,11 +10,10 @@ import type { ListStanding, StandingList } from "@/shared/lib/listStanding";
 /** Told where the latest read left the list (WP-68). */
 type Settle = (standing: Exclude<ListStanding, "unanswered">) => void;
 
-/** The pending questions, read and kept current, and a way to read them
- *  again. `settle`, when given, is told where each latest read left them. */
-function usePendingInputs(settle?: Settle) {
+/** The pending questions, read and kept current. `settle`, when given, is
+ *  told where each latest read left them. */
+function usePendingInputs(settle?: Settle): PendingManagedInput[] {
   const [pending, setPending] = React.useState<PendingManagedInput[]>([]);
-  const readAgain = React.useRef<() => void>(() => {});
   React.useEffect(() => {
     let active = true;
     let generation = 0;
@@ -33,7 +32,6 @@ function usePendingInputs(settle?: Settle) {
         if (active && own === generation) settle?.("failed");
       }
     };
-    readAgain.current = () => void refresh();
     const reconcile = (resolvedId?: string) => {
       if (!active) return;
       if (resolvedId) {
@@ -80,24 +78,31 @@ function usePendingInputs(settle?: Settle) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [settle]);
-  const retry = React.useCallback(() => readAgain.current(), []);
-  return { pending, retry };
+  return pending;
 }
 
 export function useManagedInputs(): PendingManagedInput[] {
-  return usePendingInputs().pending;
+  return usePendingInputs();
+}
+
+/** Home's Try again: every mounted reader of the questions reads them again,
+ *  as after an answer, with none to drop, so the rail's number, Needs you
+ *  and a chat's cards agree with Home (WP-68 round 3). */
+function readInputsAgain(): void {
+  window.dispatchEvent(new CustomEvent(MANAGED_INPUT_REFRESH_EVENT));
 }
 
 /**
  * The pending questions with where their list stands, and a way to read it
- * again (WP-68). A failed read still keeps the questions already known, as
- * it does for every caller; only the standing says it failed.
+ * again, for every reader at once (WP-68). A failed read still keeps the
+ * questions already known, as it does for every caller; only the standing
+ * says it failed.
  */
 export function useManagedInputsStanding(): StandingList<PendingManagedInput> {
   const [standing, setStanding] = React.useState<ListStanding>("unanswered");
-  const { pending: rows, retry } = usePendingInputs(setStanding);
+  const rows = usePendingInputs(setStanding);
   return React.useMemo(
-    () => ({ retry, rows, standing }),
-    [retry, rows, standing],
+    () => ({ retry: readInputsAgain, rows, standing }),
+    [rows, standing],
   );
 }
