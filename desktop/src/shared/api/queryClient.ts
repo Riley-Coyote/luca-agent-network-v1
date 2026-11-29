@@ -1,7 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
 
+import { keepListReads } from "@/shared/lib/listStanding";
+
 export function createBuzzQueryClient() {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         retry: 1,
@@ -14,4 +16,8 @@ export function createBuzzQueryClient() {
       },
     },
   });
+  // From its first read on, so a list only live events have touched is
+  // never taken as answered (WP-68 round 3).
+  keepListReads(client);
+  return client;
 }

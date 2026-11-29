@@ -2,20 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { queryListStanding } from "./listStanding.ts";
+import {
+  keepListReads,
+  listReadEnded,
+  queryListStanding,
+} from "./listStanding.ts";
 
 // WP-68: a list's standing, from what the query cache truly holds after
-// real reads and real hand-set rows.
+// real reads and real hand-set rows, kept from the client's start as the app
+// keeps them (WP-68 round 3).
 function cache() {
   const client = new QueryClient({
     defaultOptions: {
       queries: { gcTime: Number.POSITIVE_INFINITY, retry: false },
     },
   });
+  keepListReads(client);
   const key = ["waiting-list"];
   const standing = () =>
     queryListStanding(
       client.getQueryCache().find({ exact: true, queryKey: key })?.state,
+      listReadEnded(client, key),
     );
   const read = (queryFn) =>
     client
@@ -64,5 +71,28 @@ test("rows set by hand while the first read is under way answer nothing", async 
   finish();
   await reading;
   assert.equal(standing(), "answered");
+  client.clear();
+});
+
+test("rows set by hand before any read answer nothing, until a read ends", async () => {
+  const { client, fails, key, read, standing } = cache();
+  client.setQueryData(key, [{ id: "from-a-live-event" }]);
+  assert.equal(standing(), "unanswered", "only a read answers a list");
+  client.setQueryData(key, [{ id: "and-another" }]);
+  assert.equal(standing(), "unanswered");
+  await read(fails);
+  assert.equal(standing(), "failed");
+  await read(() => Promise.resolve([]));
+  assert.equal(standing(), "answered");
+  client.clear();
+});
+
+test("a list's read is kept on its query: a new query for it is unread", async () => {
+  const { client, key, read, standing } = cache();
+  await read(() => Promise.resolve([]));
+  assert.equal(standing(), "answered");
+  client.removeQueries({ queryKey: key });
+  client.setQueryData(key, [{ id: "from-a-live-event" }]);
+  assert.equal(standing(), "unanswered");
   client.clear();
 });

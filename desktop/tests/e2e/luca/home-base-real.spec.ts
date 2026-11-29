@@ -345,7 +345,12 @@ async function controlLists(page: Page, lists: Lists) {
       get:
         (): Invoke =>
         (command, ...rest) => {
-          const name = String(command);
+          // A listener is named by its event, so that one can be kept
+          // waiting on its own (WP-68 round 3).
+          const name =
+            command === "plugin:event|listen"
+              ? `listen ${(rest[0] as { event?: string } | undefined)?.event}`
+              : String(command);
           calls[name] = (calls[name] ?? 0) + 1;
           const call = () => inner(command, ...rest);
           if (failing.has(name))
@@ -376,6 +381,8 @@ type Boot = Lists & {
   /** The person's own name, there before Home first draws (WP-68 round 2):
    *  given to the mock as soon as the mock is made. */
   name?: string;
+  /** Where the app opens, if not on Home (WP-68 round 3). */
+  start?: string;
   /** Others known from their profiles: people, and agents not on this Mac. */
   profiles?: {
     displayName: string | null;
@@ -400,6 +407,7 @@ async function boot(
     name,
     never,
     profiles,
+    start = "/dashboard",
     waiting = WAITING,
     watch = false,
     width = 1280,
@@ -467,10 +475,12 @@ async function boot(
     { fixture, key: FEATURE_OVERRIDES_STORAGE_KEY, light: mode === "light" },
   );
   await expect(async () => {
-    await page.goto("/#/dashboard");
-    await expect(page.getByTestId("home-base")).toBeVisible({
-      timeout: 20_000,
-    });
+    await page.goto(`/#${start}`);
+    await expect(
+      start === "/dashboard"
+        ? page.getByTestId("home-base")
+        : page.locator("[data-shell-rail]"),
+    ).toBeVisible({ timeout: 20_000 });
   }).toPass({ timeout: 60_000 });
   return { context, errors, page };
 }
@@ -3683,4 +3693,118 @@ test("switch off: an answer from Needs you, a chat's cards and the mini chat sen
   measure("answers", seen);
   expect(existsSync(baseFile), "the release line's answers, kept").toBe(true);
   expect(seen).toEqual(JSON.parse(readFileSync(baseFile, "utf8")));
+});
+
+/** WP-68 round 3: the second listener each of two lists of asks waits for
+ *  before its first read, by event. Kept waiting, the list is not read,
+ *  while its first listener already hears live asks. */
+const SECOND_LISTENERS = [
+  "listen luca://project-proposal-resolved",
+  "listen luca://runtime-task-proposal-resolved",
+];
+
+test("WP-68 round 3: only a read answers a list: live asks before the first read, Home opened in the gap, bring Waiting on you once, after the read, with only its final words", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    never: SECOND_LISTENERS,
+    start: `/channels/${GENERAL}`,
+    watch: true,
+  });
+  // Each time a row came into Waiting on you, or went from it.
+  await page.evaluate(() => {
+    const changes: Array<{ at: number; change: string; key: string }> = [];
+    (window as Window & { __ROWS__?: unknown }).__ROWS__ = changes;
+    let was = new Set<string>();
+    new MutationObserver(() => {
+      const at = performance.now();
+      const now = new Set(
+        [
+          ...document.querySelectorAll(
+            "[data-testid='home-base'] .pf-home-base-asks > li",
+          ),
+        ].map((li) => (li as HTMLElement).dataset.askKey ?? "line"),
+      );
+      for (const key of now)
+        if (!was.has(key)) changes.push({ at, change: "came", key });
+      for (const key of was)
+        if (!now.has(key)) changes.push({ at, change: "went", key });
+      was = now;
+    }).observe(document, { childList: true, subtree: true });
+  });
+  // A live project ask and a live run proposal, before either list's first
+  // read: the project ask is the host's to list from now on; the proposal,
+  // as in the check, is not.
+  await page.evaluate(
+    async ({ project }) => {
+      const w = window as Window & {
+        __BUZZ_E2E_EMIT_TAURI_EVENT__?: (
+          event: string,
+          payload: unknown,
+        ) => void;
+        __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: Mock;
+        __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (seed: unknown) => void;
+      };
+      w.__BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?.(project);
+      const [listed] = ((await w.__BUZZ_E2E_INVOKE_MOCK_COMMAND__?.(
+        "list_all_runtime_task_proposals",
+      )) ?? []) as Array<Record<string, unknown>>;
+      w.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("luca://runtime-task-proposal", {
+        ...listed,
+        proposalId: "proposal-live",
+      });
+    },
+    {
+      project: {
+        ...WAITING.projectProposals[0],
+        projectName: "Tidepool site",
+        purpose: "Build the Tidepool page.",
+        requestId: "project-tidepool",
+      },
+    },
+  );
+  await page.waitForTimeout(500);
+  const live = await railCount(page);
+  // Home opens in the gap, and is past its one second before the reads.
+  await goInside(page, "#/dashboard");
+  await expect(page.getByTestId("home-base")).toBeVisible();
+  await page.waitForTimeout(2500);
+  const released = await page.evaluate((listeners) => {
+    const lists = (
+      window as Window & { __LISTS__?: { answer: (command: string) => void } }
+    ).__LISTS__;
+    for (const listener of listeners) lists?.answer(listener);
+    return performance.now();
+  }, SECOND_LISTENERS);
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(
+    /things are waiting on you/,
+    { timeout: 15_000 },
+  );
+  await page.waitForTimeout(1000);
+  const seen = await arrival(page);
+  const rows = await page.evaluate(
+    () =>
+      (
+        window as Window & {
+          __ROWS__?: Array<{ at: number; change: string; key: string }>;
+        }
+      ).__ROWS__ ?? [],
+  );
+  measure("only-a-read-answers", {
+    live,
+    released,
+    rows,
+    sentences: seen.sentences,
+    waiting: seen.waiting,
+  });
+  // Waiting on you came once, after the reads; the sentence had only its
+  // final words; no row came and went.
+  expect(seen.waiting.map((each) => each.present)).toEqual([true]);
+  expect(seen.waiting[0]?.at ?? 0).toBeGreaterThanOrEqual(released);
+  expect(seen.sentences.map((each) => each.text)).toEqual([
+    "Seven things are waiting on you. Two tasks are in motion.",
+  ]);
+  expect(rows.filter((each) => each.change === "went")).toEqual([]);
+  expect(errors).toEqual([]);
+  await context.close();
 });
