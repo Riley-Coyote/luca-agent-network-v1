@@ -43,29 +43,29 @@ describe("homeBaseSentence", () => {
       );
       assert.equal(
         homeBaseSentence(0, index + 2),
-        `Nothing is waiting on you. ${word} tasks are running.`,
+        `Nothing is waiting on you. ${word} tasks are in motion.`,
       );
     }
     assert.equal(homeBaseSentence(11, 0), "11 things are waiting on you.");
     assert.equal(homeBaseSentence(240, 0), "240 things are waiting on you.");
   });
 
-  it("adds what is running as a second sentence", () => {
+  it("adds what is in motion as a second sentence", () => {
     assert.equal(
       homeBaseSentence(0, 1),
-      "Nothing is waiting on you. One task is running.",
+      "Nothing is waiting on you. One task is in motion.",
     );
     assert.equal(
       homeBaseSentence(1, 2),
-      "One thing is waiting on you. Two tasks are running.",
+      "One thing is waiting on you. Two tasks are in motion.",
     );
     assert.equal(
       homeBaseSentence(5, 10),
-      "Five things are waiting on you. Ten tasks are running.",
+      "Five things are waiting on you. Ten tasks are in motion.",
     );
     assert.equal(
       homeBaseSentence(2, 12),
-      "Two things are waiting on you. 12 tasks are running.",
+      "Two things are waiting on you. 12 tasks are in motion.",
     );
   });
 });

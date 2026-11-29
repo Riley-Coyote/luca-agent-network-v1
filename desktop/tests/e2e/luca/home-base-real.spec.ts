@@ -599,10 +599,10 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   expect(shown.day).toBe("Saturday, November 28");
   expect(shown.headline).toBe("What are you working on?");
   expect(shown.standfirst).toBe(
-    "Good evening, Riley. Six things are waiting on you. Two tasks are running.",
+    "Good evening, Riley. Six things are waiting on you. Two tasks are in motion.",
   );
   expect(shown.sentence).toBe(
-    "Six things are waiting on you. Two tasks are running.",
+    "Six things are waiting on you. Two tasks are in motion.",
   );
   const [waiting, leftOff, motion] = shown.sections;
   expect(shown.sections.map((section) => section.label)).toEqual([
@@ -710,7 +710,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
   await settle(page);
   const sentence = page.locator(".pf-home-base-sentence");
   await expect(sentence).toHaveText(
-    "Six things are waiting on you. Two tasks are running.",
+    "Six things are waiting on you. Two tasks are in motion.",
   );
   const seen = [await sentence.textContent()];
   const row = (key: string) => page.getByTestId(`home-base-ask-${key}`);
@@ -751,7 +751,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
   // The sixth, beyond the five, has come up into its place.
   await expect(row("proposal:proposal-images")).toBeVisible();
   await expect(sentence).toHaveText(
-    "One thing is waiting on you. Two tasks are running.",
+    "One thing is waiting on you. Two tasks are in motion.",
   );
   seen.push(await sentence.textContent());
   await expect(page.getByText("1 more in Activity")).toHaveCount(0);
@@ -762,7 +762,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
     .getByRole("button", { name: "Stop Mapping the app in Claude Code" })
     .click();
   await expect(sentence).toHaveText(
-    "One thing is waiting on you. One task is running.",
+    "One thing is waiting on you. One task is in motion.",
   );
   seen.push(await sentence.textContent());
   const stops = await commands(page, "cancel_runtime_task");
@@ -775,7 +775,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
     "respond_runtime_task_proposal",
   );
   await expect(sentence).toHaveText(
-    "Nothing is waiting on you. One task is running.",
+    "Nothing is waiting on you. One task is in motion.",
   );
   seen.push(await sentence.textContent());
   await expect(
@@ -882,7 +882,7 @@ test("figures above ten, and each more line opens its place", async ({
   const shown = await read(page);
   measure("real-figures", shown);
   expect(shown.sentence).toBe(
-    "12 things are waiting on you. 11 tasks are running.",
+    "12 things are waiting on you. 11 tasks are in motion.",
   );
   expect(shown.sections[0]?.rows).toHaveLength(5);
   expect(shown.sections[0]?.more).toEqual(["7 more in Activity"]);

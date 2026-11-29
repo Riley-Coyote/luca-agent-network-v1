@@ -41,16 +41,17 @@ const WORDS = "Two Three Four Five Six Seven Eight Nine Ten".split(" ");
 const many = (count: number) => WORDS[count - 2] ?? String(count);
 
 /** The sentence under the greeting, composed from what waits on you and
- *  what is running. */
-export function homeBaseSentence(waiting: number, running: number): string {
+ *  what is in motion (queued, working, stopping or handed off: the section
+ *  below counts the same). */
+export function homeBaseSentence(waiting: number, moving: number): string {
   const waits =
     waiting <= 0
       ? "Nothing is waiting on you."
       : waiting === 1
         ? "One thing is waiting on you."
         : `${many(waiting)} things are waiting on you.`;
-  if (running <= 0) return waits;
-  return `${waits} ${running === 1 ? "One task is running." : `${many(running)} tasks are running.`}`;
+  if (moving <= 0) return waits;
+  return `${waits} ${moving === 1 ? "One task is in motion." : `${many(moving)} tasks are in motion.`}`;
 }
 
 /** One of Polyphonic's own conversations, as the rail names and marks it. */
