@@ -288,14 +288,6 @@ export function HomeBaseLive({
   // read of the task list: a task's own news before it, or after a failed
   // read, is not a count of them all.
   const waiting = homeBaseWaiting(standing.standing, overdue);
-  const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
-  const away = useHomeAway({
-    nameOf: needs.nameOf,
-    overdue,
-    roomOf: needs.roomOf,
-    tasks,
-    tasksStanding,
-  });
 
   // The parts come together, Waiting on you with them, at the first answers
   // or after one second, and once come they stay: finding Luca's
@@ -307,6 +299,16 @@ export function HomeBaseLive({
     const timer = window.setTimeout(() => setCame(true), 1000);
     return () => window.clearTimeout(timer);
   }, []);
+  // After Home's own second, so nothing it sets comes between its eight
+  // seconds and its one (the Home spec reads the second by that order).
+  const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
+  const away = useHomeAway({
+    nameOf: needs.nameOf,
+    overdue,
+    roomOf: needs.roomOf,
+    tasks,
+    tasksStanding,
+  });
   const sessionsRead = Boolean(companion.channel && companion.ready);
   const sources = [taskQuery, connections, conversations.query];
   const arrived =
