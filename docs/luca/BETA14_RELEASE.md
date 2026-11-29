@@ -21,8 +21,19 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   (f08d0b573, the second part of the same "Fix both parts"): the mini chat marks its
   conversation read while it is on screen. Checked at f08d0b573: types, `pnpm run check`,
   4,764 of 4,764 units, and in the browser its spec with 20 files near it, then side by side
-  with the old code (under "The second look"). The full browser run of `6895870e4` was not
-  repeated for either, and the test app on Riley's Mac has neither.
+  with the old code (under "The second look"). **An eighth landed at 4:46 pm** (315bb62da;
+  Riley: "land it if it passes"): Home's Luca panel reads too, through one shared rule.
+  Checked at 315bb62da: types, `pnpm run check`, 4,764 of 4,764 units, and in the browser
+  its spec with 22 files near it. The full browser run of `6895870e4` was not repeated for
+  any of the three. **A ninth landed at 6:32 pm** (ab39c35df; Riley: "yes fix that"): a
+  linked Mnemos memory survives a restart of the Mac, and says so when it can't be reached
+  (under "Found in Riley's own use" below). Built by one Opus agent and checked, twice, by a
+  second independent one. Checked at ab39c35df: desktop Rust library
+  3,195 passed, 0 failed, 18 ignored; all of `buzz-acp` 1,094 passed, 0 failed, 4 ignored.
+  Checked at 4cc09b65f (the first of its two commits; the second changed only Rust): types,
+  `pnpm run check`, 4,765 of 4,765 units, and in the browser 148 passed of 152 near it, with
+  1 skipped, 2 not run and 1 failed, the failure being one already on the left-out list
+  (`shell-frame`, "the frame, Black, dark"). The app's code is now `ab39c35df`.
 - **Checks.** At `6895870e4`: types, no errors; `pnpm run check`, clean; frontend units,
   4,760 of 4,760; every browser test outside the named lists, once, on a busy Mac (load up to
   23): 1,497 passed, 22 skipped, 5 failed, and each of the five is accounted for in
@@ -40,8 +51,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   hands-on pass" below). The other is an old timing edge in the picture gallery, unchanged
   since beta.13, which passes when the Mac is not busy. The five fixes since added 29 tests,
   so the suite now lists 2,080 and the rerun keeps 1,524; all 1,524 ran on `6895870e4`
-  (see Checks). The sixth fix adds 8 (`luca/read-dot`) and the seventh 5 more there: 2,093
-  listed, 1,537 kept (counted with `--list` at f08d0b573).
+  (see Checks). The sixth fix adds 8 (`luca/read-dot`), the seventh 5 more there and the
+  eighth 3: 2,096 listed, 1,540 kept (counted with `--list` at 315bb62da).
 - **Release-mode practice compile.** `tauri build --no-bundle` with the beta overlay finished
   at `6e2779c33` in its own worktree: version 0.5.0-beta.14, the new layout on, arm64,
   minimum macOS 14.0, Apple's glass classes weak-linked, the six helpers staged. It carries
@@ -57,6 +68,16 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   build of the 27th was stopped. **Launched on November 28 at 1:11 pm** on Riley's "Open it",
   the same build, no rebuild. It waited at the keychain prompt for about a minute and then
   came up whole, not blank. What was looked at in it is "The second look" below.
+  **Rebuilt a third time on November 28 at 4:51 pm** (Riley: "land it if it passes and get
+  the app set up so i can use and test it out for a bit"): the release line at `315bb62da`
+  plus the same two files (2abe05929), unsigned, after the 4:57 am build was stopped at
+  4:47 pm. It has all eight fixes. Launched at 4:51 pm; Riley answered the keychain prompt
+  and it was up 45 seconds later, whole, on Luca's conversation, with one warning in its
+  log, the expected "updater unavailable". **The "new" dot, seen fixed in the real app
+  (4:53 pm, one click, in the background):** with Luca's conversation open and then Home
+  opened, Luca's row and the Chats button have no dot. The same move in the build of
+  4:57 am brought the dot back every time ("The second look"). Not seen there yet, because
+  each needs a live answer: the mini chat's part and Home's panel's part.
 - **The hands-on pass (November 27, 11:35 to 11:45 am), by clicks only, in the background.**
   Looked at and working: Home; Settings, every section; Classic layout switched on and off
   again; a conversation with history; the mini chat (it opens where it was left, the "Newest
@@ -153,11 +174,90 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
       first check (`open` starts false; the page's own hook returns what it did before; the
       two builds have the same 544 files by name). Read as chance, with that lean written
       down. All five go on the loose list.
-    - **Left open.** Home's Luca panel shows the same conversation and marks nothing read,
-      so an answer read only there keeps its dot (found by reading the code on November 28;
-      not built, Riley has not been asked). The project agent page marks nothing read
-      either. And a newer answer in the main flow moves the marker past an older, unopened
-      thread reply, as a newer plain message always did.
+    - **Home's Luca panel, and one rule for every place,** 315bb62da, on the release line
+      since November 28, 4:46 pm (Riley: "land it if it passes"). Home's panel shows Luca's
+      own conversation and marked nothing read, so an answer asked for and read there kept
+      its dot. A new hook, `useReadWhileShown` (33 lines), holds the rule for the places
+      that show a conversation besides its page: the mini chat's lines of f08d0b573 moved
+      into it and Home's panel uses it. About 28 new lines beyond what moved. Home reads
+      while the panel is open on the conversation; not as the closed bar, and not once
+      Home has been left. The conversation page is untouched.
+    - **Every place that shows a conversation (the builder's table, by reading the code).**
+      Read: the page, the pop-out, the mini chat, Home's panel. Used nowhere, so left
+      alone: the project agent page (nothing imports it). Off by default with its own read
+      calls, untouched: the older Home inbox. A separate read record of their own, not a
+      chat in the list: the task and correspondence windows (read, not run).
+    - **Proof of that part.** `luca/read-dot` now has 16 tests. On `c4138f2c4` the new
+      "8a" fails (dot on the row and on Chats, badge one high) and 15 pass; on the fix 16
+      of 16 (the builder: 80 of 80 over five runs). On the fix: types none, check clean,
+      4,764 unit tests, the build. In the browser, the lead's run of 23 files: 168 passed,
+      1 skipped, 2 failed, both in `luca/messaging-smoothness` ("a long conversation opens
+      at its end…", "scrolling up through history…"); run alone four times each, each
+      failed once on the fix and once on `c4138f2c4`. The builder's run of 37 files: 291
+      passed, 7 skipped, 2 failed, each failing as often on `c4138f2c4` (`agent-rail` "Luca
+      Quick Chat reuses…" 8 of 8 on both under load; `exchange-strip` "owner return…" 2 of
+      8 on both).
+    - **Left open.** A newer answer in the main flow moves the marker past an older,
+      unopened thread reply, as a newer plain message always did.
+- **Found in Riley's own use (November 28, 5:03 pm): a linked Mnemos memory is dropped
+  after the Mac restarts, and nothing says so. New in beta.14 (the link is new). Fixed at
+  6:32 pm (ab39c35df; Riley: "yes fix that"). Not yet seen in the real app.**
+  Riley said hello to Luca in the rebuilt test app after a week away. Luca answered that it
+  does not keep going between conversations and has no news. (Its first line, "Right now is
+  where I live too", answered his typo, "its right now" for "its riley now".)
+  - **What Luca had.** In the test app Luca is linked to the test memory (`lighthouse-test`,
+    since November 19). The record of its Claude Code session shows it using that memory on
+    November 19 to 21 (recall, capture, correct). The turn of the 28th opens with the
+    runtime telling it that the twelve `mnemos` tools are gone and the server has
+    disconnected. Its prompt held its founding documents and nothing remembered.
+  - **Cause.** `commands/mnemos_view.rs` keeps the linked file's device number and inode,
+    and `same_file()` needs both to match before `linked_mnemos_mind()` hands the memory
+    to the runtime (`luca/managed_mcp.rs`). macOS gives a disk its device number when it
+    is mounted. The link of November 19 recorded device 16777233; the same file (same
+    path, same inode 662115428) reads 16777231 since the restart of November 26, 11:27 pm.
+    So the check fails and no memory is attached.
+  - **Why it is silent and total.** `mnemos_linked()` does not make that check, so the app
+    still counts the resident as linked: its own notebook stays off
+    (`linked_mind_capsule()` is empty by design, "one memory, never a quiet second one")
+    and `mnemos_view_status` still reports the link. The resident runs with no memory of
+    either kind, and its instructions tell it to be honest about that.
+  - **Also on the same check:** the Mnemos place's grants (`mnemos_place/grant.rs`,
+    `session.rs`). After a restart they stop matching too. Read in the code, not tried;
+    the records made on November 27 and 28 carry the new number.
+  - **The fix (4cc09b65f, ab39c35df).** One rule for "the same file", in
+    `commands/mnemos_view/identity.rs`, used by the link and by the place's grants: the
+    path, the inode and the file's birth time. The device number is compared only where a
+    file has no birth time. A record made before the fix (no birth time) is carried over
+    when its path and inode still match, and rewritten with the birth time, under the same
+    lock as every other write and only if the file still holds what was read.
+  - **It says so now.** The status reports "reachable" beside "linked", from one function.
+    When a memory is linked and can't be reached, the agent's Mnemos tab says: "{Name}
+    can't reach this memory right now. Its file has moved or been replaced since it was
+    linked. Unlink it and link it again." The resident is told too, in the turn itself:
+    "You have a memory, linked to you here, and it could not be reached this session. If it
+    matters to what you're asked, say that you can't reach your memory right now; that is
+    the true state, and it is not the same as having none." The app's own notebook still
+    stays off while a memory is linked.
+  - **Proof.** Ten new Rust tests, among them a record shaped like Riley's (linked and
+    reachable), a restart that renumbers the disk, a replaced file refused, and an old
+    record carried over. The first build put the resident's two sentences where they never
+    arrived: a wake packet is dropped unless a layer is ready, and a linked turn has none.
+    The second checker proved that by running it, and the sentences moved into the
+    session's context. The check of the second build ran the desktop's real frame through
+    the runtime's real reader and the real builder of the turn text: with the memory
+    unreachable the sentences are in the turn, as their own block between the context
+    lines and the message; reachable, the frame is byte for byte what it was before the
+    fix. Two one-line steps in `buzz-acp`'s `pool.rs` could not be called from a test and
+    were copied into it; a permanent test of that last step is not in the suite yet.
+    Suites are under Source.
+  - **Read, not run.** The sentences arrive on every turn while the memory can't be
+    reached, including a session that was already open.
+  - **Known and left.** A place grant rewritten with a birth time does not load in a build
+    made before the fix. The Mnemos place's list shows an unreachable memory as not linked.
+    The continuity panel still says "Off while this agent remembers with its Mnemos memory"
+    when the memory can't be reached. `just desktop-tauri-clippy` and the format check fail
+    the same way before and after (160 lines and 578 diffs on both); neither is new.
+  - **In the real app.** Not yet. The test app open since 4:51 pm is from before the fix.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
   "fix both"). In the real app since: the second is seen fixed (November 28, "The second
   look"); the first needs a live reply and is for Riley's walkthrough.**

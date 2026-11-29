@@ -78,6 +78,14 @@ export function describeMind(mind: MindChoice) {
     ? `${count} · newest ${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
     : count;
 }
+/** What a linked memory says when its file has moved or been replaced since
+ *  it was linked; nothing when it can be reached, or when Mnemos itself is
+ *  missing (that keeps its own words). */
+export function unreachableLine(status: ViewStatus, name: string) {
+  return status.linked && status.mnemosReady && !status.reachable
+    ? `${name} can’t reach this memory right now. Its file has moved or been replaced since it was linked. Unlink it and link it again.`
+    : null;
+}
 
 /** A running resident starts again so it wakes with (or without) the linked
  *  memory. It never interrupts work: busy, it is left for the owner to restart. */
@@ -443,9 +451,10 @@ function ResidentView({ resident, name }: { resident: string; name: string }) {
                 </span>
               }
               help={
-                status.linked
+                unreachableLine(status, name) ??
+                (status.linked
                   ? `${name} remembers with this memory, here and in your other apps.`
-                  : `You can read this memory here. ${name} doesn’t remember with it.`
+                  : `You can read this memory here. ${name} doesn’t remember with it.`)
               }
               value={status.linked ? "Linked" : "Read only"}
             />

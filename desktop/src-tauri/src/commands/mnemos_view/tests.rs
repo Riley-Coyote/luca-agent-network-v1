@@ -205,3 +205,137 @@ fn oversized_or_symlinked_connection_is_unavailable() {
     std::os::unix::fs::symlink(&cfg, &link).unwrap();
     assert!(super::load(&link, &key).is_err());
 }
+/// (a) The Mac gives a disk a new device number when it mounts it: a record
+/// made before a restart still names the same file.
+#[cfg(unix)]
+#[test]
+fn a_restart_that_renumbers_the_disk_keeps_the_same_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("store.db");
+    std::fs::write(&file, b"a").unwrap();
+    let mut b = Binding::selected("owner".into(), "resident".into(), scope(), &file).unwrap();
+    b.device ^= 1;
+    assert!(b.same_file());
+}
+
+/// A record as the app wrote it before birth times were kept, for the
+/// temporary store at `file`.
+#[cfg(unix)]
+fn old_record(file: &std::path::Path, device: u64, inode: u64) -> serde_json::Value {
+    json!({"owner":"a".repeat(64),"resident":"b".repeat(64),
+        "grant":"0b6f3c1e-8a2d-4f5b-9c7e-1d2a3b4c5d6e",
+        "scope":{"agent_id":"lighthouse-test","person_id":"user","project_scope":"global"},
+        "file":file,"device":device,"inode":inode,"linked":true})
+}
+#[cfg(unix)]
+fn temp_store() -> (tempfile::TempDir, std::path::PathBuf, u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("lighthouse-test.db");
+    std::fs::write(&file, b"synthetic").unwrap();
+    let meta = std::fs::metadata(&file).unwrap();
+    (tmp, file, meta.dev(), meta.ino())
+}
+#[cfg(unix)]
+fn key() -> (String, String) {
+    ("a".repeat(64), "b".repeat(64))
+}
+/// A carry-over rewrites only when nothing else holds the commit lock, so
+/// the tests that carry records over take turns.
+#[cfg(unix)]
+static CARRYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// (c) A record from before birth times, with the right inode, is accepted
+/// and is on disk with its birth time afterwards.
+#[cfg(unix)]
+#[test]
+fn an_old_record_is_carried_over_with_its_birth_time() {
+    let _turn = CARRYING.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, file, device, inode) = temp_store();
+    let cfg = tmp.path().join("binding.json");
+    std::fs::write(
+        &cfg,
+        serde_json::to_vec(&old_record(&file, device ^ 1, inode)).unwrap(),
+    )
+    .unwrap();
+    let b = super::load(&cfg, &key()).unwrap().unwrap();
+    assert!(b.birth.is_some() && b.same_file());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
+    assert!(saved["birth"].is_object());
+    assert_eq!(saved["device"], json!(device ^ 1));
+    let again = super::load(&cfg, &key()).unwrap().unwrap();
+    assert!(again == b);
+}
+
+/// (d) The same with a wrong inode is refused and left as it was.
+#[cfg(unix)]
+#[test]
+fn an_old_record_for_another_inode_is_refused_and_left_alone() {
+    let _turn = CARRYING.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, file, device, inode) = temp_store();
+    let cfg = tmp.path().join("binding.json");
+    let bytes = serde_json::to_vec(&old_record(&file, device, inode ^ 1)).unwrap();
+    std::fs::write(&cfg, &bytes).unwrap();
+    let b = super::load(&cfg, &key()).unwrap().unwrap();
+    assert!(b.birth.is_none() && !b.same_file());
+    assert_eq!(std::fs::read(&cfg).unwrap(), bytes);
+    assert!(super::reach(Some(b), None).1.is_none());
+}
+
+/// (e) Riley's record by shape: his fields, a temporary store's path and
+/// inode, a device number that is not the file's. It loads, is linked, and
+/// is reachable when a stand-in `mnemos` command exists (never run).
+#[cfg(unix)]
+#[test]
+fn a_record_shaped_like_rileys_is_linked_and_reachable() {
+    let _turn = CARRYING.lock().unwrap_or_else(|e| e.into_inner());
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, file, device, inode) = temp_store();
+    let cfg = tmp.path().join("binding.json");
+    std::fs::write(
+        &cfg,
+        serde_json::to_vec(&old_record(&file, device ^ 6, inode)).unwrap(),
+    )
+    .unwrap();
+    let home = tmp.path().join("home");
+    let command = home.join(".local/bin/mnemos");
+    std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+    std::fs::write(&command, b"#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let b = super::load(&cfg, &key()).unwrap().unwrap();
+    let (linked, mind) = super::reach(Some(b), Some(&home));
+    let mind = mind.expect("reachable");
+    assert!(linked);
+    assert_eq!((mind.command, mind.db), (command, file));
+    assert_eq!(mind.agent_id, "lighthouse-test");
+}
+
+/// (f) Linked with the store gone: linked, not reachable, no mind to attach.
+/// (g) Linked with the store there: reachable.
+#[cfg(unix)]
+#[test]
+fn a_linked_store_that_is_gone_is_linked_and_not_reachable() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("store.db");
+    std::fs::write(&file, b"a").unwrap();
+    let mut b = Binding::selected("owner".into(), "resident".into(), scope(), &file).unwrap();
+    b.linked = true;
+    let home = tmp.path().join("home");
+    let command = home.join(".local/bin/mnemos");
+    std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+    std::fs::write(&command, b"#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (linked, mind) = super::reach(Some(b.clone()), Some(&home));
+    assert!(linked && mind.is_some());
+    std::fs::remove_file(&file).unwrap();
+    let (linked, mind) = super::reach(Some(b.clone()), Some(&home));
+    assert!(linked && mind.is_none());
+    b.linked = false;
+    assert!(!super::reach(Some(b), Some(&home)).0);
+    assert!(!super::reach(None, Some(&home)).0);
+}

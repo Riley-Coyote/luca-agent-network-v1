@@ -22,6 +22,9 @@ export type ViewStatus = {
   linked: boolean;
   /** The person's own `mnemos` command is installed on this Mac. */
   mnemosReady: boolean;
+  /** Linked, and the resident can remember with it now: its file is the one
+   *  linked and the `mnemos` command is there. */
+  reachable: boolean;
 };
 /** One of the person's Mnemos minds on this Mac, offered for linking. */
 export type MindChoice = {

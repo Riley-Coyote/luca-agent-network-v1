@@ -89,6 +89,7 @@ export function installMnemosViewFixture(
         grant: scope ? "test-grant" : null,
         readerReady: start !== "missing",
         linked,
+        reachable: linked,
         mnemosReady: start === "linkable" || start === "linked",
       };
     if (cmd === "mnemos_minds") return minds;

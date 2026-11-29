@@ -40,7 +40,9 @@ afternoon of the 28th (the "new" dot, 90998d73a) added 8 in the new `luca/read-d
 listed, 1532 kept. Those 8 and 12 files near them ran on the fix; the full sweep was not
 repeated. A seventh the same afternoon (the mini chat reads, f08d0b573) added 5 more to
 `luca/read-dot`: 2093 listed, 1537 kept, counted with `--list`. Its 13 and 20 files near them
-ran on the fix; the full sweep was not repeated.
+ran on the fix; the full sweep was not repeated. An eighth (Home's Luca panel reads,
+315bb62da) added 3 more there: 2096 listed, 1540 kept. Its 16 and 22 files near them ran on
+the fix; the full sweep was not repeated.
 
 **The sweep after the fixes (Nov 28, 4:09 to 4:40 am)** ran all 1524 once on `6895870e4`
 (load up to 23): 1497 passed, 22 skipped, 5 failed. Each failing file was run again alone,
@@ -166,6 +168,12 @@ picks" 3 of 48, 5 of 48; `luca/conversation-prose-mini` "dark: mini chat…" 3 o
 (30 s timeouts); "a long conversation opens at its end…" 11 of 36, 9 of 36. Each fails on
 both, the same way; run alone on the new code, each passed (the builder's run).
 `BETA14_RELEASE.md` ("The second look") has the read of the pill test's lean.
+Later that afternoon (`c4138f2c4` against 315bb62da), alone, one worker, load 6 to 9, four
+runs each: "a long conversation opens at its end…" and "scrolling up through history…" each
+failed 1 of 4 on the old code and 1 of 4 on the new. And under load 11 to 33 (the builder's
+runs): `agent-rail` "Luca Quick Chat reuses main conversation…" 8 of 8 on both (the second
+click on the launcher waits for it to stop moving); `exchange-strip` "owner return stays in
+its focused thread…" 2 of 8 on both.
 
 ## Known in the app
 

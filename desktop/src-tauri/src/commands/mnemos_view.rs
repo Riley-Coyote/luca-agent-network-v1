@@ -2,6 +2,8 @@
 //! foreground view: no MCP registration, memory mutation or resident turn.
 //! Linked (`link`), the resident remembers with it, the same way the person's
 //! other apps do.
+#[cfg(unix)]
+pub(crate) mod identity;
 pub(crate) mod link;
 mod protocol;
 mod reader;
@@ -36,6 +38,11 @@ struct Binding {
     device: u64,
     #[cfg(unix)]
     inode: u64,
+    /// When the file was made. Records from before it was kept have none,
+    /// and are given it when they are next read (`load`).
+    #[cfg(unix)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    birth: Option<std::time::SystemTime>,
     /// The resident remembers with this store (a link), rather than the owner
     /// only viewing it. Records saved before links existed are views.
     #[serde(default)]
@@ -48,13 +55,13 @@ impl Binding {
         scope: Scope,
         file: &Path,
     ) -> Result<Self, String> {
+        #[cfg(unix)]
+        let (file, id) = identity::FileId::of(file).ok_or("store_unavailable")?;
+        #[cfg(not(unix))]
         let file = file.canonicalize().map_err(|_| "store_unavailable")?;
-        let meta = fs::metadata(&file).map_err(|_| "store_unavailable")?;
-        if !file.is_absolute() || !meta.is_file() || !scope.valid() {
+        if !file.is_absolute() || !file.is_file() || !scope.valid() {
             return Err("store_unavailable".into());
         }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
         Ok(Self {
             owner,
             resident,
@@ -62,32 +69,29 @@ impl Binding {
             file,
             grant: uuid::Uuid::new_v4().to_string(),
             #[cfg(unix)]
-            device: meta.dev(),
+            device: id.device,
             #[cfg(unix)]
-            inode: meta.ino(),
+            inode: id.inode,
+            #[cfg(unix)]
+            birth: id.birth,
             linked: false,
         })
     }
-    fn same_file(&self) -> bool {
-        let Ok(p) = self.file.canonicalize() else {
-            return false;
-        };
-        if p != self.file {
-            return false;
+    #[cfg(unix)]
+    fn id(&self) -> identity::FileId {
+        identity::FileId {
+            device: self.device,
+            inode: self.inode,
+            birth: self.birth,
         }
-        let Ok(meta) = fs::metadata(p) else {
-            return false;
-        };
+    }
+    fn same_file(&self) -> bool {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
-            meta.is_file() && meta.dev() == self.device && meta.ino() == self.inode
+            identity::still(&self.file, &self.id())
         }
         #[cfg(not(unix))]
-        {
-            let _ = meta;
-            false
-        } // No file-identity protocol on those hosts yet.
+        false // No file-identity protocol on those hosts yet.
     }
 }
 
@@ -101,6 +105,9 @@ pub struct Status {
     linked: bool,
     /// The person's own `mnemos` command is installed where its installers put it.
     mnemos_ready: bool,
+    /// Linked, and the resident can remember with it now: its file is the
+    /// one linked and the `mnemos` command is there (`reach`).
+    reachable: bool,
 }
 
 fn main_window(win: &Window) -> Result<(), String> {
@@ -158,7 +165,7 @@ fn load(path: &Path, k: &(String, String)) -> Result<Option<Binding>, String> {
     if bytes.len() as u64 > MAX_BINDING {
         return Err(UNAVAILABLE.into());
     }
-    let b: Binding = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    let mut b: Binding = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
     if b.owner != k.0
         || b.resident != k.1
         || !b.scope.valid()
@@ -166,6 +173,16 @@ fn load(path: &Path, k: &(String, String)) -> Result<Option<Binding>, String> {
         || uuid::Uuid::parse_str(&b.grant).is_err()
     {
         return Err(UNAVAILABLE.into());
+    }
+    #[cfg(unix)]
+    {
+        let mut id = b.id();
+        if identity::carry_over(&b.file, &mut id) {
+            b.birth = id.birth;
+            if let Ok(carried) = serde_json::to_vec(&b) {
+                identity::rewrite_carried(&COMMIT, path, &bytes, &carried);
+            }
+        }
     }
     Ok(Some(b))
 }
@@ -190,12 +207,39 @@ pub(crate) struct LinkedMnemosMind {
     pub(crate) agent_id: String,
 }
 
+/// Whether a record links its resident, and the mind it remembers with when
+/// that mind can be reached now: its store is the file linked, and the
+/// person's `mnemos` command is there. Linked and reachable both come from here.
+fn reach(b: Option<Binding>, home: Option<&Path>) -> (bool, Option<LinkedMnemosMind>) {
+    let Some(b) = b.filter(|b| b.linked) else {
+        return (false, None);
+    };
+    let command = home.and_then(link::command).filter(|_| b.same_file());
+    let mind = command.map(|command| LinkedMnemosMind {
+        command,
+        db: b.file,
+        agent_id: b.scope.agent_id,
+    });
+    (true, mind)
+}
+
+/// Whether the owner linked this resident to a Mnemos mind (`None`: not
+/// linked), and whether that mind can be reached now.
+pub(crate) fn mnemos_link(
+    app: &AppHandle,
+    owner_pubkey: &str,
+    resident_pubkey: &str,
+) -> Option<bool> {
+    let k = (owner_pubkey.to_owned(), resident_pubkey.to_owned());
+    let (linked, mind) = reach(binding(app, &k).ok()?, dirs::home_dir().as_deref());
+    linked.then_some(mind.is_some())
+}
+
 /// Whether the owner linked this resident to a Mnemos mind. While linked,
 /// Polyphonic's own notebook for the resident stays off, even if the mind's
 /// store or command is missing for now: one memory, never a quiet second one.
 pub(crate) fn mnemos_linked(app: &AppHandle, owner_pubkey: &str, resident_pubkey: &str) -> bool {
-    let k = (owner_pubkey.to_owned(), resident_pubkey.to_owned());
-    matches!(binding(app, &k), Ok(Some(b)) if b.linked)
+    mnemos_link(app, owner_pubkey, resident_pubkey).is_some()
 }
 
 /// The mind this resident remembers with, when it is linked and its store and
@@ -205,15 +249,7 @@ pub(crate) fn linked_mnemos_mind(
     resident_pubkey: &str,
 ) -> Option<LinkedMnemosMind> {
     let k = key(app, resident_pubkey).ok()?;
-    let b = binding(app, &k).ok()??;
-    if !b.linked || !b.same_file() {
-        return None;
-    }
-    Some(LinkedMnemosMind {
-        command: link::command(&dirs::home_dir()?)?,
-        db: b.file,
-        agent_id: b.scope.agent_id,
-    })
+    reach(binding(app, &k).ok()?, dirs::home_dir().as_deref()).1
 }
 
 #[tauri::command]
@@ -225,12 +261,15 @@ pub async fn mnemos_view_status(
     main_window(&window)?;
     let k = key(&app, &resident_pubkey)?;
     let b = binding(&app, &k)?;
+    let home = dirs::home_dir();
+    let (linked, mind) = reach(b.clone(), home.as_deref());
     Ok(Status {
         grant: b.as_ref().map(|b| b.grant.clone()),
-        linked: b.as_ref().is_some_and(|b| b.linked),
+        linked,
+        reachable: mind.is_some(),
         scope: b.map(|b| b.scope),
         reader_ready: reader::available(&app),
-        mnemos_ready: dirs::home_dir().is_some_and(|home| link::command(&home).is_some()),
+        mnemos_ready: home.is_some_and(|home| link::command(&home).is_some()),
     })
 }
 
