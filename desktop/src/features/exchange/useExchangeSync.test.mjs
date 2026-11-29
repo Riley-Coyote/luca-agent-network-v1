@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test, { mock } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 
@@ -10,6 +11,7 @@ import {
 import { resetExchangeStore } from "./exchangeStore.ts";
 import {
   exchangeCatchUp,
+  resetExchangeCatchUp,
   retryExchangeCatchUp,
   startExchangeSync,
 } from "./useExchangeSync.ts";
@@ -158,4 +160,50 @@ test("the catch-up has caught up only once every head it found is read back", as
   clearMocks();
   delete globalThis.window;
   mock.restoreAll();
+});
+
+// WP-68 round 2: the catch-up is held at module level, so it is reset with
+// the community, beside the exchanges themselves.
+test("the catch-up is reset with the community: its standing and its way of asking again", async () => {
+  const asked = backfills();
+  const stop = startExchangeSync("owner-pubkey", () => false);
+  await settled();
+  asked[0].reject(new Error("relay closed"));
+  await settled();
+  assert.deepEqual(exchangeCatchUp(), {
+    caughtUp: false,
+    connected: true,
+    errored: true,
+  });
+
+  resetExchangeCatchUp();
+  assert.deepEqual(
+    exchangeCatchUp(),
+    NOT_STARTED,
+    "the old community's failure is not the new one's",
+  );
+  retryExchangeCatchUp();
+  assert.equal(asked.length, 1, "nor is its way of asking again");
+
+  await stop();
+  assert.deepEqual(exchangeCatchUp(), NOT_STARTED);
+  mock.restoreAll();
+});
+
+test("resetCommunityState resets the catch-up, beside the exchanges", async () => {
+  const init = await readFile(
+    new URL("../communities/useCommunityInit.ts", import.meta.url),
+    "utf8",
+  );
+  const start = init.indexOf("function resetCommunityState(");
+  assert.ok(start >= 0, "resetCommunityState is defined");
+  const body = init.slice(start, init.indexOf("\n}\n", start));
+  assert.match(
+    body,
+    /\n {2}resetExchangeStore\(\);\n {2}resetExchangeCatchUp\(\);\n/,
+  );
+  assert.match(
+    init,
+    /import \{ resetExchangeCatchUp \} from "@\/features\/exchange\/useExchangeSync";/,
+  );
 });

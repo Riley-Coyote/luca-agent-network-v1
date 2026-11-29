@@ -24,6 +24,7 @@ import { resetAgentObserverStore } from "@/features/agents/observerRelayStore";
 import { resetMindPageTitle } from "@/features/agents/space/mindPageTitle";
 import { resetMindVisits } from "@/features/agents/space/mindVisits";
 import { resetExchangeStore } from "@/features/exchange/exchangeStore";
+import { resetExchangeCatchUp } from "@/features/exchange/useExchangeSync";
 import { resetOpenSide } from "@/features/exchange/openSide";
 import { resetPaneState } from "@/features/panes/paneState";
 import { resetSidebarRelayConnectionCardState } from "@/features/sidebar/ui/useSidebarRelayConnectionCard";
@@ -69,6 +70,7 @@ function resetCommunityState(): void {
   clearMarkdownNodeCache();
   resetLivingInkClocks();
   resetExchangeStore();
+  resetExchangeCatchUp();
   resetOpenSide();
   resetPaneState();
   resetBackgroundTasks();

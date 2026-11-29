@@ -85,6 +85,13 @@ export function retryExchangeCatchUp(): void {
   catchUpAgain?.();
 }
 
+/** Community-switch reset (see resetCommunityState in useCommunityInit): where
+ *  the catch-up stood, and how to ask it again, belong to the old community. */
+export function resetExchangeCatchUp(): void {
+  catchUpAgain = null;
+  tellCatchUp(NOT_STARTED);
+}
+
 /** `exchangeCatchUp`, kept current. */
 export function useExchangeCatchUp(): ExchangeCatchUp {
   return React.useSyncExternalStore(
