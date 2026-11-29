@@ -1728,3 +1728,77 @@ test("a conversation wears the rail's name and mark: people, a profile's agent, 
   expect(errors).toEqual([]);
   await context.close();
 });
+
+/** What holds focus: its name, its test id, and whether it is the page. */
+async function focusIsOn(page: Page) {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    const onPage =
+      !el ||
+      el === document.body ||
+      el.matches(".pf-dashboard, .pf-home-scroll, .pf-home-base");
+    return {
+      name:
+        el && !onPage
+          ? (el.getAttribute("aria-label") ??
+            el.textContent?.replace(/\s+/g, " ").trim() ??
+            null)
+          : null,
+      page: onPage,
+      testId: el?.getAttribute("data-testid") ?? null,
+    };
+  });
+}
+
+test("after the last answer, focus goes on to the next section's first row, else the message bar", async ({
+  browser,
+}) => {
+  // One thing waiting; it is answered from the keyboard.
+  const one = {
+    managedPermissions: [
+      permission("permission-release", "Run the release script"),
+    ],
+  };
+  const answer = async (page: Page) => {
+    const row = page.getByTestId("home-base-ask-permission:permission-release");
+    await row.getByRole("button", { name: "Once", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(row).toHaveCount(0);
+    await expect(page.locator(".pf-home-base-sentence")).toHaveText(
+      /^Nothing is waiting on you\./,
+    );
+    return focusIsOn(page);
+  };
+  const seen: Record<string, unknown> = {};
+
+  // Where you left off follows: its first row.
+  {
+    const { context, errors, page } = await boot(browser, { waiting: one });
+    await settle(page);
+    const below = await answer(page);
+    seen.places = below;
+    expect.soft(below.page).toBe(false);
+    expect
+      .soft(below.name)
+      .toBe("Pick up luca-agent-network-v1, in Claude Code, 2m ago");
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+
+  // Nothing follows: the message bar.
+  {
+    const { context, errors, page } = await boot(browser, {
+      fixture: null,
+      waiting: one,
+    });
+    await settle(page, { calm: true });
+    await expect(page.locator(".pf-home-base-section")).toHaveCount(1);
+    const bar = await answer(page);
+    seen.bar = bar;
+    expect.soft(bar.page).toBe(false);
+    expect.soft(bar.testId).toBe("message-input");
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("fix-focus-after-last", seen);
+});

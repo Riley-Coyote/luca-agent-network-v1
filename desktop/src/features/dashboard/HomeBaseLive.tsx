@@ -210,8 +210,14 @@ export function HomeBaseLive({
 
   const day = new Date(now);
   const mac = homeBaseOnThisMac(connections.data ?? []);
+  const pageRef = React.useRef<HTMLDivElement>(null);
   return (
-    <div className="pf-home-base" data-state="real" data-testid="home-base">
+    <div
+      className="pf-home-base"
+      data-state="real"
+      data-testid="home-base"
+      ref={pageRef}
+    >
       <HomeBaseTop
         day={day.toLocaleDateString(undefined, {
           weekday: "long",
@@ -235,7 +241,7 @@ export function HomeBaseLive({
       />
       {arrived ? (
         <>
-          <Waiting needs={needs} />
+          <Waiting needs={needs} page={pageRef} />
           <LeftOff
             now={now}
             openSession={openSession}
@@ -281,7 +287,14 @@ export function HomeBaseLive({
 
 /** Waiting on you: Needs you's own rows, at most five, each answered here
  *  exactly as there; then how many more, which opens Needs you. */
-function Waiting({ needs }: { needs: ReturnType<typeof useNeedsYouItems> }) {
+function Waiting({
+  needs,
+  page,
+}: {
+  needs: ReturnType<typeof useNeedsYouItems>;
+  /** Home itself, to find what follows this section. */
+  page: React.RefObject<HTMLElement | null>;
+}) {
   const { goNeedsYou } = useAppNavigation();
   const shown = needs.items.slice(0, 5);
   // An answered ask leaves while it holds focus: focus moves to the next.
@@ -289,7 +302,27 @@ function Waiting({ needs }: { needs: ReturnType<typeof useNeedsYouItems> }) {
     () => needs.items.slice(0, 5).map((item) => item.key),
     [needs.items],
   );
-  const { listRef, onFocus } = useAskFocusHandoff(keys);
+  // After the last, it goes on down the page: to the first row of the next
+  // section, or to the message bar when none follows; never to the page
+  // itself. Looked for when it is needed, as the page is then.
+  const after = React.useMemo<React.RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const home = page.current;
+        return (
+          home?.querySelector<HTMLElement>(
+            ".pf-home-base-section .pf-home-base-open",
+          ) ??
+          home
+            ?.closest(".pf-dashboard")
+            ?.querySelector<HTMLElement>("[data-testid='message-input']") ??
+          null
+        );
+      },
+    }),
+    [page],
+  );
+  const { listRef, onFocus } = useAskFocusHandoff(keys, after);
   // A long name is cut (homeBase.css); the whole of it shows on hover. The
   // row (PlaceAskRow) titles only its ask, so its name is titled here.
   React.useLayoutEffect(() => {
