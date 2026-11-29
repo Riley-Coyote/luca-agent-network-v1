@@ -276,13 +276,47 @@ textarea.pf-home-base-now:focus-visible {
 }
 
 /* What happened while you were away: the sentence read whole, and under it
- * one line of what it was about, cut short (WP-69). */
+ * one line of what it was about, cut short (WP-69), in the small second line
+ * Waiting on you uses under an ask (`.luca-ask-extra`, round 2): one style of
+ * second line on the page. */
 .pf-home-base-row[data-away] .pf-home-base-rest {
+  color: var(--home-base-faint);
   display: block;
+  font-size: var(--type-label-size);
+  line-height: 1.5;
   margin-left: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* What was said while he was away: one quiet line, the section's last, in
+ * the same small second line, on the rows' words' edge. Each room's name
+ * opens that room. */
+.pf-home-base-talk {
+  color: var(--home-base-faint);
+  font-size: var(--type-label-size);
+  margin: 8px 0 0 28px;
+}
+
+.pf-dashboard .pf-home-base .pf-home-base-room {
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+
+.pf-dashboard .pf-home-base .pf-home-base-room:hover {
+  color: var(--home-base-second);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pf-dashboard .pf-home-base .pf-home-base-room:focus-visible {
+  outline: 2px solid var(--pf-home-blue);
+  outline-offset: 2px;
 }
 
 /* Times: the faint ink, right-aligned at the row's end, tabular. */

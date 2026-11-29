@@ -42,6 +42,7 @@ import { Face, Section } from "./HomeBase";
 import { useHomeAway } from "./HomeBaseAway";
 import {
   type HomeBaseAwayRow,
+  type HomeBaseAwayTalk,
   type HomeBasePlace,
   homeBaseConversations,
   homeBaseGreeting,
@@ -49,6 +50,7 @@ import {
   homeBasePlaces,
   homeBaseSentence,
   homeBaseSince,
+  homeBaseTalkLine,
   homeBaseWaiting,
   homeBaseWhen,
 } from "./homeBaseModel";
@@ -401,6 +403,7 @@ export function HomeBaseLive({
               openTask={openTask}
               rows={away.rows}
               since={away.story.since}
+              talk={away.talk}
             />
           ) : null}
           <LeftOff
@@ -605,25 +608,30 @@ function Waiting({
   );
 }
 
-/** While you were away (WP-69): what agents finished or did since he was
- *  last here, newest first, five at most, then how many more, which opens
- *  All activity. Each row opens its thing. No colour for failure: the words
- *  say it. A record that could not be read leaves only its line. */
+/** While you were away (WP-69): the work agents finished or changed since he
+ *  was last here, newest first, five at most, then how many more, which
+ *  opens All activity; then one quiet line counting what was said, each room
+ *  named in it opening that room (round 2). Each row opens its thing. No
+ *  colour for failure: the words say it. A record that could not be read
+ *  leaves only its line. */
 function Away({
   failed,
   now,
   openTask,
   rows,
   since,
+  talk,
 }: {
   failed: FailedPart["retry"] | null;
   now: number;
   openTask: (task: RuntimeTaskProjection) => void;
   rows: readonly HomeBaseAwayRow[];
   since: number;
+  talk: HomeBaseAwayTalk;
 }) {
-  const { goPulse, openSearchHit } = useAppNavigation();
-  if (!failed && rows.length === 0) return null;
+  const { goChannel, goPulse, openSearchHit } = useAppNavigation();
+  const said = homeBaseTalkLine(talk);
+  if (!failed && rows.length === 0 && !said) return null;
   const open = (row: HomeBaseAwayRow) => {
     if (row.kind === "task") openTask(row.task);
     else if (row.line.hit) void openSearchHit(row.line.hit);
@@ -640,9 +648,33 @@ function Away({
               what: "What happened while you were away could not be loaded.",
             }}
           />
-        ) : rows.length > 5 ? (
-          <More onClick={() => void goPulse()}>and {rows.length - 5} more</More>
-        ) : null
+        ) : (
+          <>
+            {rows.length > 5 ? (
+              <More onClick={() => void goPulse()}>
+                and {rows.length - 5} more
+              </More>
+            ) : null}
+            {said ? (
+              <p className="pf-home-base-talk">
+                {said.map((part) =>
+                  typeof part === "string" ? (
+                    part
+                  ) : (
+                    <button
+                      className="pf-home-base-room"
+                      key={part.id}
+                      onClick={() => void goChannel(part.id)}
+                      type="button"
+                    >
+                      {part.name}
+                    </button>
+                  ),
+                )}
+              </p>
+            ) : null}
+          </>
+        )
       }
       part="away"
     >
