@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { buildRailHomes } from "@/features/sidebar/lib/railHomes.ts";
 import {
+  homeBaseAway,
   homeBaseConversations,
   homeBaseDrewOn,
   homeBaseGreeting,
@@ -10,7 +11,10 @@ import {
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
+  homeBaseSince,
+  homeBaseTaskEnded,
   homeBaseWaiting,
+  homeBaseWhen,
 } from "./homeBaseModel.ts";
 
 describe("homeBaseGreeting", () => {
@@ -460,5 +464,139 @@ describe("homeBaseDrewOn", () => {
     assert.equal(homeBaseDrewOn("", "2026-10-25", now), null);
     assert.equal(homeBaseDrewOn("Anima", "October 25", now), null);
     assert.equal(homeBaseDrewOn("Anima", "2026-02-31", now), null);
+  });
+});
+
+describe("homeBaseSince and homeBaseWhen", () => {
+  const now = new Date(2026, 10, 28, 19, 30).getTime();
+  const at = (day, hour, minute) =>
+    new Date(2026, 10, day, hour, minute).getTime();
+  const clock = (when) =>
+    new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+      .format(when)
+      .toLowerCase();
+
+  it("today, yesterday, within six days, then the date", () => {
+    assert.equal(
+      homeBaseSince(at(28, 18, 12), now),
+      `since ${clock(at(28, 18, 12))}`,
+    );
+    assert.match(homeBaseSince(at(28, 18, 12), now), /^since 6:12\spm$/);
+    assert.equal(
+      homeBaseSince(at(27, 18, 12), now),
+      `since yesterday, ${clock(at(27, 18, 12))}`,
+    );
+    assert.equal(
+      homeBaseSince(at(27, 23, 59), now),
+      `since yesterday, ${clock(at(27, 23, 59))}`,
+    );
+    assert.equal(
+      homeBaseSince(at(22, 18, 12), now),
+      `since Sunday, ${clock(at(22, 18, 12))}`,
+    );
+    assert.equal(homeBaseSince(at(21, 18, 12), now), "since Nov 21");
+    assert.equal(homeBaseWhen(at(28, 0, 5), now), clock(at(28, 0, 5)));
+  });
+});
+
+describe("homeBaseTaskEnded", () => {
+  it("says each ending in its own words", () => {
+    const task = (state) => ({ state, summary: " Mapping the app " });
+    assert.equal(
+      homeBaseTaskEnded(task("succeeded"), "Luca"),
+      "Luca finished Mapping the app",
+    );
+    assert.equal(
+      homeBaseTaskEnded(task("failed"), "Luca"),
+      "Luca could not finish Mapping the app",
+    );
+    assert.equal(
+      homeBaseTaskEnded(task("interrupted"), "Luca"),
+      "Luca could not finish Mapping the app",
+    );
+    assert.equal(
+      homeBaseTaskEnded(task("stopped"), "Luca"),
+      "Mapping the app was stopped",
+    );
+    for (const state of ["queued", "active", "stopping", "awaiting_native"])
+      assert.equal(homeBaseTaskEnded(task(state), "Luca"), null);
+  });
+});
+
+describe("homeBaseAway", () => {
+  const since = 1_000_000;
+  const task = (taskId, state, completedAt, residentPubkey = "AA") => ({
+    completedAt:
+      completedAt === null ? null : new Date(completedAt).toISOString(),
+    residentPubkey,
+    state,
+    summary: `Task ${taskId}`,
+    taskId,
+    updatedAt: new Date(completedAt ?? since + 5).toISOString(),
+  });
+  const line = (key, at, author = "bb") => ({
+    at,
+    author,
+    hit: null,
+    key,
+    summary: "Said something · design",
+    title: `${author} posted a message`,
+  });
+  const names = { aa: "Luca", bb: "Wren" };
+  const nameOf = (pubkey) => names[pubkey] ?? pubkey;
+
+  it("holds what ended after since, newest first, and nothing still running", () => {
+    const rows = homeBaseAway({
+      lines: [line("record:1", since + 300), line("record:old", since)],
+      nameOf,
+      owner: null,
+      since,
+      tasks: [
+        task("a", "succeeded", since + 100),
+        task("b", "failed", since + 400),
+        task("c", "active", null),
+        task("d", "awaiting_native", null),
+        task("e", "stopped", since - 1),
+      ],
+      until: null,
+    });
+    assert.deepEqual(
+      rows.map((row) => [row.kind, row.sentence, row.who, row.about]),
+      [
+        ["task", "Luca could not finish Task b", "aa", null],
+        ["record", "bb posted a message", "bb", "Said something · design"],
+        ["task", "Luca finished Task a", "aa", null],
+      ],
+    );
+  });
+
+  it("once he is back, ends where he came back", () => {
+    const rows = homeBaseAway({
+      lines: [line("record:1", since + 300)],
+      nameOf,
+      owner: null,
+      since,
+      tasks: [
+        task("a", "succeeded", since + 100),
+        task("b", "failed", since + 400),
+      ],
+      until: since + 300,
+    });
+    assert.deepEqual(
+      rows.map((row) => row.key),
+      ["record:1", "task:a"],
+    );
+  });
+
+  it("never holds his own doing", () => {
+    const rows = homeBaseAway({
+      lines: [line("record:mine", since + 300, "cc")],
+      nameOf,
+      owner: "CC",
+      since,
+      tasks: [],
+      until: null,
+    });
+    assert.deepEqual(rows, []);
   });
 });

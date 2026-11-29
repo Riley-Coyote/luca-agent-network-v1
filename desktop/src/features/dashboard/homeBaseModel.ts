@@ -1,3 +1,4 @@
+import type { ActivityRecordLine } from "@/app/shell/placeRails/activityRecordLine";
 import type { NeedsYouList } from "@/app/shell/placeRails/useNeedsYou";
 import { resolveIdentityDisplayName } from "@/features/profile/lib/identity";
 import {
@@ -10,6 +11,7 @@ import type {
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
+import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import type { ListStanding } from "@/shared/lib/listStanding";
 
 /**
@@ -305,4 +307,128 @@ export function homeBaseDrewOn(
       ? day.toLocaleDateString(undefined, { weekday: "long" })
       : day.toLocaleDateString(undefined, { month: "long", day: "numeric" });
   return `${who} drew this on ${on}.`;
+}
+
+/** A time of day as Home says it, in the reader's own clock: "6:12 pm". */
+function clock(at: number) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  })
+    .format(at)
+    .toLocaleLowerCase();
+}
+
+/** When something was, from `now`: the time today; `yesterday, 6:12 pm`;
+ *  `Friday, 6:12 pm` within six days; then `Nov 21`. Days are counted on the
+ *  reader's own calendar. */
+export function homeBaseWhen(at: number, now: number): string {
+  const day = new Date(at);
+  const today = new Date(now);
+  const midnight = (date: Date) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  // Rounded, so a day an hour short or long (the clocks changing) is a day.
+  const ago = Math.round((midnight(today) - midnight(day)) / 86_400_000);
+  if (ago <= 0) return clock(at);
+  if (ago === 1) return `yesterday, ${clock(at)}`;
+  if (ago <= 6)
+    return `${day.toLocaleDateString(undefined, { weekday: "long" })}, ${clock(at)}`;
+  return day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** The quiet time beside "While you were away": `since 6:12 pm`. */
+export function homeBaseSince(since: number, now: number): string {
+  return `since ${homeBaseWhen(since, now)}`;
+}
+
+/** A task's ending in words, by who ran it: finished, could not finish (it
+ *  failed or was cut short), or was stopped; null while it has not ended. */
+export function homeBaseTaskEnded(
+  task: Pick<RuntimeTaskProjection, "state" | "summary">,
+  name: string,
+): string | null {
+  const title = task.summary.trim();
+  switch (task.state) {
+    case "succeeded":
+      return `${name} finished ${title}`;
+    case "failed":
+    case "interrupted":
+      return `${name} could not finish ${title}`;
+    case "stopped":
+      return `${title} was stopped`;
+    default:
+      return null;
+  }
+}
+
+/** A signed item as All activity says it, by its own key. */
+export type HomeBaseAwayLine = ActivityRecordLine & { key: string };
+
+/** One thing that happened while he was away: a task that ended, or a
+ *  signed item; the agent's key, its sentence, and the one line under it. */
+export type HomeBaseAwayRow = {
+  key: string;
+  at: number;
+  who: string;
+  sentence: string;
+  about: string | null;
+} & (
+  | { kind: "task"; task: RuntimeTaskProjection }
+  | { kind: "record"; line: HomeBaseAwayLine }
+);
+
+/**
+ * While you were away (WP-69): each task that ended, and each signed item
+ * that is not his own, after `since` and, once he is back, no later than
+ * `until` (`null` while he is away: the story is open); newest first. A task
+ * stands for itself; All activity's own lines about tasks are not read here,
+ * only its signed items. Nothing still running and nothing waiting on him is
+ * ever one: a task that has not ended has no ending to tell.
+ */
+export function homeBaseAway({
+  lines,
+  nameOf,
+  owner,
+  since,
+  tasks,
+  until,
+}: {
+  lines: readonly HomeBaseAwayLine[];
+  nameOf: (pubkey: string) => string;
+  owner: string | null;
+  since: number;
+  tasks: readonly RuntimeTaskProjection[];
+  until: number | null;
+}): HomeBaseAwayRow[] {
+  const within = (at: number) =>
+    Number.isFinite(at) && at > since && (until === null || at <= until);
+  const rows: HomeBaseAwayRow[] = [];
+  for (const task of tasks) {
+    const at = Date.parse(task.completedAt ?? task.updatedAt);
+    const who = task.residentPubkey.toLowerCase();
+    const sentence = homeBaseTaskEnded(task, nameOf(who));
+    if (!sentence || !within(at)) continue;
+    rows.push({
+      about: null,
+      at,
+      key: `task:${task.taskId}`,
+      kind: "task",
+      sentence,
+      task,
+      who,
+    });
+  }
+  for (const line of lines) {
+    if (!within(line.at) || line.author === owner?.toLowerCase()) continue;
+    rows.push({
+      about: line.summary ?? null,
+      at: line.at,
+      key: line.key,
+      kind: "record",
+      line,
+      sentence: line.title,
+      who: line.author,
+    });
+  }
+  return rows.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
 }
