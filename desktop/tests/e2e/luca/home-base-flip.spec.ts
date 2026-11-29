@@ -1008,6 +1008,7 @@ test("a calm day shows the drawing it was handed, a sheet on the ground", async 
   // The full day shows none, even when a drawing was handed in.
   const full = await open(browser, { drawing: true });
   await expect(full.page.locator(".pf-home-base-drawing")).toHaveCount(0);
+  expect(full.errors).toEqual([]);
   await full.context.close();
   measure("flip-calm-fold", {
     drawing: drawing
