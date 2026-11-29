@@ -104,11 +104,11 @@ async function open(
       localStorage.setItem(key, JSON.stringify(overrides));
       localStorage.setItem("buzz-theme", light ? "paper" : "vitesse-black");
       localStorage.setItem("buzz-follow-system", "false");
-      // The study's fixture choice (src/features/dashboard/homeBaseFixture.ts).
-      if (state === "calm")
-        (
-          window as Window & { __BUZZ_E2E_HOME_BASE_STATE__?: string }
-        ).__BUZZ_E2E_HOME_BASE_STATE__ = "calm";
+      // The study's sample (src/features/dashboard/homeBaseFixture.ts): since
+      // WP-66 the real page is the default, the sample drawn only on asking.
+      (
+        window as Window & { __BUZZ_E2E_HOME_BASE_STATE__?: string }
+      ).__BUZZ_E2E_HOME_BASE_STATE__ = state;
     },
     {
       frame,

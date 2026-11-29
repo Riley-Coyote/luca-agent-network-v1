@@ -1,0 +1,1092 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import { type Browser, expect, type Page, test } from "@playwright/test";
+
+import {
+  createHarnessDashboardFixture,
+  type HarnessDashboardFixture,
+} from "../../../src/testing/harnessDashboardFixture";
+import { waitForAnimations } from "../../helpers/animations";
+import { installMockBridge } from "../../helpers/bridge";
+import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
+
+/**
+ * WP-66, Home slice 1: the top of the page becomes true. The real page under
+ * the `home-base` override with the shell's frame on, from seeded records in
+ * the mock build: every kind of waiting row, native sessions with and without
+ * a real title (two in one folder), conversations, work in motion; and the
+ * real calm page. Stills land in HOME_BASE_SHOTS, measures in its `proof`.
+ */
+
+const SHOTS = process.env.HOME_BASE_SHOTS ?? "test-results/home-base-real";
+const PROOF = path.join(SHOTS, "proof");
+const CLOCK = new Date("2026-11-28T19:30:00");
+const T = CLOCK.getTime();
+const LUCA = "a".repeat(64);
+const ATLAS = "b".repeat(64);
+const WREN = "c".repeat(64);
+const GENERAL = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
+/** The mock's paging fixtures: rooms no person keeps. */
+const FIXTURE_ROOMS = ["all-replies", "deep-history"];
+
+type Mode = "dark" | "light";
+
+test.use({ actionTimeout: 15_000, trace: "off", video: "off" });
+test.describe.configure({ timeout: 240_000 });
+
+const ago = (minutes: number) => new Date(T - minutes * 60_000).toISOString();
+/** A native list's time: the file's, to the nanosecond. */
+const nanos = (minutes: number) =>
+  ago(minutes).replace(/\.(\d{3})Z$/, ".$1456789+00:00");
+/** The Brain-connected list's time for the same file: to the second. */
+const seconds = (minutes: number) => ago(minutes).replace(/\.\d{3}Z$/, "Z");
+
+function measure(key: string, value: unknown) {
+  mkdirSync(PROOF, { recursive: true });
+  writeFileSync(
+    path.join(PROOF, `${key}.json`),
+    JSON.stringify(value, null, 2),
+  );
+}
+
+const sha = (file: string) =>
+  createHash("sha256").update(readFileSync(file)).digest("hex");
+
+const AGENTS = [
+  {
+    channelNames: ["general"],
+    name: "Luca",
+    personaId: "builtin:fizz",
+    pubkey: LUCA,
+    status: "running" as const,
+  },
+  { name: "Atlas", pubkey: ATLAS, status: "running" as const },
+  { name: "Wren", pubkey: WREN, status: "running" as const },
+];
+
+const permission = (pendingId: string, title: string) => ({
+  pendingId,
+  request: {
+    acp_request_id: `acp-${pendingId}`,
+    action_preview: "./scripts/release.sh --dry-run",
+    conversation_id: GENERAL,
+    options: [
+      { kind: "allow_once", name: "Allow once", option_id: "allow" },
+      { kind: "reject_once", name: "Reject", option_id: "reject" },
+    ],
+    protocol: "luca.managed.permission.v1" as const,
+    resident_pubkey: ATLAS,
+    session_epoch: 1,
+    title,
+    turn_id: `turn-${pendingId}`,
+  },
+});
+
+const proposal = (
+  proposalId: string,
+  minutes: number,
+  summary: string,
+  runtimeFamily: "claude_code" | "codex",
+) => ({
+  channelName: "general",
+  createdAt: ago(minutes),
+  proposalId,
+  residentPubkey: LUCA,
+  runtimeFamily,
+  summary,
+});
+
+/** One of every kind that feeds Needs you, in Needs you's own order (the
+ *  undated first, then newest), and a sixth, the oldest, beyond the five. */
+const WAITING = {
+  exchanges: [
+    {
+      bucket: 3,
+      channelName: "design",
+      deadline: Math.floor((T + 20 * 60_000) / 1000),
+      exchangeId: "2".repeat(64),
+      members: [LUCA, WREN],
+      openedBy: LUCA,
+      phase: "paused" as const,
+      rootEventId: "e5".repeat(32),
+      spent: 3,
+    },
+  ],
+  managedInputs: [
+    {
+      channelName: "design",
+      pendingId: "question-word",
+      request: {
+        fields: [
+          {
+            description: null,
+            key: "word",
+            kind: "single" as const,
+            label: "Which word",
+            options: [
+              { description: null, label: "Preview", value: "preview" },
+              { description: null, label: "Beta", value: "beta" },
+            ],
+            required: true,
+          },
+        ],
+        message: "Should the Tidepool page say preview or beta?",
+        resident_pubkey: WREN,
+      },
+    },
+  ],
+  managedPermissions: [
+    permission("permission-release", "Run the release script"),
+  ],
+  projectProposals: [
+    {
+      channelName: "general",
+      createdAt: ago(20),
+      projectName: "Ghost app",
+      purpose: "Plan the Ghost app's first release.",
+      requestId: "project-ghost",
+      residentPubkey: LUCA,
+    },
+  ],
+  runtimeTaskProposals: [
+    proposal(
+      "proposal-notes",
+      5,
+      "Update the release notes for beta 7",
+      "claude_code",
+    ),
+    proposal(
+      "proposal-images",
+      40,
+      "Make the landing page's images smaller",
+      "codex",
+    ),
+  ],
+};
+
+/** The answers each kind offers in Activity's Needs you (shell-activity
+ *  spec, NeedsYouCard), here on Home. */
+const ANSWERS = {
+  exchange: ["Stop here", "Let them go on"],
+  permission: ["Deny", "Once"],
+  project: ["Create", "Not now"],
+  proposal: ["Run", "Not now"],
+  question: ["Preview", "Beta", "Send", "Skip"],
+};
+
+const SESSION = {
+  canContinue: false,
+  canSend: false,
+  latestTaskId: null,
+  liveState: "saved" as const,
+  reason: null,
+  routing: "saved_claude" as const,
+};
+
+/** Native sessions: two in one folder, one with a real title, one in
+ *  another folder, one in Codex; and three tasks, two in motion. */
+function harness(): HarnessDashboardFixture {
+  const fixture = createHarnessDashboardFixture();
+  const folder = (name: string) => `/synthetic/work/${name}`;
+  fixture.lists.claude_code.sessions = [
+    {
+      ...SESSION,
+      selectionKey: "stable-home-claude-memory",
+      sessionId: "home-claude-memory",
+      title: "Claude Code session 4f1e9a2c",
+      updatedAt: nanos(2),
+      workingFolder: folder("luca-agent-network-v1"),
+      workspace: "luca-agent-network-v1",
+    },
+    {
+      ...SESSION,
+      selectionKey: "stable-home-claude-older",
+      sessionId: "home-claude-older",
+      title: "Claude Code session 0b7d3e11",
+      updatedAt: nanos(130),
+      workingFolder: folder("luca-agent-network-v1"),
+      workspace: "luca-agent-network-v1",
+    },
+    {
+      ...SESSION,
+      selectionKey: "stable-home-claude-landing",
+      sessionId: "home-claude-landing",
+      title: "Claude Code session 9c2a6f40",
+      updatedAt: nanos(200),
+      workingFolder: folder("polyphonic-landing"),
+      workspace: "polyphonic-landing",
+    },
+  ];
+  fixture.lists.codex.sessions = [
+    {
+      ...SESSION,
+      routing: "codex_app",
+      selectionKey: "stable-home-codex-engine",
+      sessionId: "home-codex-engine",
+      title: "Codex session 7e5d1c08",
+      updatedAt: nanos(4),
+      workingFolder: folder("mnemos-engine-page"),
+      workspace: "mnemos-engine-page",
+    },
+  ];
+  fixture.transcripts = Object.fromEntries(
+    [
+      ...fixture.lists.claude_code.sessions,
+      ...fixture.lists.codex.sessions,
+    ].map((session) => [
+      session.sessionId,
+      {
+        messages: [],
+        sessionId: session.sessionId,
+        title: session.title,
+        truncated: false,
+        usage: null,
+      },
+    ]),
+  );
+  const [working, native, done] = fixture.tasks;
+  fixture.tasks = [
+    {
+      ...working,
+      startedAt: ago(12),
+      summary: "Mapping the app",
+      taskId: "home-task-mapping",
+      updatedAt: ago(1),
+    },
+    {
+      ...native,
+      startedAt: ago(30),
+      summary: "Follow up in the engine page",
+      taskId: "home-task-native",
+      updatedAt: ago(4),
+    },
+    { ...done, taskId: "home-task-done" },
+  ];
+  return fixture;
+}
+
+/** The Brain-connected list's titles: one for the newest Claude Code
+ *  session's file, by the second it last changed. */
+const TITLES = {
+  runtimeId: "claude_code",
+  sessions: [
+    {
+      available: true,
+      preview: "",
+      sessionId: "session-connected-memory",
+      title: "The memory link fix",
+      updatedAt: seconds(2),
+      visibleMessageCount: 4,
+    },
+  ],
+  sourceStatus: "current",
+  totalSessionCount: 1,
+  truncated: false,
+};
+
+type Boot = {
+  /** Hold the Brain-connected session lists back this long. */
+  delaySessions?: number;
+  fixture?: HarnessDashboardFixture | null;
+  height?: number;
+  mode?: Mode;
+  waiting?: Record<string, unknown>;
+  width?: number;
+};
+
+async function boot(
+  browser: Browser,
+  {
+    delaySessions,
+    fixture = harness(),
+    height = 800,
+    mode = "dark",
+    waiting = WAITING,
+    width = 1280,
+  }: Boot = {},
+) {
+  const context = await browser.newContext({
+    colorScheme: mode,
+    deviceScaleFactor: 2,
+    reducedMotion: "reduce",
+    viewport: { width, height },
+  });
+  await context.clock.install({ time: CLOCK });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await installMockBridge(page, {
+    managedAgents: AGENTS.map((agent) => ({ ...agent })),
+    ...waiting,
+    ...(delaySessions ? { runtimeSessionsDelayMs: delaySessions } : {}),
+  });
+  await page.addInitScript(
+    ({ fixture, key, light }) => {
+      const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
+      overrides["shell-frame"] = true;
+      overrides["home-base"] = true;
+      localStorage.setItem(key, JSON.stringify(overrides));
+      localStorage.setItem("buzz-theme", light ? "paper" : "vitesse-black");
+      localStorage.setItem("buzz-follow-system", "false");
+      if (fixture)
+        (
+          window as Window & { __BUZZ_E2E_HARNESS_DASHBOARD__?: unknown }
+        ).__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
+      // When the page, its sentence and its first section first appear.
+      const seen: Record<string, number> = {};
+      (window as Window & { __HOME_SEEN__?: unknown }).__HOME_SEEN__ = seen;
+      new MutationObserver(() => {
+        const at = performance.now();
+        for (const [name, selector] of [
+          ["page", "[data-testid='home-base']"],
+          ["sentence", ".pf-home-base-read"],
+          ["section", ".pf-home-base-section"],
+        ])
+          if (!(name in seen) && document.querySelector(selector))
+            seen[name] = at;
+      }).observe(document, { childList: true, subtree: true });
+    },
+    { fixture, key: FEATURE_OVERRIDES_STORAGE_KEY, light: mode === "light" },
+  );
+  await expect(async () => {
+    await page.goto("/#/dashboard");
+    await expect(page.getByTestId("home-base")).toBeVisible({
+      timeout: 20_000,
+    });
+  }).toPass({ timeout: 60_000 });
+  return { context, errors, page };
+}
+
+type Mock = (command: string, input?: unknown) => Promise<unknown>;
+
+/** What a person would already have: their name, and their conversation
+ *  with Luca (where the native lists are read from), last spoken in three
+ *  minutes ago; never the mock's paging rooms. The calm page has no
+ *  conversation with anything said in it. Returns Luca's conversation. */
+async function settle(page: Page, { calm = false } = {}) {
+  const luca = await page.evaluate(
+    async ({ calm, luca, rooms, said, titles }) => {
+      const runtime = window as typeof window & {
+        __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: Mock;
+        __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: {
+          channelId: string;
+          content: string;
+          createdAt: number;
+          pubkey: string;
+        }) => unknown;
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          invalidateQueries: (input: { queryKey: string[] }) => Promise<void>;
+          setQueryData: (key: string[], value: unknown) => void;
+        };
+      };
+      const mock = runtime.__BUZZ_E2E_INVOKE_MOCK_COMMAND__;
+      const client = runtime.__BUZZ_E2E_QUERY_CLIENT__;
+      if (!mock || !client) throw new Error("The mock bridge is unavailable.");
+      await mock("update_profile", { displayName: "Riley" });
+      const channels = (await mock("get_channels")) as {
+        id: string;
+        last_message_at: string | null;
+        name: string;
+      }[];
+      for (const channel of channels)
+        if (channel.last_message_at && (calm || rooms.includes(channel.name)))
+          await mock("archive_channel", { channelId: channel.id });
+      let dm: string | null = null;
+      if (!calm) {
+        dm = ((await mock("open_dm", { pubkeys: [luca] })) as { id: string })
+          .id;
+        runtime.__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+          channelId: dm,
+          content:
+            "The landing page builds again. The notes are in the folder.",
+          createdAt: said,
+          pubkey: luca,
+        });
+        client.setQueryData(
+          ["connected-runtime-sessions", "claude_code"],
+          titles,
+        );
+      }
+      await client.invalidateQueries({ queryKey: ["profile"] });
+      await client.invalidateQueries({ queryKey: ["channels"] });
+      return dm;
+    },
+    {
+      calm,
+      luca: LUCA,
+      rooms: FIXTURE_ROOMS,
+      // Three minutes before the clock began, as every seeded time is.
+      said: Math.floor((T - 3 * 60_000) / 1000),
+      titles: TITLES,
+    },
+  );
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(800);
+  await waitForAnimations(page);
+  return luca;
+}
+
+async function commands(page: Page, wanted: string) {
+  return page.evaluate(
+    (wanted) =>
+      (
+        (
+          window as typeof window & {
+            __BUZZ_E2E_COMMAND_PAYLOADS__?: {
+              command: string;
+              payload: unknown;
+            }[];
+          }
+        ).__BUZZ_E2E_COMMAND_PAYLOADS__ ?? []
+      )
+        .filter((entry) => entry.command === wanted)
+        .map((entry) => entry.payload),
+    wanted,
+  );
+}
+
+/** Everything the page says, row by row, and every name a screen reader
+ *  would hear, with the session ids it must never show. */
+async function read(page: Page) {
+  return page.evaluate(() => {
+    const base = document.querySelector<HTMLElement>(
+      "[data-testid='home-base']",
+    );
+    if (!base) throw new Error("Home is not drawn.");
+    const text = (el: Element | null) =>
+      el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    const sections = [
+      ...base.querySelectorAll<HTMLElement>(".pf-home-base-section"),
+    ].map((section) => ({
+      label: text(section.querySelector("h2")),
+      rows: [...section.querySelectorAll(":scope > ul > li")].map((row) => ({
+        face: row.querySelector<HTMLElement>("[data-face]")?.dataset.face,
+        key: row.querySelector<HTMLElement>("[data-agent-key]")?.dataset
+          .agentKey,
+        kind: (row as HTMLElement).dataset.needsKind ?? null,
+        name: row.querySelector("button")?.getAttribute("aria-label") ?? "",
+        text: text(row.querySelector("button")),
+        answers: [...row.querySelectorAll(".luca-ask-answers button")].map(
+          (button) => text(button),
+        ),
+        stop: text(row.querySelector(".pf-home-base-actions")),
+      })),
+      more: [...section.querySelectorAll(":scope > :not(h2):not(ul)")].map(
+        text,
+      ),
+    }));
+    const spoken = [...base.querySelectorAll("[aria-label], [title]")].flatMap(
+      (el) => [
+        el.getAttribute("aria-label") ?? "",
+        el.getAttribute("title") ?? "",
+      ],
+    );
+    return {
+      day: text(base.querySelector(".pf-home-base-day")),
+      greeting: text(base.querySelector("h1")),
+      sentence: text(base.querySelector(".pf-home-base-read")),
+      sections,
+      mac: [...base.querySelectorAll(":scope > .pf-home-base-mac")].map(text),
+      all: text(base),
+      spoken,
+    };
+  });
+}
+
+/** How many session ids the page shows or says: the native list's own
+ *  labels, its opaque ids and its selection keys. */
+function idsShown(page: Awaited<ReturnType<typeof read>>) {
+  const fixture = harness();
+  const ids = [
+    ...fixture.lists.claude_code.sessions,
+    ...fixture.lists.codex.sessions,
+  ].flatMap((session) => [
+    session.title,
+    session.sessionId,
+    session.selectionKey,
+  ]);
+  const said = [page.all, ...page.spoken];
+  return (
+    ids.filter((id) => said.some((words) => words.includes(id))).length +
+    said.filter((words) => /session [0-9a-f]{8}/i.test(words)).length
+  );
+}
+
+/** The inks a row reads in, against Home's own ground. */
+async function inks(page: Page) {
+  return page.evaluate(() => {
+    const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    const luminance = (channels: number[]) =>
+      channels
+        .slice(0, 3)
+        .map((value) => {
+          const channel = value / 255;
+          return channel <= 0.04045
+            ? channel / 12.92
+            : ((channel + 0.055) / 1.055) ** 2.4;
+        })
+        .reduce(
+          (total, value, index) =>
+            total + value * [0.2126, 0.7152, 0.0722][index],
+          0,
+        );
+    const ratio = (a: string, b: string) => {
+      const x = luminance(rgb(a));
+      const y = luminance(rgb(b));
+      return (
+        Math.round(((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)) * 100) /
+        100
+      );
+    };
+    const ground = getComputedStyle(
+      document.querySelector(".pf-dashboard") as Element,
+    ).backgroundColor;
+    const colour = (selector: string) => {
+      const el = document.querySelector(
+        `[data-testid='home-base'] ${selector}`,
+      );
+      return el ? getComputedStyle(el).color : ground;
+    };
+    const parts = {
+      name: colour(".luca-place-row-summary"),
+      ask: colour(".luca-place-row-title"),
+      place: colour(".pf-home-base-lead"),
+      title: colour(".pf-home-base-rest"),
+      time: colour(".pf-home-base-time"),
+      label: colour(".pf-home-base-label"),
+      mac: colour(".pf-home-base-mac"),
+      sentence: colour(".pf-home-base-read"),
+    };
+    return {
+      ground,
+      ...Object.fromEntries(
+        Object.entries(parts).map(([key, value]) => [
+          key,
+          ratio(value, ground),
+        ]),
+      ),
+    };
+  });
+}
+
+async function still(page: Page, file: string) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  await page.screenshot({ animations: "disabled", caret: "hide", path: file });
+  return { file: path.basename(file), hash: sha(file) };
+}
+
+test("the real page: every kind waiting, where you left off, work in motion", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser);
+  await settle(page);
+  await expect(page.locator(".pf-home-base-section")).toHaveCount(3);
+  await expect(
+    page.locator("[data-place='session'] .pf-home-base-rest"),
+  ).toHaveText("The memory link fix");
+  const shown = await read(page);
+  measure("real-full", shown);
+
+  expect(shown.day).toBe("Saturday, November 28");
+  expect(shown.greeting).toBe("Good evening, Riley.");
+  expect(shown.sentence).toBe(
+    "Six things are waiting on you. Two tasks are running.",
+  );
+  const [waiting, leftOff, motion] = shown.sections;
+  expect(shown.sections.map((section) => section.label)).toEqual([
+    "Waiting on you",
+    "Where you left off",
+    "In motion",
+  ]);
+
+  // Every kind, its asker's own mark and name, its own answers; a sixth
+  // beyond the five.
+  expect(waiting.rows.map((row) => row.kind)).toEqual([
+    "permission",
+    "question",
+    "exchange",
+    "proposal",
+    "project",
+  ]);
+  for (const row of waiting.rows)
+    expect(row.answers).toEqual(ANSWERS[row.kind as keyof typeof ANSWERS]);
+  expect(waiting.more).toEqual(["1 more in Activity"]);
+  expect(waiting.rows.map((row) => [row.face, row.key])).toEqual([
+    ["agent", ATLAS],
+    ["agent", WREN],
+    ["agent", LUCA],
+    ["agent", LUCA],
+    ["agent", LUCA],
+  ]);
+  expect(waiting.rows[0]?.text).toBe("Run the release scriptAtlas");
+  // The ask on one line, cut; the whole of it in the row's spoken name.
+  const ask = page
+    .getByTestId("home-base-ask-question:question-word")
+    .locator(".luca-place-row-title");
+  const line = await ask.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      lines: Math.round(
+        el.getBoundingClientRect().height / Number.parseFloat(style.lineHeight),
+      ),
+      overflow: style.textOverflow,
+      wrap: style.whiteSpace,
+    };
+  });
+  expect(line).toEqual({ lines: 1, overflow: "ellipsis", wrap: "nowrap" });
+  expect(waiting.rows[1]?.name).toBe(
+    "Should the Tidepool page say preview or beta?, Wren. Open the conversation",
+  );
+
+  // Three places, newest first: a session with its real title, Luca's
+  // conversation in Luca's own mark, a session without one.
+  expect(
+    leftOff.rows.map((row) => [row.face, row.key ?? null, row.text]),
+  ).toEqual([
+    ["app", null, "luca-agent-network-v1The memory link fixPick up2m ago"],
+    ["agent", LUCA, "LucaPick up3m ago"],
+    ["app", null, "mnemos-engine-pagePick up4m ago"],
+  ]);
+  expect(leftOff.more).toEqual(["Earlier"]);
+  await page
+    .getByRole("button", { name: "Earlier places you left off" })
+    .click();
+  await expect(
+    page.locator("[data-place]").nth(3).getByRole("button"),
+  ).toBeFocused();
+  const unfolded = await read(page);
+  const places = unfolded.sections[1].rows.map((row) => row.name);
+  measure("real-left-off-unfolded", places);
+  expect(places.length).toBeGreaterThan(3);
+  expect(places.length).toBeLessThanOrEqual(10);
+  expect(places[3]).toBe("Pick up general, 5m ago");
+  // Two sessions in one folder: one row, the newer; the untitled session
+  // in another folder is named by its folder alone.
+  expect(
+    places.filter((name) => name.includes("luca-agent-network-v1")),
+  ).toEqual([
+    "Pick up luca-agent-network-v1, The memory link fix, in Claude Code, 2m ago",
+  ]);
+  expect(places).toContain(
+    "Pick up polyphonic-landing, in Claude Code, 3h ago",
+  );
+
+  // In motion: Stop where the task card offers it; the handed-off task says
+  // where it is and offers none.
+  expect(motion.rows.map((row) => [row.text, row.stop])).toEqual([
+    ["Mapping the app12m", "Stop"],
+    ["Follow up in the engine pageSent to native app30m", ""],
+  ]);
+  expect(motion.more).toEqual([]);
+  expect(shown.mac).toEqual(["On this Mac: Claude Code, Codex, Hermes"]);
+  // The bar keeps today's hint: the page promises nothing it cannot do.
+  await expect(
+    page.getByTestId("message-input").locator("[data-placeholder]"),
+  ).toHaveAttribute("data-placeholder", "Ask Luca to handle something…");
+  const ids = idsShown(unfolded);
+  measure("real-ids-shown", { ids });
+  expect(ids).toBe(0);
+  measure("real-console", errors);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("each kind answered on Home leaves, Stop is the task card's, the sentence follows", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser);
+  await settle(page);
+  const sentence = page.locator(".pf-home-base-read");
+  await expect(sentence).toHaveText(
+    "Six things are waiting on you. Two tasks are running.",
+  );
+  const seen = [await sentence.textContent()];
+  const row = (key: string) => page.getByTestId(`home-base-ask-${key}`);
+  const answer = async (key: string, words: string[], call: string) => {
+    for (const word of words)
+      await row(key).getByRole("button", { name: word, exact: true }).click();
+    await expect(row(key)).toHaveCount(0);
+    return commands(page, call);
+  };
+  const answered = {
+    permission: await answer(
+      "permission:permission-release",
+      ["Once"],
+      "resolve_managed_permission",
+    ),
+    question: await answer(
+      "question:question-word",
+      ["Beta", "Send"],
+      "resolve_managed_input",
+    ),
+    exchange: await answer(
+      `exchange:${"2".repeat(64)}`,
+      ["Stop here"],
+      "resolve_exchange",
+    ),
+    proposal: await answer(
+      "proposal:proposal-notes",
+      ["Not now"],
+      "respond_runtime_task_proposal",
+    ),
+    project: await answer(
+      "project:project-ghost",
+      ["Not now"],
+      "finish_project_proposal",
+    ),
+  };
+  for (const calls of Object.values(answered)) expect(calls).toHaveLength(1);
+  // The sixth, beyond the five, has come up into its place.
+  await expect(row("proposal:proposal-images")).toBeVisible();
+  await expect(sentence).toHaveText(
+    "One thing is waiting on you. Two tasks are running.",
+  );
+  seen.push(await sentence.textContent());
+  await expect(page.getByText("1 more in Activity")).toHaveCount(0);
+
+  // Stop: the card's call, for this task only, with no confirmation (the
+  // card has none).
+  await page
+    .getByRole("button", { name: "Stop Mapping the app in Claude Code" })
+    .click();
+  await expect(sentence).toHaveText(
+    "One thing is waiting on you. One task is running.",
+  );
+  seen.push(await sentence.textContent());
+  const stops = await commands(page, "cancel_runtime_task");
+  expect(stops).toEqual([{ taskId: "home-task-mapping" }]);
+  await expect(page.getByText("Mapping the app")).toHaveCount(0);
+
+  await answer(
+    "proposal:proposal-images",
+    ["Not now"],
+    "respond_runtime_task_proposal",
+  );
+  await expect(sentence).toHaveText(
+    "Nothing is waiting on you. One task is running.",
+  );
+  seen.push(await sentence.textContent());
+  await expect(
+    page.getByRole("heading", { name: "Waiting on you" }),
+  ).toHaveCount(0);
+  measure("real-answered", {
+    answered,
+    sentences: seen,
+    stopCall: stops,
+    errors,
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("a session row and a conversation row open where they were left", async ({
+  browser,
+}) => {
+  const { context, page } = await boot(browser);
+  const luca = await settle(page);
+  await page
+    .getByRole("button", { name: /^Pick up luca-agent-network-v1, / })
+    .click();
+  await expect(page.getByTestId("harness-workspace")).toBeVisible();
+  const session = {
+    address: await page.evaluate(() => decodeURIComponent(location.hash)),
+    selected: await page
+      .locator(".hws-session-row[aria-current='true'] .hws-session-project")
+      .textContent(),
+  };
+  expect(session.address).toBe(
+    "#/apps/claude?session=stable-home-claude-memory",
+  );
+  expect(session.selected).toBe("luca-agent-network-v1");
+
+  await page.goto("/#/dashboard");
+  await page.getByRole("button", { name: /^Pick up Luca, / }).click();
+  await expect
+    .poll(() => page.evaluate(() => location.hash))
+    .toBe(`#/channels/${luca}`);
+  // The conversation itself: Luca's last words in it are on the page.
+  await expect(
+    page.getByText(
+      "The landing page builds again. The notes are in the folder.",
+    ),
+  ).toBeVisible();
+  const conversation = {
+    address: await page.evaluate(() => location.hash),
+    lastWords: "The landing page builds again. The notes are in the folder.",
+  };
+  measure("real-opens", { conversation, luca, session });
+  await context.close();
+});
+
+test("the calm page: the day, the greeting, the sentence and the faint line", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: null,
+    waiting: {},
+  });
+  await settle(page, { calm: true });
+  const shown = await read(page);
+  measure("real-calm", shown);
+  expect(shown.day).toBe("Saturday, November 28");
+  expect(shown.greeting).toBe("Good evening, Riley.");
+  expect(shown.sentence).toBe("Nothing is waiting on you.");
+  expect(shown.sections).toEqual([]);
+  expect(shown.mac).toEqual(["On this Mac: Claude Code, Codex, Hermes"]);
+  expect(shown.all).not.toMatch(/\b0\b/);
+  measure(
+    "real-calm-still",
+    await still(page, path.join(SHOTS, "real-calm-dark-1280.png")),
+  );
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("figures above ten, and each more line opens its place", async ({
+  browser,
+}) => {
+  const fixture = harness();
+  const [working] = fixture.tasks;
+  fixture.tasks = Array.from({ length: 11 }, (_, index) => ({
+    ...working,
+    startedAt: ago(index + 2),
+    summary: `Check chapter ${index + 1} of the guide`,
+    taskId: `home-task-guide-${index + 1}`,
+  }));
+  const { context, errors, page } = await boot(browser, {
+    fixture,
+    waiting: {
+      managedPermissions: Array.from({ length: 12 }, (_, index) =>
+        permission(
+          `permission-step-${index + 1}`,
+          `Run step ${index + 1} of the release`,
+        ),
+      ),
+    },
+  });
+  await settle(page);
+  const shown = await read(page);
+  measure("real-figures", shown);
+  expect(shown.sentence).toBe(
+    "12 things are waiting on you. 11 tasks are running.",
+  );
+  expect(shown.sections[0]?.rows).toHaveLength(5);
+  expect(shown.sections[0]?.more).toEqual(["7 more in Activity"]);
+  expect(shown.sections[2]?.rows).toHaveLength(5);
+  expect(shown.sections[2]?.more).toEqual(["6 more in All work"]);
+  await page.getByRole("button", { name: "6 more in All work" }).click();
+  await expect(
+    page.getByRole("button", { name: "All work", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByRole("button", { name: "7 more in Activity" }).click();
+  await expect
+    .poll(() => page.evaluate(() => location.hash))
+    .toContain("/needs-you");
+  await expect(page.getByTestId("needs-you-card")).toBeVisible();
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("a list that could not be read says so in its place, and reads again", async ({
+  browser,
+}) => {
+  const fixture = harness();
+  const codex = fixture.lists.codex;
+  // A harness the fixture does not know is a failed read of that list.
+  delete (fixture.lists as Partial<typeof fixture.lists>).codex;
+  const { context, page } = await boot(browser, { fixture });
+  await settle(page);
+  const line = page.locator(".pf-home-base-failed");
+  await expect(line).toHaveText(
+    "Codex sessions could not be loaded. Try again",
+  );
+  const before = await read(page);
+  await page.evaluate((list) => {
+    const runtime = window as Window & {
+      __BUZZ_E2E_HARNESS_DASHBOARD__?: HarnessDashboardFixture;
+    };
+    if (runtime.__BUZZ_E2E_HARNESS_DASHBOARD__)
+      runtime.__BUZZ_E2E_HARNESS_DASHBOARD__.lists.codex = list;
+  }, codex);
+  await line.getByRole("button", { name: "Try again" }).click();
+  await expect(line).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^Pick up mnemos-engine-page, / }),
+  ).toBeVisible();
+  measure("real-failed", {
+    before: before.sections[1],
+    after: (await read(page)).sections[1],
+  });
+  measure(
+    "real-failed-still",
+    await still(page, path.join(PROOF, "real-failed-recovered.png")),
+  );
+  await context.close();
+});
+
+test("arriving: the day and the greeting at once, the rest together, nothing above moves", async ({
+  browser,
+}) => {
+  // One first answer held back past the second: the rest arrive on the
+  // second, together, and the late answer moves nothing above it.
+  const { context, page } = await boot(browser, { delaySessions: 2500 });
+  await expect(page.locator(".pf-home-base-read")).toBeVisible();
+  const boxes = () =>
+    page.evaluate(() =>
+      [
+        ".pf-home-base-day",
+        "[data-testid='home-base'] h1",
+        ".pf-home-base-read",
+        ".pf-home-base-section",
+      ].map((selector) => {
+        const box = document.querySelector(selector)?.getBoundingClientRect();
+        return box
+          ? [Math.round(box.y * 10) / 10, Math.round(box.height)]
+          : null;
+      }),
+    );
+  const early = await boxes();
+  await settle(page);
+  await expect(
+    page.locator("[data-place='conversation']").first(),
+  ).toBeVisible();
+  const late = await boxes();
+  const seen = await page.evaluate(
+    () =>
+      (window as Window & { __HOME_SEEN__?: Record<string, number> })
+        .__HOME_SEEN__,
+  );
+  const arrival = {
+    sentenceAfterPage: Math.round((seen?.sentence ?? 0) - (seen?.page ?? 0)),
+    sectionAfterPage: Math.round((seen?.section ?? 0) - (seen?.page ?? 0)),
+  };
+  measure("real-arrival", { arrival, early, late, seen });
+  expect(arrival.sentenceAfterPage).toBeGreaterThanOrEqual(900);
+  expect(arrival.sentenceAfterPage).toBeLessThan(1600);
+  expect(arrival.sectionAfterPage).toBe(arrival.sentenceAfterPage);
+  expect(late).toEqual(early);
+  await context.close();
+});
+
+test("the whole column at once, dark and light, and its keyboard path", async ({
+  browser,
+}) => {
+  const stills = [];
+  for (const mode of ["dark", "light"] as const) {
+    const { context, errors, page } = await boot(browser, {
+      height: 1240,
+      mode,
+    });
+    await settle(page);
+    await expect(
+      page.locator("[data-place='session'] .pf-home-base-rest"),
+    ).toHaveText("The memory link fix");
+    stills.push(
+      await still(page, path.join(SHOTS, `real-full-${mode}-tall.png`)),
+    );
+    const column = await page.evaluate(() => {
+      const base = document.querySelector("[data-testid='home-base']");
+      const dock = document.querySelector(".pf-home-dock");
+      return {
+        bottom: Math.round(base?.getBoundingClientRect().bottom ?? 0),
+        barTop: Math.round(dock?.getBoundingClientRect().top ?? 0),
+      };
+    });
+    measure(`real-inks-${mode}`, { column, inks: await inks(page) });
+    if (mode === "dark") {
+      // Every stop in the column, in order, by what it says.
+      await page.locator(".pf-home-base-day").click();
+      const order: string[] = [];
+      for (let step = 0; step < 40; step += 1) {
+        await page.keyboard.press("Tab");
+        const stop = await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el?.closest("[data-testid='home-base']")) return null;
+          return (
+            el.getAttribute("aria-label") ??
+            el.textContent?.replace(/\s+/g, " ").trim() ??
+            ""
+          );
+        });
+        if (stop === null) break;
+        order.push(stop);
+      }
+      measure("real-focus-order", order);
+      // A row's mark, words and answers share one middle line.
+      const middles = await page.evaluate(() => {
+        const middle = (el: Element | null | undefined) => {
+          const box = el?.getBoundingClientRect();
+          return box ? box.top + box.height / 2 : Number.NaN;
+        };
+        const offset = (row: Element | null, words: string, other: string) =>
+          Math.round(
+            (middle(row?.querySelector(other)) -
+              middle(row?.querySelector(words))) *
+              10,
+          ) / 10;
+        const ask = document.querySelector(".pf-home-base-asks > *");
+        const place = document.querySelector("[data-place]");
+        return {
+          askFace: offset(ask, ".luca-place-row-summary", "[data-face]"),
+          askAnswer: offset(
+            ask,
+            ".luca-place-row-summary",
+            ".luca-ask-answers button",
+          ),
+          placeFace: offset(place, ".pf-home-base-lead", "[data-face]"),
+        };
+      });
+      measure("real-row-middles", middles);
+      for (const value of Object.values(middles))
+        expect(Math.abs(value)).toBeLessThanOrEqual(1);
+      // The ring a focused row wears, reached by the keyboard, close up.
+      const place = page.locator("[data-place]").first().getByRole("button");
+      await place.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(place).toBeFocused();
+      const ring = await place.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          focusVisible: el.matches(":focus-visible"),
+          outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineOffset}`,
+        };
+      });
+      measure("real-focus-ring", ring);
+      expect(ring.focusVisible).toBe(true);
+      expect(ring.outline).toBe("solid 2px 3px");
+      const row = await place.boundingBox();
+      if (row)
+        await page.screenshot({
+          animations: "disabled",
+          caret: "hide",
+          clip: {
+            x: row.x - 12,
+            y: row.y - 10,
+            width: row.width + 24,
+            height: row.height + 20,
+          },
+          path: path.join(PROOF, "real-focus-place-row.png"),
+          scale: "device",
+        });
+      const box = await page.locator(".pf-home-base").boundingBox();
+      if (box)
+        await page.screenshot({
+          animations: "disabled",
+          caret: "hide",
+          clip: { x: box.x - 8, y: box.y, width: 620, height: 520 },
+          path: path.join(PROOF, "real-top-crop.png"),
+          scale: "device",
+        });
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("real-stills", stills);
+});
