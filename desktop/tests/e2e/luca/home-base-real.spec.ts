@@ -1872,6 +1872,24 @@ test("Create on Home leaves Needs you's own line in the row's place, and it leav
     expect.soft(Math.abs((edges.line ?? 0) - x)).toBeLessThanOrEqual(1);
   await still(page, path.join(PROOF, "fix-project-created-line-dark.png"));
 
+  // It holds its place between its neighbours: the row at the top is
+  // answered, and the line moves up with them, still after the run proposal.
+  const top = page.getByTestId("home-base-ask-permission:permission-release");
+  await top.getByRole("button", { name: "Once", exact: true }).click();
+  await expect(top).toHaveCount(0);
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(
+    "Four things are waiting on you. Two tasks are in motion.",
+  );
+  const held = await slots();
+  const at = held.indexOf("line");
+  measure("fix-created-line-holds-place", {
+    after,
+    held,
+    neighbours: [held[at - 1] ?? null, held[at + 1] ?? null],
+  });
+  expect(held[at - 1]).toBe("proposal:proposal-notes");
+  expect(held[at + 1]).toBe("proposal:proposal-images");
+
   // It leaves as in Needs you: its own Dismiss, for good.
   await line.getByTestId("project-proposal-dismiss").click();
   await expect(line).toHaveCount(0);

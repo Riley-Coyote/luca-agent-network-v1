@@ -329,54 +329,77 @@ function Waiting({
   });
   // A project answered here leaves Needs you's own line in its row's place,
   // until it is closed or you leave the page, as in Needs you; it no longer
-  // waits, so it is never counted.
+  // waits, so it is never counted. The line holds its place between its
+  // neighbours: it remembers the rows that were above its row, and sits
+  // after the last of them still here, so it moves up with them as rows
+  // above it leave (first, when none is left).
   const [answeredHere, setAnsweredHere] = React.useState<
-    readonly { requestId: string; slot: number }[]
+    readonly { requestId: string; above: readonly string[] }[]
   >([]);
-  const onAnswered = (requestId: string) =>
+  const onAnswered = (requestId: string) => {
+    const at = keys.indexOf(`project:${requestId}`);
     setAnsweredHere((current) => [
       ...current,
-      { requestId, slot: keys.indexOf(`project:${requestId}`) },
+      { above: at < 0 ? keys : keys.slice(0, at), requestId },
     ]);
+  };
   const answeredIds = React.useMemo(
     () => answeredHere.map((each) => each.requestId),
     [answeredHere],
   );
   const settled = useSettledProjectRequests(answeredIds);
   if (shown.length === 0 && settled.lines.length === 0) return null;
-  const rows: React.ReactNode[] = shown.map((item) => (
-    <NeedsYouAsk
-      common={{
-        "data-ask-key": item.key,
-        "data-needs-kind": item.kind,
-        "data-testid": `home-base-ask-${item.key}`,
-        face: <Face mark={{ kind: "agent", key: item.askedBy }} />,
-        onOpen: () => needs.openItem(item),
-      }}
-      item={item}
-      key={item.key}
-      nameOf={needs.nameOf}
-      onAnswered={onAnswered}
-      projectSourceIds={needs.sourceIdsOf(item.conversationId)}
-      summary={needs.nameOf(item.askedBy)}
-    />
-  ));
-  for (const { requestId, slot } of [...answeredHere].sort(
-    (a, b) => a.slot - b.slot,
-  )) {
-    const line = settled.lines.find((each) => each.requestId === requestId);
-    if (!line) continue;
-    rows.splice(
-      Math.min(Math.max(0, slot), rows.length),
-      0,
-      <li className="pf-home-base-settled" key={`settled:${requestId}`}>
-        <ProjectProposalSettled
-          line={line}
-          onDismiss={() => settled.dismiss(requestId)}
-          onPage
-        />
-      </li>,
+  // A line stands where its own row stood, so a line made later from a row
+  // below it follows it.
+  const standing = answeredHere.filter(({ requestId }) =>
+    settled.lines.some((line) => line.requestId === requestId),
+  );
+  const here = new Set([
+    ...keys,
+    ...standing.map(({ requestId }) => `project:${requestId}`),
+  ]);
+  const linesAfter = new Map<string | null, string[]>();
+  for (const { above, requestId } of standing) {
+    const anchor = [...above].reverse().find((key) => here.has(key)) ?? null;
+    linesAfter.set(anchor, [...(linesAfter.get(anchor) ?? []), requestId]);
+  }
+  const rows: React.ReactNode[] = [];
+  const placeLines = (anchor: string | null) => {
+    for (const requestId of linesAfter.get(anchor) ?? []) {
+      const line = settled.lines.find((each) => each.requestId === requestId);
+      if (!line) continue;
+      rows.push(
+        <li className="pf-home-base-settled" key={`settled:${requestId}`}>
+          <ProjectProposalSettled
+            line={line}
+            onDismiss={() => settled.dismiss(requestId)}
+            onPage
+          />
+        </li>,
+      );
+      placeLines(`project:${requestId}`);
+    }
+  };
+  placeLines(null);
+  for (const item of shown) {
+    rows.push(
+      <NeedsYouAsk
+        common={{
+          "data-ask-key": item.key,
+          "data-needs-kind": item.kind,
+          "data-testid": `home-base-ask-${item.key}`,
+          face: <Face mark={{ kind: "agent", key: item.askedBy }} />,
+          onOpen: () => needs.openItem(item),
+        }}
+        item={item}
+        key={item.key}
+        nameOf={needs.nameOf}
+        onAnswered={onAnswered}
+        projectSourceIds={needs.sourceIdsOf(item.conversationId)}
+        summary={needs.nameOf(item.askedBy)}
+      />,
     );
+    placeLines(item.key);
   }
   const more = needs.items.length - shown.length;
   return (
