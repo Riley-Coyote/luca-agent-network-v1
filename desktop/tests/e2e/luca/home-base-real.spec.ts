@@ -5572,7 +5572,12 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
     };
     expect(rest.name.color).toBe(rest.change.color);
     expect(nameHover.color).toBe(changeHover.color);
-    expect(focused.name.outline).toBe(focused.change.outline);
+    // Change…'s ring, its style, width and colour; inside the sentence with
+    // no offset (round 4).
+    const ringOf = (outline: string) =>
+      outline.split(" ").slice(0, -1).join(" ");
+    expect(ringOf(focused.name.outline)).toBe(ringOf(focused.change.outline));
+    expect(focused.name.outline.split(" ").at(-1)).toBe("0px");
     expect(contrast.name).toBeGreaterThanOrEqual(4.5);
     if (mode === "dark") {
       expect(plain(shown?.heading ?? "")).toBe(
