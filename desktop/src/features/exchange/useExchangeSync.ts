@@ -26,16 +26,72 @@ const EXCHANGE_BACKFILL_LIMIT = 200;
  * Re-read one exchange from the backend, which asks the RELAY for the head and
  * the spent set. `spent` never comes from counting loaded messages — a device
  * that just opened the room has to show the same number as the one that
- * watched the turns arrive.
+ * watched the turns arrive. True once it is read back; false when the read
+ * failed.
  */
-export async function refreshExchange(exchangeId: string): Promise<void> {
+export async function refreshExchange(exchangeId: string): Promise<boolean> {
   try {
     const snapshot = await getExchange(exchangeId);
     if (snapshot) applyExchangeSnapshot(snapshot);
     else removeExchange(exchangeId);
+    return true;
   } catch (error) {
     console.warn("[useExchangeSync] get_exchange failed:", error);
+    return false;
   }
+}
+
+/**
+ * What the exchange catch-up can truthfully say (WP-68), and no more: its live
+ * subscription to the heads is open (`connected`); its first catch-up has
+ * finished, every head it found read back with the relay's count of spent
+ * turns, which is what says an exchange is paused (`caughtUp`); or that
+ * catch-up failed (`errored`). A failure stands until a catch-up answers.
+ */
+export type ExchangeCatchUp = {
+  connected: boolean;
+  caughtUp: boolean;
+  errored: boolean;
+};
+
+const NOT_STARTED: ExchangeCatchUp = {
+  caughtUp: false,
+  connected: false,
+  errored: false,
+};
+let catchUp = NOT_STARTED;
+let catchUpAgain: (() => void) | null = null;
+const catchUpListeners = new Set<() => void>();
+
+function tellCatchUp(next: ExchangeCatchUp) {
+  catchUp = next;
+  for (const listener of catchUpListeners) listener();
+}
+
+function subscribeCatchUp(listener: () => void) {
+  catchUpListeners.add(listener);
+  return () => {
+    catchUpListeners.delete(listener);
+  };
+}
+
+/** Where the exchange catch-up stands now. */
+export function exchangeCatchUp(): ExchangeCatchUp {
+  return catchUp;
+}
+
+/** Catch up again, when a sync is running. */
+export function retryExchangeCatchUp(): void {
+  catchUpAgain?.();
+}
+
+/** `exchangeCatchUp`, kept current. */
+export function useExchangeCatchUp(): ExchangeCatchUp {
+  return React.useSyncExternalStore(
+    subscribeCatchUp,
+    exchangeCatchUp,
+    exchangeCatchUp,
+  );
 }
 
 /**
@@ -50,40 +106,63 @@ export function startExchangeSync(
   onCancelled: () => boolean,
 ): () => Promise<void> {
   const reconcile = (event: RelayEvent, liveObservation: boolean) => {
-    if (event.pubkey !== pubkey) return;
+    if (event.pubkey !== pubkey) return null;
     const record = parseExchangeRecordContent(event.content);
-    if (!record) return;
+    if (!record) return null;
     // Render the head immediately, then let the relay settle `spent`.
     upsertExchangeRecord(record, { liveObservation });
-    void refreshExchange(record.exchangeId);
+    return refreshExchange(record.exchangeId);
   };
 
   // One-shot backfill of existing heads (closes the fresh-start gap that
   // live-only subscription + reconnect-replay cannot recover: replay only
   // resumes from a since-cursor that is undefined until the first live event).
-  void relayClient
-    .fetchEvents({
-      kinds: EXCHANGE_SYNC_KINDS,
-      authors: [pubkey],
-      limit: EXCHANGE_BACKFILL_LIMIT,
-    })
-    .then((events) => {
-      if (onCancelled()) return;
-      for (const event of events) reconcile(event, false);
-    })
-    .catch((error) => {
-      console.warn("[useExchangeSync] backfill failed:", error);
-    });
+  // It has caught up once every head it found is read back (WP-68); only the
+  // latest catch-up says so.
+  tellCatchUp(NOT_STARTED);
+  let attempt = 0;
+  const backfill = () => {
+    const own = ++attempt;
+    return relayClient
+      .fetchEvents({
+        kinds: EXCHANGE_SYNC_KINDS,
+        authors: [pubkey],
+        limit: EXCHANGE_BACKFILL_LIMIT,
+      })
+      .then(async (events) => {
+        if (onCancelled()) return;
+        const reads = await Promise.all(
+          events.map((event) => reconcile(event, false)),
+        );
+        if (onCancelled() || own !== attempt) return;
+        tellCatchUp(
+          reads.includes(false)
+            ? { ...catchUp, errored: true }
+            : { ...catchUp, caughtUp: true, errored: false },
+        );
+      })
+      .catch((error) => {
+        console.warn("[useExchangeSync] backfill failed:", error);
+        if (!onCancelled() && own === attempt)
+          tellCatchUp({ ...catchUp, errored: true });
+      });
+  };
+  void backfill();
+  const again = () => void backfill();
+  catchUpAgain = again;
 
   let unsub: (() => Promise<void>) | null = null;
   void relayClient
     .subscribeLive(
       { kinds: EXCHANGE_SYNC_KINDS, authors: [pubkey], limit: 0 },
-      (event) => reconcile(event, true),
+      (event) => void reconcile(event, true),
     )
     .then((dispose) => {
       if (onCancelled()) void dispose();
-      else unsub = dispose;
+      else {
+        unsub = dispose;
+        tellCatchUp({ ...catchUp, connected: true });
+      }
     });
 
   // A paused exchange writes no new head. Watch turn-tagged messages across
@@ -134,6 +213,11 @@ export function startExchangeSync(
     });
 
   return async () => {
+    // What this sync caught up on is no one's once it stops.
+    if (catchUpAgain === again) {
+      catchUpAgain = null;
+      tellCatchUp(NOT_STARTED);
+    }
     unlistenUpdates?.();
     await Promise.all([
       unsub?.(),

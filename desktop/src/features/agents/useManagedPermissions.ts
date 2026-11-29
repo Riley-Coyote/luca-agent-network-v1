@@ -5,10 +5,15 @@ import {
   listenForManagedPermissionChanges,
 } from "@/shared/api/managedPermissions";
 import type { PendingManagedPermission } from "@/shared/api/types";
+import type { ListStanding, StandingList } from "@/shared/lib/listStanding";
+
+/** Told where the latest read left the list (WP-68). */
+type Settle = (standing: Exclude<ListStanding, "unanswered">) => void;
 
 export function createManagedPermissionRefresh(
   load: () => Promise<PendingManagedPermission[]>,
   commit: (pending: PendingManagedPermission[]) => void,
+  settle?: Settle,
 ) {
   let active = true;
   let revision = 0;
@@ -17,9 +22,15 @@ export function createManagedPermissionRefresh(
       const requested = ++revision;
       try {
         const next = await load();
-        if (active && requested === revision) commit(next);
+        if (active && requested === revision) {
+          commit(next);
+          settle?.("answered");
+        }
       } catch {
-        if (active && requested === revision) commit([]);
+        if (active && requested === revision) {
+          commit([]);
+          settle?.("failed");
+        }
       }
     },
     dispose() {
@@ -29,9 +40,16 @@ export function createManagedPermissionRefresh(
   };
 }
 
-export function useManagedPermissions(): PendingManagedPermission[] {
+/** The pending permissions, read and kept current. `settle`, when given, is
+ *  told where each latest read left them; a new `attempt` reads them again
+ *  from the start. */
+function usePendingPermissions(
+  settle?: Settle,
+  attempt = 0,
+): PendingManagedPermission[] {
   const [pending, setPending] = React.useState<PendingManagedPermission[]>([]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is what reads the list again.
   React.useEffect(() => {
     let active = true;
     let stop: (() => void) | undefined;
@@ -40,6 +58,7 @@ export function useManagedPermissions(): PendingManagedPermission[] {
     const snapshot = createManagedPermissionRefresh(
       listPendingManagedPermissions,
       setPending,
+      settle,
     );
 
     void (async () => {
@@ -54,7 +73,10 @@ export function useManagedPermissions(): PendingManagedPermission[] {
         stop = unlisten;
         await snapshot.refresh();
       } catch {
-        if (active) setPending([]);
+        if (active) {
+          setPending([]);
+          settle?.("failed");
+        }
       }
     })();
 
@@ -63,7 +85,27 @@ export function useManagedPermissions(): PendingManagedPermission[] {
       snapshot.dispose();
       stop?.();
     };
-  }, []);
+  }, [attempt, settle]);
 
   return pending;
+}
+
+export function useManagedPermissions(): PendingManagedPermission[] {
+  return usePendingPermissions();
+}
+
+/**
+ * The pending permissions with where their list stands, and a way to read it
+ * again (WP-68). A failed read is still an empty list here, as it is for every
+ * caller; only the standing says it failed.
+ */
+export function useManagedPermissionsStanding(): StandingList<PendingManagedPermission> {
+  const [standing, setStanding] = React.useState<ListStanding>("unanswered");
+  const [attempt, setAttempt] = React.useState(0);
+  const rows = usePendingPermissions(setStanding, attempt);
+  const retry = React.useCallback(() => setAttempt((count) => count + 1), []);
+  return React.useMemo(
+    () => ({ retry, rows, standing }),
+    [retry, rows, standing],
+  );
 }

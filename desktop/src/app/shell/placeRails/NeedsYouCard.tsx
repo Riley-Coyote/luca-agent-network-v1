@@ -24,7 +24,7 @@ import {
   placeNoteTime,
 } from "@/app/shell/placeRails/PlacePage";
 import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
-import { useNeedsYou } from "@/app/shell/placeRails/useNeedsYou";
+import { type NeedsYou, useNeedsYou } from "@/app/shell/placeRails/useNeedsYou";
 import { ProposalAsk } from "@/features/capabilities/ui/RuntimeTaskProposalConfirmation";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { useRoomProjects } from "@/features/channels/lib/roomProjects";
@@ -82,7 +82,12 @@ function ms(iso: string) {
  * sources of the project a proposal's room belongs to.
  */
 export function useNeedsYouItems() {
-  const needs = useNeedsYou();
+  return useNeedsYouItemsOf(useNeedsYou());
+}
+
+/** `useNeedsYouItems`, from lists already gathered: Home gathers them with
+ *  where each stands (WP-68). */
+export function useNeedsYouItemsOf(needs: NeedsYou) {
   const side = useSideConversations();
 
   // A proposal is answered as in its room: its project's sources name the

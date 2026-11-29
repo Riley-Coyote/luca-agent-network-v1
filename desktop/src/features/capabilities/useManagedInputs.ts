@@ -5,9 +5,16 @@ import {
   type PendingManagedInput,
   MANAGED_INPUT_REFRESH_EVENT,
 } from "@/shared/api/managedInputs";
+import type { ListStanding, StandingList } from "@/shared/lib/listStanding";
 
-export function useManagedInputs(): PendingManagedInput[] {
+/** Told where the latest read left the list (WP-68). */
+type Settle = (standing: Exclude<ListStanding, "unanswered">) => void;
+
+/** The pending questions, read and kept current, and a way to read them
+ *  again. `settle`, when given, is told where each latest read left them. */
+function usePendingInputs(settle?: Settle) {
   const [pending, setPending] = React.useState<PendingManagedInput[]>([]);
+  const readAgain = React.useRef<() => void>(() => {});
   React.useEffect(() => {
     let active = true;
     let generation = 0;
@@ -17,12 +24,16 @@ export function useManagedInputs(): PendingManagedInput[] {
       const own = ++generation;
       try {
         const next = await listPendingManagedInputs();
-        if (active && own === generation)
+        if (active && own === generation) {
           setPending(next.filter((item) => !resolvedIds.has(item.pendingId)));
+          settle?.("answered");
+        }
       } catch {
         // A temporary IPC failure is not proof that a question was resolved.
+        if (active && own === generation) settle?.("failed");
       }
     };
+    readAgain.current = () => void refresh();
     const reconcile = (resolvedId?: string) => {
       if (!active) return;
       if (resolvedId) {
@@ -68,6 +79,25 @@ export function useManagedInputs(): PendingManagedInput[] {
       window.removeEventListener(MANAGED_INPUT_REFRESH_EVENT, onDecision);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, []);
-  return pending;
+  }, [settle]);
+  const retry = React.useCallback(() => readAgain.current(), []);
+  return { pending, retry };
+}
+
+export function useManagedInputs(): PendingManagedInput[] {
+  return usePendingInputs().pending;
+}
+
+/**
+ * The pending questions with where their list stands, and a way to read it
+ * again (WP-68). A failed read still keeps the questions already known, as
+ * it does for every caller; only the standing says it failed.
+ */
+export function useManagedInputsStanding(): StandingList<PendingManagedInput> {
+  const [standing, setStanding] = React.useState<ListStanding>("unanswered");
+  const { pending: rows, retry } = usePendingInputs(setStanding);
+  return React.useMemo(
+    () => ({ retry, rows, standing }),
+    [retry, rows, standing],
+  );
 }

@@ -68,3 +68,45 @@ test("a disposed subscription cannot publish its in-flight snapshot", async () =
   await pending;
   assert.deepEqual(state.snapshots, []);
 });
+
+// WP-68: a reader that asks is told where the latest read left the list.
+function told() {
+  const requests = [];
+  const snapshots = [];
+  const standings = [];
+  const refresh = createManagedPermissionRefresh(
+    () =>
+      new Promise((resolve, reject) => {
+        requests.push({ resolve, reject });
+      }),
+    (pending) => snapshots.push(pending),
+    (standing) => standings.push(standing),
+  );
+  return { ...refresh, requests, snapshots, standings };
+}
+
+test("the latest read says where the list stands; a failure is still an empty list", async () => {
+  const state = told();
+  const first = state.refresh();
+  state.requests[0].reject(new Error("read failed"));
+  await first;
+  assert.deepEqual(state.snapshots, [[]]);
+  assert.deepEqual(state.standings, ["failed"]);
+  const again = state.refresh();
+  state.requests[1].resolve([permission]);
+  await again;
+  assert.deepEqual(state.snapshots, [[], [permission]]);
+  assert.deepEqual(state.standings, ["failed", "answered"]);
+});
+
+test("a stale read never says where the list stands", async () => {
+  const state = told();
+  const initial = state.refresh();
+  const latest = state.refresh();
+  state.requests[1].resolve([permission]);
+  await latest;
+  state.requests[0].reject(new Error("old read failed"));
+  await initial;
+  assert.deepEqual(state.standings, ["answered"]);
+  state.dispose();
+});

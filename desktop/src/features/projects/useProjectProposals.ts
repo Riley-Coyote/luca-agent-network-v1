@@ -7,6 +7,10 @@ import {
   listProjectProposals,
   type ProjectProposalV1,
 } from "@/shared/api/tauriProjectProposals";
+import {
+  type StandingList,
+  useQueryListStanding,
+} from "@/shared/lib/listStanding";
 
 const PROPOSALS_KEY = ["project-proposals"] as const;
 const SETTLED_KEY = ["project-proposals-settled"] as const;
@@ -46,9 +50,10 @@ function byCreatedAt(left: ProjectProposalV1, right: ProjectProposalV1) {
 /**
  * Every project ask still waiting on this owner, oldest first: replayed from
  * the host once listening has begun, then kept current by its events. The
- * query cache belongs to the community, so a switch starts it fresh.
+ * query cache belongs to the community, so a switch starts it fresh. With
+ * the asks, the query that reads them.
  */
-export function useAllProjectProposals(): ProjectProposalV1[] {
+function useWaitingProjectAsks() {
   const queryClient = useQueryClient();
   const resolved = React.useRef(new Set<string>());
   const [listening, setListening] = React.useState(false);
@@ -106,11 +111,30 @@ export function useAllProjectProposals(): ProjectProposalV1[] {
   // resident failed: its card does not come back with Create on it.
   const settled = useSettledList();
   const all = query.data ?? NONE;
-  return React.useMemo(() => {
+  const waiting = React.useMemo(() => {
     if (settled.length === 0) return all;
     const done = new Set(settled.map((item) => item.requestId));
     return all.filter((proposal) => !done.has(proposal.requestId));
   }, [all, settled]);
+  return { query, waiting };
+}
+
+/** Every project ask still waiting on this owner, oldest first. */
+export function useAllProjectProposals(): ProjectProposalV1[] {
+  return useWaitingProjectAsks().waiting;
+}
+
+/** The same, with where the list stands and a way to read it again
+ *  (WP-68). */
+export function useAllProjectProposalsStanding(): StandingList<ProjectProposalV1> {
+  const { query, waiting: rows } = useWaitingProjectAsks();
+  const standing = useQueryListStanding(PROPOSALS_KEY);
+  const refetch = query.refetch;
+  const retry = React.useCallback(() => void refetch(), [refetch]);
+  return React.useMemo(
+    () => ({ retry, rows, standing }),
+    [retry, rows, standing],
+  );
 }
 
 /** The waiting project asks of one conversation. */
