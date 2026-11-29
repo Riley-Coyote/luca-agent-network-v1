@@ -5501,8 +5501,10 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
       target.evaluate((el) => {
         const style = getComputedStyle(el);
         return {
+          background: style.backgroundColor,
           color: style.color,
           outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`,
+          shadow: style.boxShadow,
         };
       });
     // Each read once its colour has finished changing.
@@ -5572,12 +5574,51 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
     };
     expect(rest.name.color).toBe(rest.change.color);
     expect(nameHover.color).toBe(changeHover.color);
-    // Change…'s ring, its style, width and colour; inside the sentence with
-    // no offset (round 4).
-    const ringOf = (outline: string) =>
-      outline.split(" ").slice(0, -1).join(" ");
-    expect(ringOf(focused.name.outline)).toBe(ringOf(focused.change.outline));
-    expect(focused.name.outline.split(" ").at(-1)).toBe("0px");
+    // Inside the sentence a focused name is its hover plate with a 2px line
+    // along the plate's bottom edge, inside it, in Change…'s ring colour; its
+    // own outline is there but transparent, with no offset (round 5).
+    const ringColour = focused.change.outline.split(" ").slice(2, -1).join(" ");
+    expect(focused.name.outline).toBe("solid 2px rgba(0, 0, 0, 0) 0px");
+    expect(focused.name.shadow).toBe(`${ringColour} 0px -2px 0px 0px inset`);
+    expect(focused.name.background).toBe(nameHover.background);
+    expect(rest.name.shadow).toBe("none");
+    expect(nameHover.shadow).toBe("none");
+    // The line against the plate it lies on, the plate seen over the page.
+    const parts = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    const lum = (c: number[]) =>
+      c
+        .slice(0, 3)
+        .map((v) => {
+          const x = v / 255;
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+        })
+        .reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ground = parts(
+      await page.evaluate(
+        () =>
+          getComputedStyle(document.querySelector(".pf-dashboard") as Element)
+            .backgroundColor,
+      ),
+    );
+    const plate = parts(focused.name.background);
+    const alpha = plate[3] ?? 1;
+    const under = [0, 1, 2].map(
+      (i) => plate[i] * alpha + ground[i] * (1 - alpha),
+    );
+    const line = parts(ringColour);
+    const lineContrast =
+      Math.round(
+        ((Math.max(lum(line), lum(under)) + 0.05) /
+          (Math.min(lum(line), lum(under)) + 0.05)) *
+          100,
+      ) / 100;
+    seen[`${mode} line`] = {
+      line: ringColour,
+      lineContrast,
+      plate: focused.name.background,
+      under: under.map((v) => Math.round(v * 100) / 100),
+    };
+    expect(lineContrast).toBeGreaterThanOrEqual(3);
     expect(contrast.name).toBeGreaterThanOrEqual(4.5);
     if (mode === "dark") {
       expect(plain(shown?.heading ?? "")).toBe(
@@ -5877,172 +5918,228 @@ test("WP-69 round 4: the signed record silent eight seconds: Try again asks it a
   await context.close();
 });
 
-test("WP-69 round 4: a name's ring hugs the word inside the sentence, and the sentence never moves (3×, dark)", async ({
+test("WP-69 round 5: a focused name in the sentence is its plate and a line under it, nothing drawn outside it, and the sentence never moves (3×, dark and light)", async ({
   browser,
 }) => {
-  const { context, errors, page } = await boot(browser, {
-    fixture: awayFixture(),
-    scale: 3,
-  });
-  await settle(page);
-  const chat = await chatWith(page, LUCA);
-  await input(page);
-  await goTo(page, `/channels/${GENERAL}`);
-  await idle(page, 12);
-  await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
-  await idle(page, 1);
-  await sign(page, WREN, "The Tidepool words are in the folder.");
-  await idle(page, 1);
-  await sign(page, LUCA, "The release notes are drafted.", "general");
-  await idle(page, 2);
-  await input(page);
-  await goTo(page, "/dashboard");
-  const talk = page.locator("[data-part='away'] .pf-home-base-talk");
-  await expect(talk).toHaveText(
-    "3 messages in general, design and your chat with Luca",
-    { timeout: 15_000 },
-  );
-  await talk.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  // Where the sentence and each name sit, and for one name its ring's box
-  // against the first letter of the word after it.
-  const layout = (name?: string) =>
-    talk.evaluate((el, name) => {
-      const box = (r: DOMRect) => ({
-        bottom: Math.round(r.bottom * 100) / 100,
-        left: Math.round(r.left * 100) / 100,
-        right: Math.round(r.right * 100) / 100,
-        top: Math.round(r.top * 100) / 100,
-      });
-      const whole = document.createRange();
-      whole.selectNodeContents(el);
-      const names = [...el.querySelectorAll("button")].map((b) =>
-        box(b.getBoundingClientRect()),
-      );
-      const sentence = {
-        height: Math.round(el.getBoundingClientRect().height * 100) / 100,
-        width: Math.round(whole.getBoundingClientRect().width * 100) / 100,
-      };
-      if (!name) return { names, sentence };
-      const button = [...el.querySelectorAll("button")].find(
-        (b) => b.textContent === name,
-      ) as HTMLElement;
-      const style = getComputedStyle(button);
-      const reach =
-        (style.outlineStyle === "none"
-          ? 0
-          : Number.parseFloat(style.outlineWidth)) +
-        Number.parseFloat(style.outlineOffset);
-      const own = button.getBoundingClientRect();
-      const ring = {
-        bottom: own.bottom + reach,
-        left: own.left - reach,
-        right: own.right + reach,
-        top: own.top - reach,
-      };
-      // The next word: the first letter after the name that is not a comma
-      // or a space.
-      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let letter: DOMRect | null = null;
-      // And, kept to report, the last letter of the word before it.
-      let before: DOMRect | null = null;
-      let after = false;
-      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
-        if (button.contains(node)) {
-          after = true;
-          continue;
-        }
-        if (!after) {
-          const text = node.textContent ?? "";
-          const at = text.search(/\S\s*$/);
-          if (at < 0) continue;
-          const range = document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + 1);
-          before = range.getBoundingClientRect();
-          continue;
-        }
-        const text = node.textContent ?? "";
-        const at = text.search(/[^\s,]/);
-        if (at < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, at + 1);
-        letter = range.getBoundingClientRect();
-        break;
-      }
-      return {
-        names,
-        ring: box(
-          new DOMRect(
-            ring.left,
-            ring.top,
-            ring.right - ring.left,
-            ring.bottom - ring.top,
+  const seen: Record<string, unknown> = {};
+  for (const mode of ["dark", "light"] as const) {
+    const { context, errors, page } = await boot(browser, {
+      fixture: awayFixture(),
+      mode,
+      scale: 3,
+    });
+    await settle(page);
+    const chat = await chatWith(page, LUCA);
+    await input(page);
+    await goTo(page, `/channels/${GENERAL}`);
+    await idle(page, 12);
+    await signIn(page, LUCA, "The map of the app is done.", chat ?? "");
+    await idle(page, 1);
+    await sign(page, WREN, "The Tidepool words are in the folder.");
+    await idle(page, 1);
+    await sign(page, LUCA, "The release notes are drafted.", "general");
+    await idle(page, 2);
+    await input(page);
+    await goTo(page, "/dashboard");
+    const talk = page.locator("[data-part='away'] .pf-home-base-talk");
+    await expect(talk).toHaveText(
+      "3 messages in general, design and your chat with Luca",
+      { timeout: 15_000 },
+    );
+    await talk.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    // Where the sentence and each name sit.
+    const layout = () =>
+      talk.evaluate((el) => {
+        const box = (r: DOMRect) => ({
+          bottom: Math.round(r.bottom * 100) / 100,
+          left: Math.round(r.left * 100) / 100,
+          right: Math.round(r.right * 100) / 100,
+          top: Math.round(r.top * 100) / 100,
+        });
+        const whole = document.createRange();
+        whole.selectNodeContents(el);
+        return {
+          names: [...el.querySelectorAll("button")].map((b) =>
+            box(b.getBoundingClientRect()),
           ),
-        ),
-        nextLetter: letter ? box(letter) : null,
-        lastLetterBefore: before ? box(before) : null,
-        outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineOffset}`,
-        padding: style.padding,
-        sentence,
-        clear: letter ? ring.right <= letter.left : null,
-      };
-    }, name);
-  await page.mouse.move(2, 790);
-  await waitForAnimations(page);
-  const rest = await layout();
-  const seen: Record<string, unknown> = { rest };
-  for (const name of ["general", "design"]) {
-    const button = talk.getByRole("button", { name, exact: true });
-    await button.hover();
-    await waitForAnimations(page);
-    seen[`${name} hovered`] = await layout();
+          sentence: {
+            height: Math.round(el.getBoundingClientRect().height * 100) / 100,
+            width: Math.round(whole.getBoundingClientRect().width * 100) / 100,
+          },
+        };
+      });
+    // What a name draws, from its style.
+    const marks = (name: string) =>
+      talk.getByRole("button", { name, exact: true }).evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          background: style.backgroundColor,
+          outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`,
+          shadow: style.boxShadow,
+        };
+      });
+    // Each once its colour has finished changing.
+    const settledNow = async () => {
+      await waitForAnimations(page);
+      await page.waitForTimeout(200);
+    };
+    const talkBox = await talk.boundingBox();
+    if (!talkBox) throw new Error("No messages line.");
+    const clip = {
+      height: talkBox.height + 24,
+      width: Math.min(talkBox.width, 520) + 24,
+      x: talkBox.x - 12,
+      y: talkBox.y - 12,
+    };
+    const shot = () =>
+      page.screenshot({ animations: "disabled", caret: "hide", clip });
+    // Which pixels of two pictures of the line differ, inside a name's box
+    // and outside it (the box widened to whole pixels).
+    const differ = (
+      a: Buffer,
+      b: Buffer,
+      own: { left: number; right: number; top: number; bottom: number },
+    ) =>
+      page.evaluate(
+        async ({ a, b, clip, own, scale }) => {
+          const load = async (src: string) => {
+            const image = new Image();
+            image.src = src;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const pen = canvas.getContext("2d") as CanvasRenderingContext2D;
+            pen.drawImage(image, 0, 0);
+            return pen.getImageData(0, 0, canvas.width, canvas.height);
+          };
+          const [x, y] = await Promise.all([load(a), load(b)]);
+          // The box in the picture's pixels: its edges and the picture's
+          // corner each snapped to whole device pixels, as the screen draws
+          // them.
+          const edge = (
+            at: number,
+            from: number,
+            round: (n: number) => number,
+          ) => round(at * scale) - Math.floor(from * scale);
+          const left = edge(own.left, clip.x, Math.floor);
+          const right = edge(own.right, clip.x, Math.ceil);
+          const top = edge(own.top, clip.y, Math.floor);
+          const bottom = edge(own.bottom, clip.y, Math.ceil);
+          let inside = 0;
+          let outside = 0;
+          // Where any difference outside lies, in the picture's pixels.
+          const where = { bottom: -1, left: x.width, right: -1, top: x.height };
+          for (let j = 0; j < x.height; j += 1)
+            for (let i = 0; i < x.width; i += 1) {
+              const k = (j * x.width + i) * 4;
+              if (
+                x.data[k] === y.data[k] &&
+                x.data[k + 1] === y.data[k + 1] &&
+                x.data[k + 2] === y.data[k + 2] &&
+                x.data[k + 3] === y.data[k + 3]
+              )
+                continue;
+              if (i >= left && i < right && j >= top && j < bottom) inside += 1;
+              else {
+                outside += 1;
+                where.left = Math.min(where.left, i);
+                where.right = Math.max(where.right, i);
+                where.top = Math.min(where.top, j);
+                where.bottom = Math.max(where.bottom, j);
+              }
+            }
+          return {
+            box: { bottom, left, right, top },
+            inside,
+            outside,
+            size: [x.width, x.height],
+            where: outside ? where : null,
+          };
+        },
+        {
+          a: `data:image/png;base64,${a.toString("base64")}`,
+          b: `data:image/png;base64,${b.toString("base64")}`,
+          clip,
+          own,
+          scale: 3,
+        },
+      );
     await page.mouse.move(2, 790);
-    await button.focus();
+    await settledNow();
+    const rest = await layout();
+    const restShot = await shot();
+    const change = page
+      .locator("[data-part='waiting'] .luca-ask-link")
+      .filter({ hasText: "Change…" })
+      .first();
+    await change.focus();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
-    await waitForAnimations(page);
-    seen[`${name} focused`] = await layout(name);
+    await settledNow();
+    const changeFocused = await change.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`;
+    });
+    const ringColour = changeFocused.split(" ").slice(2, -1).join(" ");
+    const here: Record<string, unknown> = { changeFocused, rest };
+    for (const name of ["general", "design"]) {
+      const button = talk.getByRole("button", { name, exact: true });
+      const index = name === "general" ? 0 : 1;
+      await button.hover();
+      await settledNow();
+      const hovered = {
+        layout: await layout(),
+        marks: await marks(name),
+      };
+      await page.mouse.move(2, 790);
+      await button.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await settledNow();
+      const focused = {
+        layout: await layout(),
+        marks: await marks(name),
+        pixels: await differ(restShot, await shot(), rest.names[index]),
+      };
+      here[name] = { focused, hovered };
+      // Kept as it is seen, before anything is asked of it.
+      measure("wp69r5-focus-mark", { ...seen, [mode]: here });
+      expect(focused.layout).toEqual(rest);
+      expect(hovered.layout).toEqual(rest);
+      expect(focused.marks.background).toBe(hovered.marks.background);
+      expect(focused.marks.shadow).toBe(`${ringColour} 0px -2px 0px 0px inset`);
+      expect(focused.marks.outline).toBe("solid 2px rgba(0, 0, 0, 0) 0px");
+      expect(hovered.marks.shadow).toBe("none");
+      expect(
+        focused.pixels.inside,
+        `${name}: the plate and line are drawn`,
+      ).toBeGreaterThan(0);
+      expect(focused.pixels.outside, `${name}: nothing outside its box`).toBe(
+        0,
+      );
+    }
+    seen[mode] = here;
+    // The still: keyboard focus on `general`, which a comma and then
+    // `design` follow.
+    const general = talk.getByRole("button", { name: "general", exact: true });
+    await general.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await settledNow();
+    await page.screenshot({
+      clip,
+      path: path.join(
+        SHOTS,
+        mode === "dark"
+          ? "wp69r5-name-focused-3x.png"
+          : "wp69r5-name-focused-3x-light.png",
+      ),
+    });
+    expect(errors).toEqual([]);
+    await context.close();
   }
-  measure("wp69r4-ring", seen);
-  for (const name of ["general", "design"]) {
-    const focused = seen[`${name} focused`] as {
-      clear: boolean | null;
-      names: unknown;
-      sentence: unknown;
-    };
-    const hovered = seen[`${name} hovered`] as {
-      names: unknown;
-      sentence: unknown;
-    };
-    expect(focused.clear, `${name}'s ring stops before the next word`).toBe(
-      true,
-    );
-    expect(focused.sentence).toEqual(rest.sentence);
-    expect(focused.names).toEqual(rest.names);
-    expect(hovered.sentence).toEqual(rest.sentence);
-    expect(hovered.names).toEqual(rest.names);
-  }
-  // The still: focus from the keyboard on `general`, which a comma and then
-  // `design` follow.
-  const general = talk.getByRole("button", { name: "general", exact: true });
-  await general.focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
-  await waitForAnimations(page);
-  const box = await talk.boundingBox();
-  if (!box) throw new Error("No messages line.");
-  await page.screenshot({
-    clip: {
-      height: box.height + 24,
-      width: Math.min(box.width, 520) + 24,
-      x: box.x - 12,
-      y: box.y - 12,
-    },
-    path: path.join(SHOTS, "wp69r4-name-focused-3x.png"),
-  });
-  expect(errors).toEqual([]);
-  await context.close();
+  measure("wp69r5-focus-mark", seen);
 });
 
 test("WP-69 round 3 (report only): Waiting on you's Try again on a list silent eight seconds", async ({
