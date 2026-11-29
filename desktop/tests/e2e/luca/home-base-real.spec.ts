@@ -4972,9 +4972,11 @@ test("WP-69: seven pieces of work: five rows and `and 2 more`, which opens All a
     await idle(page, 1 + index);
     await signWork(page, who, kind, words, room);
   }
-  // And three messages, in three rooms.
+  // And three messages, in three rooms, a minute apart: two in the same
+  // second would be ordered by their ids.
   await idle(page, 1);
   await sign(page, WREN, "The Tidepool words are in the folder.", "design");
+  await idle(page, 1);
   await sign(page, ATLAS, "Checked every claim on the page.", "engineering");
   await idle(page, 1);
   await sign(page, LUCA, "The release notes are drafted.", "general");
@@ -4996,7 +4998,7 @@ test("WP-69: seven pieces of work: five rows and `and 2 more`, which opens All a
     "Wren submitted a patch",
   ]);
   // The line is the section's last, under `and 2 more`.
-  expect(shown?.talk).toBe("3 messages in general, design and engineering");
+  expect(shown?.talk).toBe("3 messages in general, engineering and design");
   expect(
     await section.evaluate((el) => el.lastElementChild?.className ?? ""),
   ).toBe("pf-home-base-talk");
