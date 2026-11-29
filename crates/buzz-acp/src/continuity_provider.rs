@@ -1952,3 +1952,111 @@ mod tests {
         assert!(debug.contains("retrieval_cue_bytes"));
     }
 }
+
+/// The last hop of a linked resident's memory line: the desktop's frame (the
+/// committed fixtures the desktop's own test builds, WP-61), read by the real
+/// inherited client, kept and placed as the pool keeps and places it, and
+/// rendered by the real turn-text builder.
+#[cfg(all(test, unix))]
+mod linked_memory_last_hop_tests {
+    use super::*;
+    use crate::queue::{format_prompt, BatchEvent, FlushBatch, FormatPromptArgs};
+    use nostr::{EventBuilder, Keys, Kind};
+
+    const LINE: &str = "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none.";
+
+    async fn turn_text_for(fixture: &str) -> String {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        // One frame is one line on the channel: the fixture, compacted.
+        let frame =
+            serde_json::to_vec(&serde_json::from_str::<serde_json::Value>(fixture).unwrap())
+                .unwrap();
+        let (client_stream, server_stream) = tokio::net::UnixStream::pair().unwrap();
+        let client = InheritedManagedContinuityClient::from_stream(client_stream);
+        let intent = ManagedSessionContextIntentV1::new(
+            OpaqueId::parse("session-context-request-1").unwrap(),
+            Hex64::parse("3".repeat(64)).unwrap(),
+            SafeU53::new(1).unwrap(),
+            OpaqueId::parse("conversation-1").unwrap(),
+            Hex64::parse("7".repeat(64)).unwrap(),
+            SafeU53::new(unix_time_millis() + 5_000).unwrap(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(server_stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).await.unwrap();
+            reader.get_mut().write_all(&frame).await.unwrap();
+            reader.get_mut().write_all(b"\n").await.unwrap();
+            reader.get_mut().flush().await.unwrap();
+        });
+        let result = client
+            .resolve_session_context(&intent)
+            .await
+            .expect("the runtime reads the desktop's frame");
+        server.await.unwrap();
+        // Mirrors pool.rs `managed_session_context` (lines 3217-3227): an
+        // Empty frame is kept only when it carries a slot. Not called: it
+        // reads the process's inherited channel. A mirror can drift.
+        let kept = result.status == ManagedSessionContextStatusV1::Empty
+            && (result.attached_session_context.is_some()
+                || result.quick_chat_effort.is_some()
+                || result.quick_chat_context.is_some()
+                || result.first_meeting_context.is_some()
+                || result.awareness_context.is_some()
+                || result.isolate_awareness_history);
+        // Mirrors pool.rs `run_prompt_task_inner` (lines 5149-5154, then
+        // 5242-5246): the slot is pushed onto the turn's continuity as is,
+        // and the continuity goes to the prompt only when it has something.
+        let mut continuity = Vec::new();
+        if let Some(context) = kept
+            .then_some(&result)
+            .and_then(|result| result.first_meeting_context.as_ref())
+        {
+            continuity.push(context.clone());
+        }
+        let event = EventBuilder::new(
+            Kind::Custom(9),
+            "hello Luca, do you remember what we decided?",
+        )
+        .sign_with_keys(&Keys::generate())
+        .unwrap();
+        let batch = FlushBatch {
+            channel_id: uuid::Uuid::new_v4(),
+            events: vec![BatchEvent {
+                event,
+                prompt_tag: "dm".into(),
+                exchange: None,
+                received_at: std::time::Instant::now(),
+            }],
+            cancelled_events: vec![],
+            cancel_reason: None,
+        };
+        format_prompt(
+            &batch,
+            &FormatPromptArgs {
+                continuity_context: (!continuity.is_empty()).then_some(continuity.as_slice()),
+                has_system_prompt_support: true,
+                ..Default::default()
+            },
+        )
+        .join("\n\n")
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_linked_memory_is_said_in_the_turn_and_only_then() {
+        let unreachable = turn_text_for(include_str!(
+            "../tests/fixtures/linked-memory-frames/linked-unreachable.json"
+        ))
+        .await;
+        assert!(unreachable.contains(LINE));
+        for fixture in [
+            include_str!("../tests/fixtures/linked-memory-frames/linked-reachable.json"),
+            include_str!("../tests/fixtures/linked-memory-frames/no-line.json"),
+        ] {
+            let turn = turn_text_for(fixture).await;
+            assert!(turn.contains("hello Luca, do you remember what we decided?"));
+            assert!(!turn.contains("could not be reached"));
+        }
+    }
+}

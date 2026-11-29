@@ -1,0 +1,16 @@
+{
+  "protocol": "luca.managed.session-context-result.v1",
+  "request_id": "session-context-request-1",
+  "resident_pubkey": "3333333333333333333333333333333333333333333333333333333333333333",
+  "status": "empty",
+  "snapshot_ref": null,
+  "revision": 0,
+  "cwd": null,
+  "additional_directories": [],
+  "selected_source_ids": [],
+  "native_roots_ref": null,
+  "attached_session_context": null,
+  "quick_chat_effort": null,
+  "quick_chat_context": null,
+  "first_meeting_context": "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none."
+}
