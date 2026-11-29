@@ -1,7 +1,8 @@
 import * as React from "react";
 
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
-import { AgentMark } from "@/shared/ui/AgentMark";
+import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
+import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
 import {
   homeBaseFixture,
   type HomeBaseAction,
@@ -12,15 +13,25 @@ import "./homeBase.css";
 /** The words of the bar at the bottom while the study is drawn. */
 export const HOME_BASE_BAR_HINT = "Park a thought, or ask Luca…";
 
-/** A row's face, as the rail draws it: one 18 column, 10 to the words. */
+/**
+ * A row's face, as the rail draws it: one 18 column, 10 to the words. An
+ * agent wears its own dendrite: the rail's component at the rail's size, given
+ * the agent's key as the rail gives it (Luca's is the app's own key for Luca;
+ * with no Luca known yet, the face stays empty). In the rail's choir, so one
+ * mark on screen regrows at a time. An app wears its maker's mark.
+ */
 function Face({ mark }: { mark?: HomeBaseMark }) {
+  const lucaKey = useCanonicalLucaPubkey();
+  const key =
+    mark?.kind === "luca" ? lucaKey : mark?.kind === "agent" ? mark.key : null;
   return (
     <span
       aria-hidden
       className="pf-home-base-face"
+      data-agent-key={key ?? undefined}
       data-face={mark?.kind ?? "none"}
     >
-      {mark?.kind === "agent" ? <AgentMark /> : null}
+      {key ? <AgentDendrite group="rail" residentKey={key} size={18} /> : null}
       {mark?.kind === "app" ? (
         <HarnessFace runtimeId={mark.runtimeId} size={16} />
       ) : null}
@@ -118,7 +129,7 @@ export function HomeBase() {
                 className="pf-home-base-open"
                 type="button"
               >
-                <Face mark={{ kind: "agent" }} />
+                <Face mark={item.mark} />
                 <span className="pf-home-base-words">
                   <span className="pf-home-base-lead">{item.who}</span>
                   <span className="pf-home-base-rest">{item.ask}</span>
@@ -186,7 +197,7 @@ export function HomeBase() {
               key={item.id}
             >
               <button className="pf-home-base-open" type="button">
-                <Face mark={{ kind: "agent" }} />
+                <Face mark={item.mark} />
                 <span className="pf-home-base-words">
                   <span className="pf-home-base-lead">{item.who}</span>{" "}
                   <span className="pf-home-base-rest">{item.rest}</span>

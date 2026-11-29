@@ -5,9 +5,14 @@
  * acts on.
  */
 
-/** A row's face: an agent wears the agent mark, an app its maker's mark. */
+/**
+ * A row's face. Each agent wears its own mark, drawn from its key the way the
+ * rail and the chat draw it: Luca from the app's own key for Luca, so it is
+ * the rail's Luca; another agent from its key. An app wears its maker's mark.
+ */
 export type HomeBaseMark =
-  | { kind: "agent" }
+  | { kind: "luca" }
+  | { kind: "agent"; key: string }
   | { kind: "app"; runtimeId: "claude_code" | "codex" };
 
 /** A control's visible word and the name a screen reader says for it. */
@@ -15,6 +20,7 @@ export type HomeBaseAction = { word: string; name: string };
 
 export type HomeBaseAsk = {
   id: string;
+  mark: HomeBaseMark;
   who: string;
   ask: string;
   actions: readonly HomeBaseAction[];
@@ -32,6 +38,7 @@ export type HomeBaseLeftOff = {
 
 export type HomeBaseAway = {
   id: string;
+  mark: HomeBaseMark;
   who: string;
   /** The rest of the sentence, after `who`. */
   rest: string;
@@ -65,7 +72,17 @@ export type HomeBaseFixture = {
 
 const CLAUDE_CODE: HomeBaseMark = { kind: "app", runtimeId: "claude_code" };
 const CODEX: HomeBaseMark = { kind: "app", runtimeId: "codex" };
-const AGENT: HomeBaseMark = { kind: "agent" };
+const LUCA: HomeBaseMark = { kind: "luca" };
+/** Vektor and Anima are sample agents with no key in the app: each carries a
+ *  fixed sample key, and wears the mark the app draws for it. */
+const VEKTOR: HomeBaseMark = {
+  kind: "agent",
+  key: "1e2bb3b8dfdd6801df5387d8cd476c940f75d45f8b3e365e94222e75d800e7d3",
+};
+const ANIMA: HomeBaseMark = {
+  kind: "agent",
+  key: "5ab851e0d48d7ca87b25947e0100134f0cb7f022b524d25834c0e51d24b2b73d",
+};
 
 const LEFT_OFF: readonly HomeBaseLeftOff[] = [
   {
@@ -86,18 +103,11 @@ const LEFT_OFF: readonly HomeBaseLeftOff[] = [
   },
   {
     id: "ghost-app",
-    mark: AGENT,
+    mark: LUCA,
     who: "Luca",
     thing: "Ghost app",
     what: "Set up, ready when you are",
     when: "Nov 21",
-  },
-  {
-    id: "scratch",
-    mark: CLAUDE_CODE,
-    who: "Claude Code",
-    thing: "scratch",
-    when: "Nov 23",
   },
 ];
 
@@ -118,6 +128,7 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
   waiting: [
     {
       id: "connect-repository",
+      mark: LUCA,
       who: "Luca",
       ask: "May I connect the mnemos-engine-page repository?",
       actions: [
@@ -133,6 +144,7 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
     },
     {
       id: "headlines",
+      mark: VEKTOR,
       who: "Vektor",
       ask: "Which of the two headlines for the landing page?",
       actions: [
@@ -149,12 +161,14 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
     items: [
       {
         id: "journal",
+        mark: ANIMA,
         who: "Anima",
         rest: "wrote two journal pages.",
         action: { word: "Read", name: "Read Anima’s two journal pages" },
       },
       {
         id: "pricing",
+        mark: VEKTOR,
         who: "Vektor",
         rest: "finished “Compare the three pricing pages” and left a summary.",
         action: {
@@ -164,6 +178,7 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
       },
       {
         id: "fixes",
+        mark: LUCA,
         who: "Luca",
         rest: "kept up with Claude Code in luca-agent-network-v1: nine fixes landed.",
       },

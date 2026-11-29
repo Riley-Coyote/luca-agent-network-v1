@@ -135,11 +135,6 @@
   width: 18px;
 }
 
-.pf-home-base-face > svg[data-agent-mark] {
-  height: 17px;
-  width: 17px;
-}
-
 .pf-home-base-words {
   flex: 1;
   min-width: 0;
