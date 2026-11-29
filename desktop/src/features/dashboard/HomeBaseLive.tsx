@@ -37,15 +37,20 @@ import {
   dashboardTaskTime,
   dashboardTaskWord,
 } from "./dashboardModel";
+import { homeAwayLooked } from "./homeAway";
 import { Face, Section } from "./HomeBase";
+import { useHomeAway } from "./HomeBaseAway";
 import {
+  type HomeBaseAwayRow,
   type HomeBasePlace,
   homeBaseConversations,
   homeBaseGreeting,
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
+  homeBaseSince,
   homeBaseWaiting,
+  homeBaseWhen,
 } from "./homeBaseModel";
 import { HomeBaseTop } from "./HomeBaseTop";
 import { useHomeNativeSessionLists } from "./HomeNativeSessions";
@@ -85,7 +90,7 @@ const failing = (
 
 /** Home's parts that can say they could not be loaded, in their order down
  *  the page; the tools on this Mac are last, and have no rows. */
-const PARTS = ["waiting", "left-off", "motion", "mac"] as const;
+const PARTS = ["waiting", "away", "left-off", "motion", "mac"] as const;
 type Part = (typeof PARTS)[number];
 
 const FOCUSABLE =
@@ -182,8 +187,9 @@ function useConversations() {
  * hooks and calls Needs you, Work in motion and All work already use. The
  * day, Now and the greeting show at once; the rest arrives together, at its
  * first answers (the five lists of asks among them) or after one second. A
- * part that failed says so in place. It shows no drawing: the app has no
- * source of them yet.
+ * part that failed says so in place. Since WP-69, what agents finished while
+ * you were away, between Waiting on you and Where you left off. It shows no
+ * drawing: the app has no source of them yet.
  */
 export function HomeBaseLive({
   companion,
@@ -282,6 +288,14 @@ export function HomeBaseLive({
   // read of the task list: a task's own news before it, or after a failed
   // read, is not a count of them all.
   const waiting = homeBaseWaiting(standing.standing, overdue);
+  const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
+  const away = useHomeAway({
+    nameOf: needs.nameOf,
+    overdue,
+    roomOf: needs.roomOf,
+    tasks,
+    tasksStanding,
+  });
 
   // The parts come together, Waiting on you with them, at the first answers
   // or after one second, and once come they stay: finding Luca's
@@ -298,12 +312,29 @@ export function HomeBaseLive({
   const arrived =
     came ||
     (waiting.known &&
+      away.answered &&
       sources.every(answered) &&
       (!sessionsRead || lists.every(answered)));
   React.useEffect(() => {
     if (arrived) setCame(true);
   }, [arrived]);
-  const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
+  // He has looked: Home on screen in the front window, its sections drawn
+  // and the story as it truly is, while he is here (WP-69).
+  const looking = arrived && away.settled && away.story?.away === false;
+  React.useEffect(() => {
+    if (!looking) return;
+    const look = () => {
+      if (document.visibilityState === "visible" && document.hasFocus())
+        homeAwayLooked();
+    };
+    look();
+    window.addEventListener("focus", look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      window.removeEventListener("focus", look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [looking]);
   const sentence =
     arrived && waiting.known && (tasksStanding !== "unanswered" || overdue)
       ? homeBaseSentence(
@@ -353,6 +384,21 @@ export function HomeBaseLive({
               }
               needs={needs}
               page={pageRef}
+            />
+          ) : null}
+          {away.open && (away.answered || away.failed) && away.story ? (
+            <Away
+              failed={
+                away.failed
+                  ? again("away", () =>
+                      away.retry(() => void taskQuery.refetch()),
+                    )
+                  : null
+              }
+              now={now}
+              openTask={openTask}
+              rows={away.rows}
+              since={away.story.since}
             />
           ) : null}
           <LeftOff
@@ -553,6 +599,83 @@ function Waiting({
       }
     >
       {rows}
+    </Section>
+  );
+}
+
+/** While you were away (WP-69): what agents finished or did since he was
+ *  last here, newest first, five at most, then how many more, which opens
+ *  All activity. Each row opens its thing. No colour for failure: the words
+ *  say it. A record that could not be read leaves only its line. */
+function Away({
+  failed,
+  now,
+  openTask,
+  rows,
+  since,
+}: {
+  failed: FailedPart["retry"] | null;
+  now: number;
+  openTask: (task: RuntimeTaskProjection) => void;
+  rows: readonly HomeBaseAwayRow[];
+  since: number;
+}) {
+  const { goPulse, openSearchHit } = useAppNavigation();
+  if (!failed && rows.length === 0) return null;
+  const open = (row: HomeBaseAwayRow) => {
+    if (row.kind === "task") openTask(row.task);
+    else if (row.line.hit) void openSearchHit(row.line.hit);
+  };
+  return (
+    <Section
+      aside={homeBaseSince(since, now)}
+      label="While you were away"
+      more={
+        failed ? (
+          <Failed
+            part={{
+              retry: failed,
+              what: "What happened while you were away could not be loaded.",
+            }}
+          />
+        ) : rows.length > 5 ? (
+          <More onClick={() => void goPulse()}>and {rows.length - 5} more</More>
+        ) : null
+      }
+      part="away"
+    >
+      {failed
+        ? null
+        : rows.slice(0, 5).map((row) => {
+            const when = homeBaseWhen(row.at, now);
+            return (
+              <li
+                className="pf-home-base-row"
+                data-away={row.kind}
+                data-wrap=""
+                key={row.key}
+              >
+                <button
+                  aria-label={[row.sentence, row.about, when]
+                    .filter(Boolean)
+                    .join(", ")}
+                  className="pf-home-base-open"
+                  disabled={row.kind === "record" && !row.line.hit}
+                  onClick={() => open(row)}
+                  type="button"
+                >
+                  <Face mark={{ kind: "agent", key: row.who }} />
+                  <span className="pf-home-base-words">
+                    <span className="pf-home-base-lead">{row.sentence}</span>
+                    {row.about ? (
+                      <span className="pf-home-base-rest">{row.about}</span>
+                    ) : null}
+                  </span>
+                  <span className="pf-home-base-time">{when}</span>
+                </button>
+              </li>
+            );
+          })}
     </Section>
   );
 }

@@ -275,6 +275,16 @@ textarea.pf-home-base-now:focus-visible {
   margin-left: 10px;
 }
 
+/* What happened while you were away: the sentence read whole, and under it
+ * one line of what it was about, cut short (WP-69). */
+.pf-home-base-row[data-away] .pf-home-base-rest {
+  display: block;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Times: the faint ink, right-aligned at the row's end, tabular. */
 .pf-home-base-time {
   color: var(--home-base-faint);
@@ -282,6 +292,10 @@ textarea.pf-home-base-now:focus-visible {
   font-size: var(--type-label-size);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.pf-home-base-row[data-away] .pf-home-base-time {
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 /* "Pick up" holds its place and shows on hover and on focus. */

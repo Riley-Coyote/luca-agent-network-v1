@@ -3107,6 +3107,174 @@ test("WP-68: the chat renders no more often than before", async ({
       .toBeLessThanOrEqual(middle(before, key));
 });
 
+test("WP-69: with Home's switch on, the chat renders no more often than before", async ({
+  browser,
+}) => {
+  test.skip(!RENDERS, "A measure, run on its own against two builds.");
+  type Counts = Record<string, number>;
+  const runs: Array<Record<"answered" | "denied" | "opened", Counts>> = [];
+  for (let run = 0; run < 3; run += 1) {
+    const { context, errors, page } = await bootOff(
+      browser,
+      `/channels/${GENERAL}`,
+      async (page) => {
+        await expect(
+          page.getByTestId("conversation-activity-shelf"),
+        ).toBeVisible();
+        await composerSettled(page);
+      },
+      { count: true, on: true, waiting: ASKED_IN_GENERAL },
+    );
+    const counted = () =>
+      page.evaluate(() => ({
+        ...((window as Window & { __RENDERS__?: Record<string, number> })
+          .__RENDERS__ ?? {}),
+      }));
+    const opened = await counted();
+    const main = page.locator("main");
+    // The same steps as with it off, and the pointer moving over the chat
+    // between them, as a person's does.
+    for (let step = 0; step < 20; step += 1)
+      await page.mouse.move(500 + step * 7, 300 + step * 3);
+    await main.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(main.getByText("Run the release script")).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    const denied = await counted();
+    await main.getByRole("button", { name: "Beta", exact: true }).click();
+    await main.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(
+      main.getByText("Should the Tidepool page say preview or beta?"),
+    ).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    runs.push({ answered: await counted(), denied, opened });
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure(`renders-on-${RENDERS}`, runs);
+  const beforeFile = path.join(PROOF, "renders-on-before.json");
+  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
+  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  // What the steps cost, the pointer moving included: from the chat drawn to
+  // both answered. The totals are kept beside them (renders-on-*.json); a
+  // component drawn once as the app starts is counted there, not here.
+  const middle = (all: typeof runs, key: string) =>
+    [
+      ...all.map((each) => (each.answered[key] ?? 0) - (each.opened[key] ?? 0)),
+    ].sort((a, b) => a - b)[1] ?? 0;
+  for (const key of ["renders", "inside", "working"])
+    expect
+      .soft(middle(runs, key), `${key}: the middle of three, after`)
+      .toBeLessThanOrEqual(middle(before, key));
+});
+
+test("WP-69: with the switch off nothing of it runs: no listener more than the release line's, nothing written", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    colorScheme: "dark",
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.clock.install({ time: CLOCK });
+  const page = await context.newPage();
+  // Every listener on the window or the document, by its kind: how many
+  // are there at the end (added less removed). How many were ever added
+  // follows the timing of effects, so it is kept but not compared.
+  await page.addInitScript(() => {
+    const added: Record<string, number> = {};
+    const held: Record<string, number> = {};
+    Object.assign(window, { __ADDED__: added, __HELD__: held });
+    const name = (target: EventTarget, type: string) =>
+      target === window
+        ? `window ${type}`
+        : target === document
+          ? `document ${type}`
+          : null;
+    const add = EventTarget.prototype.addEventListener;
+    const remove = EventTarget.prototype.removeEventListener;
+    EventTarget.prototype.addEventListener = function (
+      this: EventTarget,
+      type: string,
+      ...rest: unknown[]
+    ) {
+      const key = name(this, type);
+      if (key) {
+        added[key] = (added[key] ?? 0) + 1;
+        held[key] = (held[key] ?? 0) + 1;
+      }
+      return (add as (...all: unknown[]) => void).call(this, type, ...rest);
+    } as typeof EventTarget.prototype.addEventListener;
+    EventTarget.prototype.removeEventListener = function (
+      this: EventTarget,
+      type: string,
+      ...rest: unknown[]
+    ) {
+      const key = name(this, type);
+      if (key) held[key] = (held[key] ?? 0) - 1;
+      return (remove as (...all: unknown[]) => void).call(this, type, ...rest);
+    } as typeof EventTarget.prototype.removeEventListener;
+  });
+  await installMockBridge(page, {
+    managedAgents: AGENTS.map((agent) => ({ ...agent })),
+    ...WAITING,
+  });
+  await page.addInitScript(
+    ({ fixture, key }) => {
+      const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
+      overrides["shell-frame"] = true;
+      delete overrides["home-base"];
+      localStorage.setItem(key, JSON.stringify(overrides));
+      (
+        window as Window & { __BUZZ_E2E_HARNESS_DASHBOARD__?: unknown }
+      ).__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
+    },
+    { fixture: harness(), key: FEATURE_OVERRIDES_STORAGE_KEY },
+  );
+  await page.goto("/#/dashboard");
+  await expect(page.getByTestId("home-dashboard")).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.waitForTimeout(1500);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await page.waitForTimeout(1500);
+  await idle(page, 12);
+  await input(page);
+  await goTo(page, "/dashboard");
+  await page.waitForTimeout(1500);
+  const seen = await page.evaluate(() => ({
+    added: (window as Window & { __ADDED__?: Record<string, number> })
+      .__ADDED__,
+    held: (window as Window & { __HELD__?: Record<string, number> }).__HELD__,
+    kept: Object.keys(localStorage).filter((key) =>
+      key.startsWith("polyphonic-home-away"),
+    ),
+  }));
+  await context.close();
+  const kinds = [
+    "window pointerdown",
+    "window pointermove",
+    "window keydown",
+    "window wheel",
+    "window storage",
+    "window focus",
+    "document visibilitychange",
+  ];
+  const of = (counts: Record<string, number> | undefined) =>
+    Object.fromEntries(kinds.map((kind) => [kind, counts?.[kind] ?? 0]));
+  const ours = { added: of(seen.added), held: of(seen.held) };
+  if (BASE_PHASE) {
+    measure("switch-off-listeners-base", ours);
+    return;
+  }
+  const baseFile = path.join(PROOF, "switch-off-listeners-base.json");
+  const base = existsSync(baseFile)
+    ? JSON.parse(readFileSync(baseFile, "utf8"))
+    : null;
+  measure("switch-off-listeners", { base, kept: seen.kept, ours });
+  expect(seen.kept).toEqual([]);
+  if (base?.held) expect(ours.held).toEqual(base.held);
+});
+
 /** Run once against the release line's build with HOME_BASE_PHASE=base (it
  *  keeps what it sees), then against this build, which compares. */
 const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
@@ -3122,8 +3290,15 @@ async function bootOff(
   {
     count = false,
     lists,
+    on = false,
     waiting = WAITING,
-  }: { count?: boolean; lists?: Lists; waiting?: object } = {},
+  }: {
+    count?: boolean;
+    lists?: Lists;
+    /** Home's switch on (WP-69: the chat's renders with it on). */
+    on?: boolean;
+    waiting?: object;
+  } = {},
 ) {
   const context = await browser.newContext({
     colorScheme: "dark",
@@ -3145,10 +3320,11 @@ async function bootOff(
     ...waiting,
   });
   await page.addInitScript(
-    ({ fixture, key }) => {
+    ({ fixture, key, on }) => {
       const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
       overrides["shell-frame"] = true;
-      delete overrides["home-base"];
+      if (on) overrides["home-base"] = true;
+      else delete overrides["home-base"];
       localStorage.setItem(key, JSON.stringify(overrides));
       localStorage.setItem("buzz-theme", "vitesse-black");
       localStorage.setItem("buzz-follow-system", "false");
@@ -3156,7 +3332,7 @@ async function bootOff(
         window as Window & { __BUZZ_E2E_HARNESS_DASHBOARD__?: unknown }
       ).__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
     },
-    { fixture: harness(), key: FEATURE_OVERRIDES_STORAGE_KEY },
+    { fixture: harness(), key: FEATURE_OVERRIDES_STORAGE_KEY, on },
   );
   await expect(async () => {
     await page.goto(`/#${hash}`);
@@ -3951,4 +4127,895 @@ test("WP-68 round 3: a task list not answered eight seconds after Home opened is
   });
   expect(errors).toEqual([]);
   await context.close();
+});
+
+/* ── WP-69: while you were away ──────────────────────────────────────── */
+
+/** A third task, Atlas's, working beside Luca's: two that can end while he
+ *  is away. */
+function awayFixture(): HarnessDashboardFixture {
+  const fixture = harness();
+  const [working] = fixture.tasks;
+  fixture.tasks.splice(1, 0, {
+    ...working,
+    residentPubkey: ATLAS,
+    runtimeFamily: "codex",
+    startedAt: ago(20),
+    summary: "Check the landing copy",
+    taskId: "home-task-landing",
+    updatedAt: ago(2),
+  });
+  return fixture;
+}
+
+/** He does something in Polyphonic: the pointer moves (each time to a new
+ *  place, so it is a move). When it happened, on the page's clock. */
+let moves = 0;
+async function input(page: Page) {
+  moves += 1;
+  await page.mouse.move(600 + (moves % 7) * 9, 120 + (moves % 5) * 7);
+  return page.evaluate(() => Date.now());
+}
+
+/** Minutes pass with nothing done: the clock jumps, and what was due runs
+ *  once. */
+const idle = (page: Page, minutes: number) =>
+  page.clock.fastForward(minutes * 60_000);
+
+/** One of the fixture's tasks ends, as the backend says so: in its list
+ *  and in its own news. When it ended. */
+const endTask = (
+  page: Page,
+  taskId: string,
+  state: "failed" | "stopped" | "succeeded",
+  /** When it ended, if not now: its record as the backend keeps it. */
+  when?: number,
+) =>
+  page.evaluate(
+    ({ state, taskId, when }) => {
+      const w = window as Window & {
+        __BUZZ_E2E_EMIT_TAURI_EVENT__?: (
+          event: string,
+          payload: unknown,
+        ) => void;
+        __BUZZ_E2E_HARNESS_DASHBOARD__?: HarnessDashboardFixture;
+      };
+      const task = w.__BUZZ_E2E_HARNESS_DASHBOARD__?.tasks.find(
+        (each) => each.taskId === taskId,
+      );
+      if (!task) throw new Error(`No task ${taskId}.`);
+      const at = new Date(when ?? Date.now()).toISOString();
+      Object.assign(task, {
+        completedAt: at,
+        currentStep: null,
+        error: state === "failed" ? "The copy check could not finish." : null,
+        state,
+        updatedAt: at,
+      });
+      w.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+        "luca://runtime-task",
+        structuredClone(task),
+      );
+      return Date.parse(at);
+    },
+    { state, taskId, when },
+  );
+
+/** An agent signs something: a message in a room. When, to the second. */
+const sign = (page: Page, pubkey: string, content: string, room = "design") =>
+  page.evaluate(
+    ({ content, pubkey, room }) => {
+      const createdAt = Math.floor(Date.now() / 1000);
+      (
+        window as Window & {
+          __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => unknown;
+        }
+      ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+        channelName: room,
+        content,
+        createdAt,
+        kind: 9,
+        pubkey,
+      });
+      return createdAt * 1000;
+    },
+    { content, pubkey, room },
+  );
+
+/** Goes somewhere without a click: the address changes, nothing is done. */
+const goTo = (page: Page, hash: string) =>
+  page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, hash);
+
+/** A time as Home says it, on this Mac's clock: "7:32 pm". */
+const clockText = (at: number) =>
+  new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+    .format(at)
+    .toLowerCase();
+
+/** Spaces as spaces: a time's own narrow space is read as one. */
+const plain = (words: string) => words.replace(/\s+/g, " ").trim();
+
+/** While you were away, as drawn: its heading, its rows, what follows them;
+ *  null when it is not there. */
+const awaySection = (page: Page) =>
+  page.evaluate(() => {
+    const section = document.querySelector(
+      "[data-testid='home-base'] [data-part='away']",
+    );
+    if (!section) return null;
+    const text = (el: Element | null) =>
+      el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    return {
+      heading: text(section.querySelector("h2")),
+      rows: [...section.querySelectorAll(":scope > ul > li")].map((row) => ({
+        about: row.querySelector(".pf-home-base-rest")
+          ? text(row.querySelector(".pf-home-base-rest"))
+          : null,
+        key:
+          row.querySelector<HTMLElement>("[data-agent-key]")?.dataset
+            .agentKey ?? null,
+        kind: (row as HTMLElement).dataset.away ?? null,
+        name: row.querySelector("button")?.getAttribute("aria-label") ?? "",
+        sentence: text(row.querySelector(".pf-home-base-lead")),
+        time: text(row.querySelector(".pf-home-base-time")),
+      })),
+      more: [...section.querySelectorAll(":scope > :not(h2):not(ul)")].map(
+        text,
+      ),
+    };
+  });
+
+const labels = async (page: Page) =>
+  (await read(page)).sections.map((section) => section.label);
+
+/** Where every section and every row of Home stands. */
+const placesOnHome = (page: Page) =>
+  page.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        "[data-testid='home-base'] .pf-home-base-section, [data-testid='home-base'] .pf-home-base-section > ul > li",
+      ),
+    ].map((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y, width, height].map((n) => Math.round(n * 10) / 10);
+    }),
+  );
+
+/**
+ * The story of case 2: on Home at the start, he does something two minutes
+ * in, then goes to a chat; ten minutes later he is away; while he is away
+ * Luca finishes Mapping the app, Atlas cannot finish Check the landing copy
+ * and Wren posts in #design; at thirty minutes he is back, in the chat, and
+ * then opens Home. What happened when.
+ */
+async function awayAndBack(page: Page) {
+  await idle(page, 2);
+  const here = await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await expect(page.getByTestId("home-base")).toHaveCount(0);
+  await idle(page, 12);
+  const mapped = await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 5);
+  const landing = await endTask(page, "home-task-landing", "failed");
+  await idle(page, 3);
+  const said = await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 8);
+  const back = await input(page);
+  await goTo(page, "/dashboard");
+  await expect(page.getByTestId("home-base")).toBeVisible();
+  return { back, here, landing, mapped, said };
+}
+
+const THREE = (times: Awaited<ReturnType<typeof awayAndBack>>) => [
+  {
+    kind: "record",
+    key: WREN,
+    sentence: "Wren posted a message",
+    time: clockText(times.said),
+  },
+  {
+    kind: "task",
+    key: ATLAS,
+    sentence: "Atlas could not finish Check the landing copy",
+    time: clockText(times.landing),
+  },
+  {
+    kind: "task",
+    key: LUCA,
+    sentence: "Luca finished Mapping the app",
+    time: clockText(times.mapped),
+  },
+];
+
+const shapeOf = (
+  rows: NonNullable<Awaited<ReturnType<typeof awaySection>>>["rows"],
+) =>
+  rows.map(({ key, kind, sentence, time }) => ({
+    key,
+    kind,
+    sentence,
+    time: plain(time),
+  }));
+
+test("WP-69: the first time ever there is no story, and no section", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  expect(await awaySection(page)).toBeNull();
+  // A task ends while he is here: it is not a story either.
+  await endTask(page, "home-task-mapping", "succeeded");
+  await page.waitForTimeout(1500);
+  expect(await awaySection(page)).toBeNull();
+  expect(await labels(page)).toEqual([
+    "Waiting on you",
+    "Where you left off",
+    "In motion",
+  ]);
+  const kept = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) =>
+      key.startsWith("polyphonic-home-away"),
+    ),
+  );
+  measure("wp69-first-run", { kept });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+for (const look of [
+  {
+    height: 800,
+    mode: "dark" as const,
+    still: "wp69-away-1280-dark.png",
+    width: 1280,
+  },
+  {
+    height: 800,
+    mode: "light" as const,
+    still: "wp69-away-800-light.png",
+    width: 800,
+  },
+])
+  test(`WP-69: away half an hour, two tasks end and Wren signs: three rows, newest first, since he was last here (${look.width}, ${look.mode})`, async ({
+    browser,
+  }) => {
+    const { context, errors, page } = await boot(browser, {
+      fixture: awayFixture(),
+      height: look.height,
+      mode: look.mode,
+      width: look.width,
+    });
+    await settle(page);
+    const times = await awayAndBack(page);
+    const section = page.locator("[data-part='away']");
+    await expect(section).toBeVisible({ timeout: 15_000 });
+    await expect(section.locator(":scope > ul > li")).toHaveCount(3);
+    const shown = await awaySection(page);
+    measure(`wp69-away-${look.width}-${look.mode}`, { shown, times });
+    expect(plain(shown?.heading ?? "")).toBe(
+      plain(`While you were away since ${clockText(times.here)}`),
+    );
+    expect(shapeOf(shown?.rows ?? [])).toEqual(THREE(times));
+    // Wren's row says it as All activity says it; a task's says nothing
+    // more than its sentence.
+    expect(shown?.rows[0]?.about).toContain(
+      "The Tidepool words are in the folder.",
+    );
+    expect(shown?.rows[0]?.about).toContain("design");
+    expect(shown?.more).toEqual([]);
+    // In its place: after Waiting on you, before Where you left off.
+    expect(await labels(page)).toEqual([
+      "Waiting on you",
+      plain(`While you were away since ${clockText(times.here)}`),
+      "Where you left off",
+      "In motion",
+    ]);
+    // What ended is not in motion.
+    const motion = page.getByRole("region", { name: "In motion" });
+    await expect(motion.getByText("Mapping the app")).toHaveCount(0);
+    await expect(motion.getByText("Check the landing copy")).toHaveCount(0);
+    // Screen readers hear the heading with its time.
+    await expect(
+      page.getByRole("region", { name: /^While you were away since / }),
+    ).toBeVisible();
+    // No sideways scroll.
+    const sideways = await page.evaluate(() => {
+      const scroller = document.querySelector(".pf-home-scroll");
+      return {
+        page:
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+        scroll: scroller ? scroller.scrollWidth - scroller.clientWidth : null,
+      };
+    });
+    measure(`wp69-away-sideways-${look.width}-${look.mode}`, sideways);
+    expect(sideways).toEqual({ page: 0, scroll: 0 });
+    await page.mouse.move(2, look.height - 10);
+    // The section in view, as he would scroll to it.
+    await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await waitForAnimations(page);
+    measure(
+      `wp69-still-${look.still}`,
+      await still(page, path.join(SHOTS, look.still)),
+    );
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+test("WP-69: a quick visit to a chat without seeing Home, then away again: the story keeps growing, since stays", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await idle(page, 2);
+  const here = await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  const mapped = await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 5);
+  const landing = await endTask(page, "home-task-landing", "failed");
+  await idle(page, 1);
+  const said = await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 9);
+  // Back in the chat for a minute; Home is never seen.
+  await input(page);
+  await idle(page, 1);
+  await input(page);
+  // Away again; one more thing happens.
+  await idle(page, 12);
+  const more = await sign(
+    page,
+    ATLAS,
+    "Checked every claim on the page.",
+    "engineering",
+  );
+  await idle(page, 3);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  await expect(section.locator(":scope > ul > li")).toHaveCount(4, {
+    timeout: 15_000,
+  });
+  const shown = await awaySection(page);
+  measure("wp69-quick-visit", { here, landing, mapped, more, said, shown });
+  expect(plain(shown?.heading ?? "")).toBe(
+    plain(`While you were away since ${clockText(here)}`),
+  );
+  expect(shapeOf(shown?.rows ?? [])).toEqual([
+    {
+      kind: "record",
+      key: ATLAS,
+      sentence: "Atlas posted a message",
+      time: plain(clockText(more)),
+    },
+    {
+      kind: "record",
+      key: WREN,
+      sentence: "Wren posted a message",
+      time: plain(clockText(said)),
+    },
+    {
+      kind: "task",
+      key: ATLAS,
+      sentence: "Atlas could not finish Check the landing copy",
+      time: plain(clockText(landing)),
+    },
+    {
+      kind: "task",
+      key: LUCA,
+      sentence: "Luca finished Mapping the app",
+      time: plain(clockText(mapped)),
+    },
+  ]);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: he sees Home, goes away, nothing happens: no section when he is back", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await input(page);
+  await idle(page, 12);
+  await page.waitForTimeout(500);
+  await input(page);
+  await page.waitForTimeout(1500);
+  expect(await awaySection(page)).toBeNull();
+  // Seen, then away with a story, then seen again: away once more and the
+  // story is gone.
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await expect(page.locator("[data-part='away'] > ul > li")).toHaveCount(1, {
+    timeout: 15_000,
+  });
+  await input(page);
+  await page.waitForTimeout(500);
+  await idle(page, 12);
+  await page.waitForTimeout(500);
+  await input(page);
+  await expect(page.locator("[data-part='away']")).toHaveCount(0, {
+    timeout: 15_000,
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: away with Home on screen the story is live; back, nothing moves and nothing more is added", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  const here = await input(page);
+  await idle(page, 12);
+  // Live while away: a task ends, a row comes.
+  const mapped = await endTask(page, "home-task-mapping", "succeeded");
+  const rows = page.locator("[data-part='away'] > ul > li");
+  await expect(rows).toHaveCount(1, { timeout: 15_000 });
+  // An agent signs while he is away: it comes as the record is read again.
+  await idle(page, 1);
+  const said = await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 2);
+  await expect(rows).toHaveCount(2, { timeout: 15_000 });
+  await page.waitForTimeout(1000);
+  const before = await placesOnHome(page);
+  // He comes back: nothing on the page moves.
+  await input(page);
+  await page.waitForTimeout(1500);
+  const after = await placesOnHome(page);
+  // Here, on Home, a task ends: In motion loses it, the story does not gain it.
+  const motion = page.getByRole("region", { name: "In motion" });
+  await expect(motion.getByText("Check the landing copy")).toBeVisible();
+  await endTask(page, "home-task-landing", "failed");
+  await expect(motion.getByText("Check the landing copy")).toHaveCount(0);
+  await page.waitForTimeout(1500);
+  const shown = await awaySection(page);
+  measure("wp69-live-and-fixed", { after, before, here, mapped, said, shown });
+  expect(after).toEqual(before);
+  expect(shapeOf(shown?.rows ?? [])).toEqual([
+    {
+      kind: "record",
+      key: WREN,
+      sentence: "Wren posted a message",
+      time: plain(clockText(said)),
+    },
+    {
+      kind: "task",
+      key: LUCA,
+      sentence: "Luca finished Mapping the app",
+      time: plain(clockText(mapped)),
+    },
+  ]);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: the story survives a quit and a start", async ({ browser }) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  const here = await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  const mapped = await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 3);
+  await input(page);
+  // Quit and start again, the storage kept; then Home. The mock's records
+  // live in the page and start over, so the ended task is put back as the
+  // backend keeps it, at the time it ended.
+  await page.reload();
+  await expect(page.locator("[data-shell-rail]")).toBeVisible({
+    timeout: 20_000,
+  });
+  await endTask(page, "home-task-mapping", "succeeded", mapped);
+  await goTo(page, "/dashboard");
+  const rows = page.locator("[data-part='away'] > ul > li");
+  await expect(rows).toHaveCount(1, { timeout: 15_000 });
+  const shown = await awaySection(page);
+  measure("wp69-restart", { here, mapped, shown });
+  expect(plain(shown?.heading ?? "")).toBe(
+    plain(`While you were away since ${clockText(here)}`),
+  );
+  expect(shown?.rows[0]?.sentence).toBe("Luca finished Mapping the app");
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+const BRAVO = {
+  addedAt: "2026-01-02T00:00:00.000Z",
+  id: "e2e-second-community",
+  name: "Bravo",
+  relayUrl: "ws://localhost:3001",
+};
+
+test("WP-69: a community switch never shows one community's story in another", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    colorScheme: "dark",
+    deviceScaleFactor: 1,
+    reducedMotion: "reduce",
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.clock.install({ time: CLOCK });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  await installMockBridge(page, {
+    managedAgents: AGENTS.map((agent) => ({ ...agent })),
+    ...WAITING,
+  });
+  await page.addInitScript(
+    ({ bravo, fixture, key }) => {
+      const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
+      overrides["shell-frame"] = true;
+      overrides["home-base"] = true;
+      localStorage.setItem(key, JSON.stringify(overrides));
+      localStorage.setItem("buzz-theme", "vitesse-black");
+      localStorage.setItem("buzz-follow-system", "false");
+      const list = JSON.parse(localStorage.getItem("buzz-communities") ?? "[]");
+      if (!list.some((each: { id: string }) => each.id === bravo.id))
+        list.push({ ...bravo, pubkey: list[0]?.pubkey });
+      localStorage.setItem("buzz-communities", JSON.stringify(list));
+      (
+        window as Window & { __BUZZ_E2E_HARNESS_DASHBOARD__?: unknown }
+      ).__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
+    },
+    {
+      bravo: BRAVO,
+      fixture: awayFixture(),
+      key: FEATURE_OVERRIDES_STORAGE_KEY,
+    },
+  );
+  // Luca's personal-home gate returns the app to the personal home after
+  // any switch; to see a switch land, the home follows the active
+  // community, as shell-avatar.spec.ts does: a test seam only.
+  await page.addInitScript(() => {
+    const getItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key: string) {
+      return getItem.call(
+        this,
+        key === "luca-personal-home-tenancy.v1"
+          ? "buzz-active-community-id"
+          : key,
+      );
+    };
+  });
+  await page.goto("/#/dashboard");
+  await expect(page.getByTestId("home-base")).toBeVisible({ timeout: 30_000 });
+  await settle(page);
+  await input(page);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  const rows = page.locator("[data-part='away'] > ul > li");
+  await expect(rows).toHaveCount(1, { timeout: 15_000 });
+  await input(page);
+  // To Bravo: its own Home has no story.
+  const avatar = page.locator('[data-testid="shell-profile-avatar-button"]');
+  await avatar.click();
+  await page.getByTestId(`shell-community-switch-${BRAVO.id}`).click();
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => localStorage.getItem("buzz-active-community-id")),
+      { timeout: 20_000 },
+    )
+    .toBe(BRAVO.id);
+  await goTo(page, "/dashboard");
+  await expect(page.getByTestId("home-base")).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(2000);
+  const inBravo = await awaySection(page);
+  // And back: the first community's story is its own still.
+  await avatar.click();
+  await page
+    .getByTestId("shell-community-switch-e2e-default-community")
+    .click();
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => localStorage.getItem("buzz-active-community-id")),
+      { timeout: 20_000 },
+    )
+    .toBe("e2e-default-community");
+  await goTo(page, "/dashboard");
+  await expect(rows).toHaveCount(1, { timeout: 30_000 });
+  const kept = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) =>
+      key.startsWith("polyphonic-home-away"),
+    ),
+  );
+  measure("wp69-community-switch", { inBravo, kept });
+  expect(inBravo).toBeNull();
+  expect(kept.length).toBe(2);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: a record that fails says so in the section's place, and Try again brings the rows", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fail: ["list_all_runtime_tasks"],
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  const here = await input(page);
+  await idle(page, 12);
+  const said = await sign(page, WREN, "The Tidepool words are in the folder.");
+  await idle(page, 2);
+  await input(page);
+  const section = page.locator("[data-part='away']");
+  const line = section.locator(".pf-home-base-failed");
+  await expect(line).toHaveText(
+    "What happened while you were away could not be loaded. Try again",
+    { timeout: 15_000 },
+  );
+  // Never a part of the story as if it were all of it.
+  await expect(section.locator(":scope > ul > li")).toHaveCount(0);
+  await answerNow(page, ["list_all_runtime_tasks"]);
+  const focus = await tryAgain(page, line);
+  await expect(section.locator(":scope > ul > li")).toHaveCount(1);
+  const shown = await awaySection(page);
+  measure("wp69-failed-then-try-again", { focus, here, said, shown });
+  expect(shown?.rows[0]?.sentence).toBe("Wren posted a message");
+  expect(focus.later.section).toBe("While you were away");
+  expect(focus.later.row).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: a record silent for eight seconds is shown as not loaded, and its rows replace the line when it answers", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+    hold: {},
+  });
+  await settle(page);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 2);
+  await input(page);
+  // The agents behind the signed record stop answering; Home opens.
+  await page.evaluate(() => {
+    (
+      window as Window & { __LISTS__?: { keep: (command: string) => void } }
+    ).__LISTS__?.keep("list_managed_agents");
+  });
+  // Its answer is forgotten: the read starts again and is kept waiting
+  // (not awaited, as it never answers until let).
+  await page.evaluate(() => {
+    void (
+      window as Window & {
+        __BUZZ_E2E_QUERY_CLIENT__?: {
+          resetQueries: (input: { queryKey: string[] }) => Promise<void>;
+        };
+      }
+    ).__BUZZ_E2E_QUERY_CLIENT__?.resetQueries({ queryKey: ["managed-agents"] });
+  });
+  const opened = await page.evaluate(() => performance.now());
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  const line = section.locator(".pf-home-base-failed");
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  const lineAt = await page.evaluate(() => performance.now());
+  await expect(section.locator(":scope > ul > li")).toHaveCount(0);
+  await answerNow(page, ["list_managed_agents"]);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(section.locator(":scope > ul > li")).toHaveCount(1);
+  measure("wp69-silent", { after: lineAt - opened });
+  expect(lineAt - opened).toBeGreaterThanOrEqual(7900);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: seven things: five rows and `and 2 more`, which opens All activity", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await input(page);
+  await goTo(page, `/channels/${GENERAL}`);
+  await idle(page, 12);
+  await endTask(page, "home-task-mapping", "succeeded");
+  await idle(page, 1);
+  await endTask(page, "home-task-landing", "stopped");
+  for (const [index, [who, words, room]] of [
+    [WREN, "The Tidepool words are in the folder.", "design"],
+    [ATLAS, "Checked every claim on the page.", "engineering"],
+    [LUCA, "The release notes are drafted.", "general"],
+    [WREN, "Two more screens are ready to look at.", "design"],
+    [ATLAS, "The images are a third of the size now.", "engineering"],
+  ].entries()) {
+    await idle(page, 1 + index);
+    await sign(page, who, words, room);
+  }
+  await idle(page, 2);
+  await input(page);
+  await goTo(page, "/dashboard");
+  const section = page.locator("[data-part='away']");
+  await expect(section.locator(":scope > ul > li")).toHaveCount(5, {
+    timeout: 15_000,
+  });
+  const shown = await awaySection(page);
+  measure("wp69-seven", shown);
+  expect(shown?.more).toEqual(["and 2 more"]);
+  expect(shown?.rows.map((row) => row.sentence)).toEqual([
+    "Atlas posted a message",
+    "Wren posted a message",
+    "Luca posted a message",
+    "Atlas posted a message",
+    "Wren posted a message",
+  ]);
+  await page.mouse.move(2, 790);
+  await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await waitForAnimations(page);
+  measure(
+    "wp69-still-more",
+    await still(page, path.join(SHOTS, "wp69-away-more-1280-dark.png")),
+  );
+  await section.getByRole("button", { name: "and 2 more" }).click();
+  await expect(page.getByTestId("all-activity-card")).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: a row opens its thing: a task where All work opens it, a signed item where All activity does", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fixture: awayFixture(),
+  });
+  await settle(page);
+  await awayAndBack(page);
+  const rows = page.locator("[data-part='away'] > ul > li");
+  await expect(rows).toHaveCount(3, { timeout: 15_000 });
+  await rows.nth(2).getByRole("button").click();
+  await expect
+    .poll(() => page.evaluate(() => window.location.hash))
+    .toContain("task=home-task-mapping");
+  const task = await page.evaluate(() => window.location.hash);
+  await goTo(page, "/dashboard");
+  await expect(rows).toHaveCount(3, { timeout: 15_000 });
+  await rows.nth(0).getByRole("button").click();
+  await expect
+    .poll(() => page.evaluate(() => window.location.hash))
+    .toContain("/channels/");
+  const record = await page.evaluate(() => window.location.hash);
+  measure("wp69-opens", { record, task });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-69: the keyboard walk, the widths, light and dark, and the inks of the time and the second line", async ({
+  browser,
+}) => {
+  const seen: Record<string, unknown> = {};
+  for (const mode of ["dark", "light"] as const)
+    for (const width of [1280, 900, 800]) {
+      const { context, errors, page } = await boot(browser, {
+        fixture: awayFixture(),
+        mode,
+        width,
+      });
+      await settle(page);
+      await awayAndBack(page);
+      await expect(page.locator("[data-part='away'] > ul > li")).toHaveCount(
+        3,
+        { timeout: 15_000 },
+      );
+      const measured = await page.evaluate(() => {
+        const rgb = (value: string) =>
+          (value.match(/[\d.]+/g) ?? []).map(Number);
+        const luminance = (channels: number[]) =>
+          channels
+            .slice(0, 3)
+            .map((value) => {
+              const channel = value / 255;
+              return channel <= 0.04045
+                ? channel / 12.92
+                : ((channel + 0.055) / 1.055) ** 2.4;
+            })
+            .reduce(
+              (total, value, index) =>
+                total + value * [0.2126, 0.7152, 0.0722][index],
+              0,
+            );
+        const ratio = (a: string, b: string) => {
+          const x = luminance(rgb(a));
+          const y = luminance(rgb(b));
+          return (
+            Math.round(
+              ((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)) * 100,
+            ) / 100
+          );
+        };
+        const ground = getComputedStyle(
+          document.querySelector(".pf-dashboard") as Element,
+        ).backgroundColor;
+        const colour = (selector: string) => {
+          const el = document.querySelector(
+            `[data-testid='home-base'] [data-part='away'] ${selector}`,
+          );
+          return el ? getComputedStyle(el).color : ground;
+        };
+        const scroller = document.querySelector(".pf-home-scroll");
+        const about = document.querySelector(
+          "[data-part='away'] .pf-home-base-rest",
+        ) as HTMLElement | null;
+        const style = about ? getComputedStyle(about) : null;
+        return {
+          about: ratio(colour(".pf-home-base-rest"), ground),
+          aboutCut: style
+            ? `${style.whiteSpace} ${style.textOverflow} ${style.display}`
+            : null,
+          figures: getComputedStyle(
+            document.querySelector(
+              "[data-part='away'] .pf-home-base-time",
+            ) as Element,
+          ).fontVariantNumeric,
+          sentence: ratio(colour(".pf-home-base-lead"), ground),
+          sideways: {
+            page:
+              document.documentElement.scrollWidth -
+              document.documentElement.clientWidth,
+            scroll: scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+          },
+          since: ratio(colour("h2 > span"), ground),
+          time: ratio(colour(".pf-home-base-time"), ground),
+        };
+      });
+      seen[`${mode}-${width}`] = measured;
+      expect(measured.sideways).toEqual({ page: 0, scroll: 0 });
+      expect(measured.aboutCut).toBe("nowrap ellipsis block");
+      if (mode === "dark" && width === 1280) {
+        // Every stop in the column, in order, by what it says.
+        await page.locator(".pf-home-base-day").click();
+        const order: string[] = [];
+        for (let step = 0; step < 40; step += 1) {
+          await page.keyboard.press("Tab");
+          const stop = await page.evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            if (!el?.closest("[data-testid='home-base']")) return null;
+            const part =
+              el.closest<HTMLElement>("[data-part]")?.dataset.part ?? "top";
+            return `${part}: ${
+              el.getAttribute("aria-label") ??
+              el.textContent?.replace(/\s+/g, " ").trim() ??
+              ""
+            }`;
+          });
+          if (stop === null) break;
+          order.push(stop);
+        }
+        seen.order = order;
+        const parts = order.map((stop) => stop.split(":")[0]);
+        const firstAway = parts.indexOf("away");
+        expect(firstAway).toBeGreaterThan(parts.lastIndexOf("waiting"));
+        expect(parts.lastIndexOf("away")).toBeLessThan(
+          parts.indexOf("left-off"),
+        );
+        expect(parts.filter((part) => part === "away")).toHaveLength(3);
+      }
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  measure("wp69-walk-widths-inks", seen);
 });
