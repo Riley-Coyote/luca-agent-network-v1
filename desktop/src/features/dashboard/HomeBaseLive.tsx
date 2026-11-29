@@ -1,6 +1,5 @@
 import * as React from "react";
-import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import type { UseQueryResult } from "@tanstack/react-query";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { useAskFocusHandoff } from "@/app/shell/placeRails/ManagedAsks";
@@ -8,11 +7,9 @@ import {
   NeedsYouAsk,
   useNeedsYouItems,
 } from "@/app/shell/placeRails/NeedsYouCard";
-import {
-  mergeRuntimeTasks,
-  runtimeTaskAction,
-} from "@/features/capabilities/lib/runtimeTaskPresentation";
+import { runtimeTaskAction } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { ALL_RUNTIME_TASKS_KEY } from "@/features/capabilities/useAllRuntimeTasks";
+import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
@@ -31,10 +28,7 @@ import type {
   HarnessRuntimeFamily,
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
-import {
-  cancelRuntimeTask,
-  type RuntimeTaskProjection,
-} from "@/shared/api/tauriRuntimeTasks";
+import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { dashboardTaskInMotion } from "./DashboardSections";
 import {
   HARNESS_NAMES,
@@ -483,6 +477,10 @@ function LeftOff({
   );
 }
 
+/** Where a task stopped from Home keeps its receipt: the list of all tasks
+ *  Home reads. */
+const allTasks = () => ALL_RUNTIME_TASKS_KEY;
+
 /** In motion: the tasks Work in motion reads, at most five, each with Stop
  *  where the task card offers it, stopping as the card stops; then how many
  *  more, which opens All work. */
@@ -499,39 +497,7 @@ function Motion({
   onAllWork: () => void;
   openTask: (task: RuntimeTaskProjection) => void;
 }) {
-  const queryClient = useQueryClient();
-  const inFlight = React.useRef(new Set<string>());
-  const [stopping, setStopping] = React.useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const stop = async (task: RuntimeTaskProjection) => {
-    if (inFlight.current.has(task.taskId)) return;
-    inFlight.current.add(task.taskId);
-    setStopping(new Set(inFlight.current));
-    try {
-      const updated = await cancelRuntimeTask(task.taskId);
-      if (
-        updated.taskId !== task.taskId ||
-        updated.conversationId !== task.conversationId
-      )
-        throw new Error("The task stop receipt could not be verified.");
-      queryClient.setQueryData<RuntimeTaskProjection[]>(
-        ALL_RUNTIME_TASKS_KEY,
-        (current = []) => mergeRuntimeTasks(current, [updated]),
-      );
-    } catch (cause) {
-      toast.error(
-        cause instanceof Error
-          ? cause.message
-          : typeof cause === "string"
-            ? cause
-            : "The task could not be stopped. Its outcome is unchanged.",
-      );
-    } finally {
-      inFlight.current.delete(task.taskId);
-      setStopping(new Set(inFlight.current));
-    }
-  };
+  const { stop, stopping } = useStopRuntimeTask(allTasks);
   if (moving.length === 0 && !failed) return null;
   return (
     <Section
@@ -582,7 +548,7 @@ function Motion({
                   aria-label={`Stop ${task.summary} in ${harness}`}
                   className="pf-home-base-quiet"
                   disabled={stopping.has(task.taskId)}
-                  onClick={() => void stop(task)}
+                  onClick={() => stop(task)}
                   type="button"
                 >
                   Stop
