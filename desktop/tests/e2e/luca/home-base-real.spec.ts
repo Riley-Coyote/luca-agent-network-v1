@@ -5452,6 +5452,10 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
         plain(`While you were away since ${clockText(here)}`),
       );
       await page.mouse.move(2, 790);
+      // The section at rest: no name left focused by the keys above.
+      await page.evaluate(() =>
+        (document.activeElement as HTMLElement)?.blur(),
+      );
       await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await waitForAnimations(page);
       measure(
