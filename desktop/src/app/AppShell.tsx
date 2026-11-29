@@ -30,6 +30,8 @@ import { shellFrameLipName } from "@/app/shell/placeRails/PlaceLipName";
 import { ShellPlacesColumn } from "@/app/shell/ShellPlacesColumn";
 import { useSettingsClose } from "@/app/shell/useSettingsClose";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
+import { getOverrides } from "@/shared/features";
+import { resolveHomeBaseEnabled } from "@/shared/features/homeBase";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { preloadPrimaryNavigationSurfaces } from "@/app/navigation/preloadPrimarySurfaces";
 import { useBackForwardControls } from "@/app/navigation/useBackForwardControls";
@@ -39,6 +41,7 @@ import { useMarkAsReadShortcuts } from "@/app/useMarkAsReadShortcuts";
 import { useSettingsShortcuts } from "@/app/useSettingsShortcuts";
 import { useAppShellDesktopNotifications } from "@/app/useAppShellDesktopNotifications";
 import { useAppShellLifecycleEffects } from "@/app/useAppShellLifecycleEffects";
+import { HomeAwayWatch } from "@/features/dashboard/HomeAwayWatch";
 import { useThreadActivityFeedItems } from "@/app/useThreadActivityFeedItems";
 import { useTauriWindowDrag } from "@/app/useTauriWindowDrag";
 import { useWebviewZoomShortcuts } from "@/app/useWebviewZoomShortcuts";
@@ -278,6 +281,9 @@ export function AppShell() {
   // The shell's frame (SHELL_SPEC.md), a preview feature: the lip, the places
   // column and two cards. Off, everything below is as it was.
   const shellFrame = useShellFrameEnabled();
+  // Home's switch, read as the shell's frame is: this shell already draws
+  // again whenever a switch changes, so it adds no listener of its own.
+  const homeAwayOn = resolveHomeBaseEnabled(getOverrides());
   useShellFrameRootAttribute(shellFrame);
   const { selectedChannelId, selectedView } = React.useMemo(
     () =>
@@ -1505,6 +1511,7 @@ export function AppShell() {
                         <RepositoryConnectionProposalDialog
                           ownerPubkey={identityQuery.data?.pubkey}
                         />
+                        {homeAwayOn ? <HomeAwayWatch main /> : null}
                         <AppShellOverlays
                           activeChannel={managedChannel}
                           browseDialogType={browseDialogType}

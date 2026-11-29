@@ -37,6 +37,7 @@ import { resetFailedSendRetryState } from "@/features/messages/lib/failedSendRet
 import { resetRuntimeSessionContextHandoff } from "@/features/runtime-sessions/runtimeSessionHandoff";
 import { resetShellStatus } from "@/app/shell/shellStatus";
 import { resetMnemosPlace } from "@/features/mnemos/placeStore";
+import { resetHomeAway } from "@/features/dashboard/homeAway";
 
 import {
   initFirstCommunity,
@@ -79,6 +80,7 @@ function resetCommunityState(): void {
   resetMindVisits();
   resetMindPageTitle();
   resetMnemosPlace();
+  resetHomeAway();
 }
 
 type CommunityInitResult =
