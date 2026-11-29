@@ -12,6 +12,20 @@ import type {
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import {
+  KIND_FORUM_COMMENT,
+  KIND_FORUM_POST,
+  KIND_GIT_ISSUE,
+  KIND_GIT_PATCH,
+  KIND_GIT_PULL_REQUEST,
+  KIND_GIT_STATUS_CLOSED,
+  KIND_GIT_STATUS_MERGED,
+  KIND_GIT_STATUS_OPEN,
+  KIND_JOB_ERROR,
+  KIND_JOB_RESULT,
+  KIND_STREAM_MESSAGE,
+  KIND_STREAM_MESSAGE_V2,
+} from "@/shared/constants/kinds";
 import type { ListStanding } from "@/shared/lib/listStanding";
 
 /**
@@ -341,13 +355,25 @@ export function homeBaseSince(since: number, now: number): string {
   return `since ${homeBaseWhen(since, now)}`;
 }
 
+/** A task's title cut this long, as All activity cuts what it names. */
+const TITLE_MAX = 96;
+
+/** A task's title in curly quotes, as Waiting on you quotes a name; a long
+ *  one is cut with an ellipsis inside the quotes. */
+function quoted(title: string) {
+  const words = title.trim();
+  const cut =
+    words.length <= TITLE_MAX ? words : `${words.slice(0, TITLE_MAX - 1)}…`;
+  return `“${cut}”`;
+}
+
 /** A task's ending in words, by who ran it: finished, could not finish (it
  *  failed or was cut short), or was stopped; null while it has not ended. */
 export function homeBaseTaskEnded(
   task: Pick<RuntimeTaskProjection, "state" | "summary">,
   name: string,
 ): string | null {
-  const title = task.summary.trim();
+  const title = quoted(task.summary);
   switch (task.state) {
     case "succeeded":
       return `${name} finished ${title}`;
@@ -361,11 +387,47 @@ export function homeBaseTaskEnded(
   }
 }
 
-/** A signed item as All activity says it, by its own key. */
-export type HomeBaseAwayLine = ActivityRecordLine & { key: string };
+/** Signed items that are a piece of work changing state (WP-69 round 2):
+ *  each is a row. */
+const AWAY_WORK: ReadonlySet<number> = new Set([
+  KIND_GIT_PATCH,
+  KIND_GIT_PULL_REQUEST,
+  KIND_GIT_ISSUE,
+  KIND_GIT_STATUS_OPEN,
+  KIND_GIT_STATUS_MERGED,
+  KIND_GIT_STATUS_CLOSED,
+  KIND_FORUM_POST,
+  KIND_JOB_RESULT,
+  KIND_JOB_ERROR,
+]);
+
+/** Signed items that are talk: counted in one line, never listed. */
+const AWAY_TALK: ReadonlySet<number> = new Set([
+  KIND_STREAM_MESSAGE,
+  KIND_STREAM_MESSAGE_V2,
+  KIND_FORUM_COMMENT,
+]);
+
+/** What a signed item is to the story: work (a row), talk (counted), or
+ *  nothing (an edit, a reaction, a deletion, an accepted job, a kind All
+ *  activity can only name by its number). */
+export function homeBaseAwayKind(kind: number): "work" | "talk" | null {
+  if (AWAY_WORK.has(kind)) return "work";
+  if (AWAY_TALK.has(kind)) return "talk";
+  return null;
+}
+
+/** A signed item as All activity says it, by its own key, with its kind and
+ *  its room (null without one; a room's name is empty while unknown). */
+export type HomeBaseAwayLine = ActivityRecordLine & {
+  key: string;
+  kind: number;
+  room: { id: string; name: string } | null;
+};
 
 /** One thing that happened while he was away: a task that ended, or a
- *  signed item; the agent's key, its sentence, and the one line under it. */
+ *  signed piece of work; the agent's key, its sentence, and the one line
+ *  under it. */
 export type HomeBaseAwayRow = {
   key: string;
   at: number;
@@ -377,13 +439,28 @@ export type HomeBaseAwayRow = {
   | { kind: "record"; line: HomeBaseAwayLine }
 );
 
+/** A room the messages line names, which opens it. */
+export type HomeBaseAwayRoom = { id: string; name: string };
+
+/** What was said while he was away: how many messages, the rooms it names
+ *  (three at most, newest first) and how many more rooms there were. */
+export type HomeBaseAwayTalk = {
+  count: number;
+  rooms: HomeBaseAwayRoom[];
+  moreRooms: number;
+};
+
+/** The rooms the messages line names at most. */
+const ROOMS_NAMED = 3;
+
 /**
- * While you were away (WP-69): each task that ended, and each signed item
- * that is not his own, after `since` and, once he is back, no later than
- * `until` (`null` while he is away: the story is open); newest first. A task
- * stands for itself; All activity's own lines about tasks are not read here,
- * only its signed items. Nothing still running and nothing waiting on him is
- * ever one: a task that has not ended has no ending to tell.
+ * While you were away (WP-69, round 2): each task that ended and each signed
+ * piece of work, as rows; and the talk, counted. Only what is not his own,
+ * after `since` and, once he is back, no later than `until` (`null` while he
+ * is away: the story is open). Rows newest first. A task stands for itself;
+ * All activity's own lines about tasks are not read here, only its signed
+ * items. Nothing still running and nothing waiting on him is ever one: a
+ * task that has not ended has no ending to tell.
  */
 export function homeBaseAway({
   lines,
@@ -399,7 +476,7 @@ export function homeBaseAway({
   since: number;
   tasks: readonly RuntimeTaskProjection[];
   until: number | null;
-}): HomeBaseAwayRow[] {
+}): { rows: HomeBaseAwayRow[]; talk: HomeBaseAwayTalk } {
   const within = (at: number) =>
     Number.isFinite(at) && at > since && (until === null || at <= until);
   const rows: HomeBaseAwayRow[] = [];
@@ -418,8 +495,12 @@ export function homeBaseAway({
       who,
     });
   }
+  const said: HomeBaseAwayLine[] = [];
   for (const line of lines) {
     if (!within(line.at) || line.author === owner?.toLowerCase()) continue;
+    const kind = homeBaseAwayKind(line.kind);
+    if (kind === "talk") said.push(line);
+    if (kind !== "work") continue;
     rows.push({
       about: line.summary ?? null,
       at: line.at,
@@ -430,5 +511,49 @@ export function homeBaseAway({
       who: line.author,
     });
   }
-  return rows.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+  // The rooms by their newest message; a room with no name is counted in
+  // the number and named nowhere.
+  const rooms: HomeBaseAwayRoom[] = [];
+  for (const line of [...said].sort(
+    (a, b) => b.at - a.at || a.key.localeCompare(b.key),
+  )) {
+    const room = line.room;
+    if (!room?.name || rooms.some((known) => known.id === room.id)) continue;
+    rooms.push({ id: room.id, name: room.name });
+  }
+  return {
+    rows: rows.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)),
+    talk: {
+      count: said.length,
+      moreRooms: Math.max(0, rooms.length - ROOMS_NAMED),
+      rooms: rooms.slice(0, ROOMS_NAMED),
+    },
+  };
+}
+
+/**
+ * The messages line in its parts, the rooms as themselves so each can open:
+ * `5 messages in design, engineering and general`; `1 message in design`;
+ * `9 messages in a, b, c and 2 more rooms`; `5 messages` when no room can
+ * be named. Null when nothing was said.
+ */
+export function homeBaseTalkLine(
+  talk: HomeBaseAwayTalk,
+): (string | HomeBaseAwayRoom)[] | null {
+  if (talk.count === 0) return null;
+  const parts: (string | HomeBaseAwayRoom)[] = [
+    `${talk.count} ${talk.count === 1 ? "message" : "messages"}`,
+  ];
+  if (talk.rooms.length === 0) return parts;
+  const named: (string | HomeBaseAwayRoom)[] = [...talk.rooms];
+  if (talk.moreRooms > 0)
+    named.push(
+      `${talk.moreRooms} more ${talk.moreRooms === 1 ? "room" : "rooms"}`,
+    );
+  parts.push(" in ");
+  named.forEach((item, at) => {
+    if (at > 0) parts.push(at === named.length - 1 ? " and " : ", ");
+    parts.push(item);
+  });
+  return parts;
 }

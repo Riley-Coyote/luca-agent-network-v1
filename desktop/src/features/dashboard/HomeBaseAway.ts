@@ -131,12 +131,16 @@ export function useHomeAway({
   );
   const since = story?.since ?? 0;
   const until = story && !story.away ? story.backAt : null;
-  const rows = React.useMemo(() => {
-    if (!open) return [];
+  const { rows, talk } = React.useMemo(() => {
+    if (!open) return { rows: [], talk: { count: 0, moreRooms: 0, rooms: [] } };
     const lines = records.map(
       (record): HomeBaseAwayLine => ({
         ...activityRecordLine(record, sayName, roomOf),
         key: `record:${record.event.id}`,
+        kind: record.event.kind,
+        room: record.channelId
+          ? { id: record.channelId, name: roomOf(record.channelId) }
+          : null,
       }),
     );
     return homeBaseAway({ lines, nameOf, owner, since, tasks, until });
@@ -156,7 +160,10 @@ export function useHomeAway({
     /** Reads again what could not be read; the task list by Home's own
      *  read of it. */
     retry,
+    /** Tasks that ended and signed pieces of work, newest first. */
     rows,
+    /** What was said, counted, with the rooms it was said in. */
+    talk,
     /** The section is drawn as it truly is: rows, a known nothing, or no
      *  story to tell. A line saying it could not be loaded is not a look. */
     settled: answered && !failed,

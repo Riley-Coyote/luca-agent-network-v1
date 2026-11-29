@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { buildRailHomes } from "@/features/sidebar/lib/railHomes.ts";
 import {
   homeBaseAway,
+  homeBaseAwayKind,
   homeBaseConversations,
   homeBaseDrewOn,
   homeBaseGreeting,
@@ -12,10 +13,29 @@ import {
   homeBasePlaces,
   homeBaseSentence,
   homeBaseSince,
+  homeBaseTalkLine,
   homeBaseTaskEnded,
   homeBaseWaiting,
   homeBaseWhen,
 } from "./homeBaseModel.ts";
+import {
+  KIND_DELETION,
+  KIND_FORUM_COMMENT,
+  KIND_FORUM_POST,
+  KIND_GIT_ISSUE,
+  KIND_GIT_PATCH,
+  KIND_GIT_PULL_REQUEST,
+  KIND_GIT_STATUS_CLOSED,
+  KIND_GIT_STATUS_MERGED,
+  KIND_GIT_STATUS_OPEN,
+  KIND_JOB_ACCEPTED,
+  KIND_JOB_ERROR,
+  KIND_JOB_RESULT,
+  KIND_REACTION,
+  KIND_STREAM_MESSAGE,
+  KIND_STREAM_MESSAGE_EDIT,
+  KIND_STREAM_MESSAGE_V2,
+} from "@/shared/constants/kinds.ts";
 
 describe("homeBaseGreeting", () => {
   it("says the hour's word from 5:00, 12:00 and 17:00", () => {
@@ -500,26 +520,73 @@ describe("homeBaseSince and homeBaseWhen", () => {
 });
 
 describe("homeBaseTaskEnded", () => {
-  it("says each ending in its own words", () => {
+  it("says each ending in its own words, the title in curly quotes", () => {
     const task = (state) => ({ state, summary: " Mapping the app " });
     assert.equal(
       homeBaseTaskEnded(task("succeeded"), "Luca"),
-      "Luca finished Mapping the app",
+      "Luca finished “Mapping the app”",
     );
     assert.equal(
       homeBaseTaskEnded(task("failed"), "Luca"),
-      "Luca could not finish Mapping the app",
+      "Luca could not finish “Mapping the app”",
     );
     assert.equal(
       homeBaseTaskEnded(task("interrupted"), "Luca"),
-      "Luca could not finish Mapping the app",
+      "Luca could not finish “Mapping the app”",
     );
     assert.equal(
       homeBaseTaskEnded(task("stopped"), "Luca"),
-      "Mapping the app was stopped",
+      "“Mapping the app” was stopped",
     );
     for (const state of ["queued", "active", "stopping", "awaiting_native"])
       assert.equal(homeBaseTaskEnded(task(state), "Luca"), null);
+  });
+
+  it("keeps a quote mark inside the title, and cuts a long one inside the quotes", () => {
+    assert.equal(
+      homeBaseTaskEnded(
+        { state: "succeeded", summary: 'Fix the "Run" button' },
+        "Atlas",
+      ),
+      'Atlas finished “Fix the "Run" button”',
+    );
+    const long = "word ".repeat(40).trim();
+    const said = homeBaseTaskEnded(
+      { state: "succeeded", summary: long },
+      "Atlas",
+    );
+    assert.equal(said, `Atlas finished “${long.slice(0, 95)}…”`);
+  });
+});
+
+describe("homeBaseAwayKind", () => {
+  it("rows for work changing state, a count for talk, nothing for the rest", () => {
+    for (const kind of [
+      KIND_GIT_PATCH,
+      KIND_GIT_PULL_REQUEST,
+      KIND_GIT_ISSUE,
+      KIND_GIT_STATUS_OPEN,
+      KIND_GIT_STATUS_MERGED,
+      KIND_GIT_STATUS_CLOSED,
+      KIND_FORUM_POST,
+      KIND_JOB_RESULT,
+      KIND_JOB_ERROR,
+    ])
+      assert.equal(homeBaseAwayKind(kind), "work", `kind ${kind}`);
+    for (const kind of [
+      KIND_STREAM_MESSAGE,
+      KIND_STREAM_MESSAGE_V2,
+      KIND_FORUM_COMMENT,
+    ])
+      assert.equal(homeBaseAwayKind(kind), "talk", `kind ${kind}`);
+    for (const kind of [
+      KIND_STREAM_MESSAGE_EDIT,
+      KIND_REACTION,
+      KIND_DELETION,
+      KIND_JOB_ACCEPTED,
+      31_999,
+    ])
+      assert.equal(homeBaseAwayKind(kind), null, `kind ${kind}`);
   });
 });
 
@@ -534,20 +601,34 @@ describe("homeBaseAway", () => {
     taskId,
     updatedAt: new Date(completedAt ?? since + 5).toISOString(),
   });
-  const line = (key, at, author = "bb") => ({
+  const pr = (key, at, author = "bb") => ({
     at,
     author,
     hit: null,
     key,
-    summary: "Said something · design",
+    kind: KIND_GIT_PULL_REQUEST,
+    room: null,
+    summary: "Smaller images · engineering",
+    title: `${author} opened a pull request`,
+  });
+  const said = (key, at, room, author = "bb", kind = KIND_STREAM_MESSAGE) => ({
+    at,
+    author,
+    hit: null,
+    key,
+    kind,
+    room,
+    summary: "Said something",
     title: `${author} posted a message`,
   });
   const names = { aa: "Luca", bb: "Wren" };
   const nameOf = (pubkey) => names[pubkey] ?? pubkey;
+  const design = { id: "r-design", name: "design" };
+  const general = { id: "r-general", name: "general" };
 
-  it("holds what ended after since, newest first, and nothing still running", () => {
-    const rows = homeBaseAway({
-      lines: [line("record:1", since + 300), line("record:old", since)],
+  it("holds the work that ended after since, newest first, and nothing still running", () => {
+    const { rows } = homeBaseAway({
+      lines: [pr("record:1", since + 300), pr("record:old", since)],
       nameOf,
       owner: null,
       since,
@@ -563,16 +644,24 @@ describe("homeBaseAway", () => {
     assert.deepEqual(
       rows.map((row) => [row.kind, row.sentence, row.who, row.about]),
       [
-        ["task", "Luca could not finish Task b", "aa", null],
-        ["record", "bb posted a message", "bb", "Said something · design"],
-        ["task", "Luca finished Task a", "aa", null],
+        ["task", "Luca could not finish “Task b”", "aa", null],
+        [
+          "record",
+          "bb opened a pull request",
+          "bb",
+          "Smaller images · engineering",
+        ],
+        ["task", "Luca finished “Task a”", "aa", null],
       ],
     );
   });
 
   it("once he is back, ends where he came back", () => {
-    const rows = homeBaseAway({
-      lines: [line("record:1", since + 300)],
+    const { rows, talk } = homeBaseAway({
+      lines: [
+        pr("record:1", since + 300),
+        said("record:2", since + 301, design),
+      ],
       nameOf,
       owner: null,
       since,
@@ -586,11 +675,15 @@ describe("homeBaseAway", () => {
       rows.map((row) => row.key),
       ["record:1", "task:a"],
     );
+    assert.equal(talk.count, 0);
   });
 
-  it("never holds his own doing", () => {
-    const rows = homeBaseAway({
-      lines: [line("record:mine", since + 300, "cc")],
+  it("never holds his own doing, nor counts his own words", () => {
+    const { rows, talk } = homeBaseAway({
+      lines: [
+        pr("record:mine", since + 300, "cc"),
+        said("record:said", since + 301, design, "cc"),
+      ],
       nameOf,
       owner: "CC",
       since,
@@ -598,5 +691,106 @@ describe("homeBaseAway", () => {
       until: null,
     });
     assert.deepEqual(rows, []);
+    assert.equal(talk.count, 0);
+  });
+
+  it("counts talk, never lists it, and leaves the rest out altogether", () => {
+    const { rows, talk } = homeBaseAway({
+      lines: [
+        said("record:1", since + 10, design),
+        said("record:2", since + 30, general),
+        said("record:3", since + 20, design, "bb", KIND_FORUM_COMMENT),
+        said("record:4", since + 40, null),
+        said("record:5", since + 50, design, "bb", KIND_STREAM_MESSAGE_EDIT),
+        said("record:6", since + 60, design, "bb", KIND_REACTION),
+        said("record:7", since + 70, design, "bb", KIND_JOB_ACCEPTED),
+        said("record:8", since + 80, design, "bb", 31_999),
+      ],
+      nameOf,
+      owner: null,
+      since,
+      tasks: [],
+      until: null,
+    });
+    assert.deepEqual(rows, []);
+    // Four said; general's newest is newer than design's.
+    assert.deepEqual(talk, {
+      count: 4,
+      moreRooms: 0,
+      rooms: [general, design],
+    });
+  });
+
+  it("names three rooms at most, newest first, and no room without a name", () => {
+    const room = (n) => ({ id: `r-${n}`, name: `room ${n}` });
+    const { talk } = homeBaseAway({
+      lines: [
+        said("record:1", since + 10, room(1)),
+        said("record:2", since + 20, room(2)),
+        said("record:3", since + 30, room(3)),
+        said("record:4", since + 40, room(4)),
+        said("record:5", since + 50, room(5)),
+        said("record:6", since + 60, { id: "r-unknown", name: "" }),
+      ],
+      nameOf,
+      owner: null,
+      since,
+      tasks: [],
+      until: null,
+    });
+    assert.deepEqual(talk, {
+      count: 6,
+      moreRooms: 2,
+      rooms: [room(5), room(4), room(3)],
+    });
+  });
+});
+
+describe("homeBaseTalkLine", () => {
+  const words = (talk) =>
+    homeBaseTalkLine(talk)
+      ?.map((part) => (typeof part === "string" ? part : `[${part.name}]`))
+      .join("") ?? null;
+  const room = (name) => ({ id: `r-${name}`, name });
+
+  it("says the count and names each room", () => {
+    assert.equal(words({ count: 0, moreRooms: 0, rooms: [] }), null);
+    assert.equal(
+      words({ count: 1, moreRooms: 0, rooms: [room("design")] }),
+      "1 message in [design]",
+    );
+    assert.equal(
+      words({
+        count: 2,
+        moreRooms: 0,
+        rooms: [room("design"), room("general")],
+      }),
+      "2 messages in [design] and [general]",
+    );
+    assert.equal(
+      words({
+        count: 5,
+        moreRooms: 0,
+        rooms: [room("design"), room("engineering"), room("general")],
+      }),
+      "5 messages in [design], [engineering] and [general]",
+    );
+    assert.equal(
+      words({
+        count: 9,
+        moreRooms: 2,
+        rooms: [room("a"), room("b"), room("c")],
+      }),
+      "9 messages in [a], [b], [c] and 2 more rooms",
+    );
+    assert.equal(
+      words({
+        count: 4,
+        moreRooms: 1,
+        rooms: [room("a"), room("b"), room("c")],
+      }),
+      "4 messages in [a], [b], [c] and 1 more room",
+    );
+    assert.equal(words({ count: 5, moreRooms: 0, rooms: [] }), "5 messages");
   });
 });
