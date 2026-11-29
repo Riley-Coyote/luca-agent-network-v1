@@ -102,6 +102,35 @@ const failing = (
         (query.isPending && query.isFetching && query.errorUpdateCount > 0)),
   );
 
+/** A read asked for and not answered yet: no rows and no failure, with a
+ *  read under way (or waiting for the network). A read never asked (its
+ *  query not enabled: Luca not set up, the window not seen) is idle, and is
+ *  never late (WP-69 round 6). */
+const asking = (
+  query: Pick<UseQueryResult<unknown>, "fetchStatus" | "isPending"> | undefined,
+) => Boolean(query?.isPending && query.fetchStatus !== "idle");
+
+/** Whether a read asked for has gone eight seconds unanswered, counted from
+ *  when Home opened or from when it was asked, whichever was later. Once late
+ *  it stays late until the read answers or fails, through a Try again's new
+ *  read, as In motion's line does (WP-69 round 6). */
+function useLate(
+  query: Pick<UseQueryResult<unknown>, "fetchStatus" | "isPending"> | undefined,
+) {
+  const waiting = asking(query);
+  const done = Boolean(query && !query.isPending);
+  const [late, setLate] = React.useState(false);
+  React.useEffect(() => {
+    if (done) setLate(false);
+  }, [done]);
+  React.useEffect(() => {
+    if (!waiting || late) return;
+    const timer = window.setTimeout(() => setLate(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [late, waiting]);
+  return late && !done;
+}
+
 /** Home's parts that can say they could not be loaded, in their order down
  *  the page; the tools on this Mac are last, and have no rows. */
 const PARTS = ["waiting", "away", "left-off", "motion", "mac"] as const;
@@ -273,33 +302,6 @@ export function HomeBaseLive({
     firstRowFrom(pageRef.current, was.part)?.focus();
   });
 
-  const unread: FailedPart[] = [
-    ...(["claude_code", "codex"] as const).flatMap((runtime, index) =>
-      failing(lists[index])
-        ? [
-            {
-              retry: again("left-off", () =>
-                askAgain(homeNativeSessionsKey(runtime, companion), () =>
-                  lists[index]?.refetch(),
-                ),
-              ),
-              what: `${HARNESS_NAMES[runtime]} sessions could not be loaded.`,
-            },
-          ]
-        : [],
-    ),
-    ...(failing(conversations.query)
-      ? [
-          {
-            retry: again("left-off", () =>
-              askAgain(channelsQueryKey, () => conversations.query.refetch()),
-            ),
-            what: "Conversations could not be loaded.",
-          },
-        ]
-      : []),
-  ];
-
   // A list still unanswered after eight seconds is shown as failed (WP-68),
   // the task list too (round 3).
   const [overdue, setOverdue] = React.useState(false);
@@ -327,6 +329,42 @@ export function HomeBaseLive({
   // After Home's own second, so nothing it sets comes between its eight
   // seconds and its one (the Home spec reads the second by that order).
   const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
+  // Where you left off and On this Mac say so too when a read they asked for
+  // has not answered in eight seconds, with the words of a failed read
+  // (round 6).
+  const claudeLate = useLate(lists[0]);
+  const codexLate = useLate(lists[1]);
+  const listsLate = [claudeLate, codexLate];
+  const conversationsLate = useLate(conversations.query);
+  const macLate = useLate(connections);
+
+  const unread: FailedPart[] = [
+    ...(["claude_code", "codex"] as const).flatMap((runtime, index) =>
+      failing(lists[index]) || listsLate[index]
+        ? [
+            {
+              retry: again("left-off", () =>
+                askAgain(homeNativeSessionsKey(runtime, companion), () =>
+                  lists[index]?.refetch(),
+                ),
+              ),
+              what: `${HARNESS_NAMES[runtime]} sessions could not be loaded.`,
+            },
+          ]
+        : [],
+    ),
+    ...(failing(conversations.query) || conversationsLate
+      ? [
+          {
+            retry: again("left-off", () =>
+              askAgain(channelsQueryKey, () => conversations.query.refetch()),
+            ),
+            what: "Conversations could not be loaded.",
+          },
+        ]
+      : []),
+  ];
+
   const away = useHomeAway({
     channels: conversations.query.data ?? NO_CHANNELS,
     nameOf: needs.nameOf,
@@ -465,7 +503,7 @@ export function HomeBaseLive({
             onAllWork={onAllWork}
             openTask={openTask}
           />
-          {failing(connections) ? (
+          {failing(connections) || macLate ? (
             <Failed
               part={{
                 retry: again("mac", () =>
