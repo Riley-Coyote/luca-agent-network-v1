@@ -290,7 +290,9 @@ export function HomeBaseLive({
           />
           <Motion
             failed={
-              taskQuery.isError
+              // As the sentence reads it: a task's own news after a failed
+              // read is no read of the list, so the line stays (WP-68).
+              tasksStanding === "failed"
                 ? {
                     retry: () => void taskQuery.refetch(),
                     what: "Your tasks could not be loaded.",

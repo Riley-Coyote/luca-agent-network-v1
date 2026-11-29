@@ -2509,6 +2509,45 @@ test("WP-68: after the task list fails, a task's own news does not bring back wh
   await context.close();
 });
 
+test("WP-68 round 2: In motion's failure line follows the task list's standing: a task's own news shows its row with the line still under it, and a read that works clears it", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fail: ["list_all_runtime_tasks"],
+  });
+  await settle(page);
+  const motion = page.getByRole("region", { name: "In motion" });
+  const line = motion.locator(".pf-home-base-failed");
+  const sentence = page.locator(".pf-home-base-sentence");
+  await expect(line).toHaveText("Your tasks could not be loaded. Try again");
+  await expect(motion.locator("li")).toHaveCount(0);
+  // A task moves: its row shows, and the line stays under it, for the
+  // list itself has still not been read.
+  await taskNews(page);
+  await expect(motion.getByText("Mapping the app")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(line).toHaveText("Your tasks could not be loaded. Try again");
+  const order = await motion.evaluate((section) =>
+    [...section.children].map((each) => each.tagName.toLowerCase()),
+  );
+  await expect(sentence).toHaveText("Six things are waiting on you.");
+  // The list can be read now: Try again reads it, and the line goes.
+  await page.evaluate(() =>
+    (
+      window as Window & { __LISTS__?: { answer: (command: string) => void } }
+    ).__LISTS__?.answer("list_all_runtime_tasks"),
+  );
+  await line.getByRole("button", { name: "Try again" }).click();
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(sentence).toHaveText(SENTENCE);
+  await expect(motion.locator("li")).toHaveCount(2);
+  measure("in-motion-failure-follows-standing", { order });
+  // The heading, the row, then the line.
+  expect(order).toEqual(["h2", "ul", "p"]);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
 /** The paragraph under the headline: how many lines tall it is, how many
  *  lines its words take (by where the words themselves are drawn, never the
  *  boxes around them), and one line's height. A line it holds with no words
