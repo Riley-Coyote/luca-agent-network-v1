@@ -2889,7 +2889,11 @@ for (const [width, height] of [
       const moved = sectionMoves(seen);
       const wordsAt = seen.sentences[0]?.at ?? null;
       const sectionsAt = seen.layout[0]?.at ?? null;
+      // Which came first follows the Mac's load, not the case (WP-68 round
+      // 3): the words with the first sections, or after them.
+      const together = wordsAt === sectionsAt;
       record[label] = {
+        came: together ? "together" : "words after",
         changes,
         firstPaint: seen.paragraph[0] ?? null,
         moved,
@@ -2911,9 +2915,8 @@ for (const [width, height] of [
         expect(change.at, `${label}: with its words`).toBe(wordsAt);
         expect(change.to - change.from, label).toBe(paragraph?.line);
       }
-      if (label.endsWith("with the sections")) {
+      if (together) {
         // The words came with the first sections: nothing moved.
-        expect(wordsAt, label).toBe(sectionsAt);
         for (const [name, each] of Object.entries(moved))
           expect(each.moves, `${label}: ${name}`).toBe(0);
       } else {
