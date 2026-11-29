@@ -1181,9 +1181,10 @@ test("arriving: the day, Now and the greeting at once, the rest together, nothin
 }) => {
   // One first answer held back past the second (the tool check, which only
   // the last line reads): the rest arrive on the second, together, and the
-  // late answer moves nothing above it.
+  // late answer moves nothing above it. It is held to 5 s, so the rest under
+  // 1.6 s after the page can only be Home's own second (WP-68 round 5).
   const { context, page } = await boot(browser, {
-    hold: { list_runtime_connection_status: 2500 },
+    hold: { list_runtime_connection_status: 5000 },
     second: true,
   });
   await expect(page.locator(".pf-home-base-sentence")).toBeVisible();
@@ -1207,6 +1208,8 @@ test("arriving: the day, Now and the greeting at once, the rest together, nothin
   await expect(
     page.locator("[data-place='conversation']").first(),
   ).toBeVisible();
+  // The late answer has come, and its line is drawn.
+  await expect(page.locator(".pf-home-base-mac").first()).toBeVisible();
   const late = await boxes();
   const { seconds, seen } = await page.evaluate(() => {
     const w = window as Window & {
