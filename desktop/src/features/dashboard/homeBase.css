@@ -206,7 +206,8 @@
   color: var(--pf-home-blue);
 }
 
-.pf-dashboard .pf-home-base .pf-home-base-earlier {
+/* Earlier, and how many more and where: on the words' edge. */
+.pf-dashboard .pf-home-base .pf-home-base-more {
   margin: 2px 0 0 20px;
 }
 
@@ -215,4 +216,106 @@
   font-size: var(--type-label-size);
   line-height: 1.5;
   margin-top: 30px;
+}
+
+/* The second faint line: who needs a sign-in. */
+.pf-home-base-mac + .pf-home-base-mac {
+  margin-top: 2px;
+}
+
+/* A line drawing (a project, a room) is quiet, as the rail's are. */
+.pf-home-base-face[data-face="icon"] {
+  color: var(--home-base-faint);
+}
+
+/* ── The real page (WP-66) ───────────────────────────────────────────
+ * Waiting on you draws Needs you's own rows (PlaceAskRow.tsx), so every ask
+ * answers here exactly as there; laid out as the study's row: the asker's
+ * mark, its name in the ink, the ask in the second ink on one line (cut, the
+ * whole of it in the row's spoken name and its title), the answers at the
+ * end; the mark, the words and the answers' plates on one middle line. A
+ * kind's faint line (Details, a proposal's defaults and Change…) and its long
+ * form sit under, on the words' edge. */
+.pf-home-base-asks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-row {
+  align-items: center;
+  column-gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 -8px;
+  padding: 8px;
+  row-gap: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-row:hover {
+  background: var(--pf-home-line);
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-face {
+  height: auto;
+  width: 18px;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-open {
+  align-items: baseline;
+  display: flex;
+  flex: 1 1 0;
+  gap: 10px;
+  justify-content: flex-start;
+  line-height: var(--type-ui-leading);
+  min-width: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-open:hover:not(:disabled) {
+  background: none;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-summary {
+  color: var(--home-base-ink);
+  flex: none;
+  font-size: var(--type-ui-size);
+  order: -1;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-title {
+  color: var(--home-base-second);
+  font-size: var(--type-ui-size);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-answers {
+  flex: none;
+  flex-wrap: nowrap;
+  order: 1;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-extra {
+  flex-basis: 100%;
+  margin: 2px 0 0 28px;
+  order: 2;
+}
+
+.pf-home-base-asks .luca-ask-panel {
+  padding: 2px 0 14px 28px;
+}
+
+/* A part that could not be loaded: one faint line on the words' edge, its
+ * Try again beside it. */
+.pf-home-base-failed {
+  color: var(--home-base-faint);
+  font-size: var(--type-label-size);
+  line-height: 1.5;
+  margin: 4px 0 0 28px;
+}
+
+.pf-home-base > .pf-home-base-failed {
+  margin: 30px 0 0;
 }

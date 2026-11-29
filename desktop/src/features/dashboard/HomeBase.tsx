@@ -1,16 +1,14 @@
 import * as React from "react";
+import { Folder, Hash } from "lucide-react";
 
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
-import {
-  homeBaseFixture,
-  type HomeBaseAction,
-  type HomeBaseMark,
-} from "./homeBaseFixture";
+import type { HomeBaseAction, HomeBaseFixture } from "./homeBaseFixture";
+import type { HomeBaseMark } from "./homeBaseModel";
 import "./homeBase.css";
 
-/** The words of the bar at the bottom while the study is drawn. */
+/** The words of the bar at the bottom while the study's sample is drawn. */
 export const HOME_BASE_BAR_HINT = "Park a thought, or ask Luca…";
 
 /**
@@ -18,9 +16,10 @@ export const HOME_BASE_BAR_HINT = "Park a thought, or ask Luca…";
  * agent wears its own dendrite: the rail's component at the rail's size, given
  * the agent's key as the rail gives it (Luca's is the app's own key for Luca;
  * with no Luca known yet, the face stays empty). In the rail's choir, so one
- * mark on screen regrows at a time. An app wears its maker's mark.
+ * mark on screen regrows at a time. An app wears its maker's mark; a project
+ * and a room the rail's line drawings.
  */
-function Face({ mark }: { mark?: HomeBaseMark }) {
+export function Face({ mark }: { mark?: HomeBaseMark }) {
   const lucaKey = useCanonicalLucaPubkey();
   const key =
     mark?.kind === "luca" ? lucaKey : mark?.kind === "agent" ? mark.key : null;
@@ -34,6 +33,13 @@ function Face({ mark }: { mark?: HomeBaseMark }) {
       {key ? <AgentDendrite group="rail" residentKey={key} size={18} /> : null}
       {mark?.kind === "app" ? (
         <HarnessFace runtimeId={mark.runtimeId} size={16} />
+      ) : null}
+      {mark?.kind === "icon" ? (
+        mark.icon === "project" ? (
+          <Folder size={15} />
+        ) : (
+          <Hash size={15} />
+        )
       ) : null}
     </span>
   );
@@ -53,15 +59,20 @@ function Quiet({ action }: { action: HomeBaseAction }) {
   );
 }
 
-function Section({
+/** A section: its label in the rail's style, its rows, then what follows
+ *  them (Earlier, how many more, a line that could not be loaded). */
+export function Section({
   aside,
   children,
   label,
+  list,
   more,
 }: {
   aside?: string;
   children: React.ReactNode;
   label: string;
+  /** The list's own attributes, for a list that hands focus on. */
+  list?: React.ComponentProps<"ul">;
   more?: React.ReactNode;
 }) {
   const id = React.useId();
@@ -76,21 +87,20 @@ function Section({
           </>
         ) : null}
       </h2>
-      <ul>{children}</ul>
+      <ul {...list}>{children}</ul>
       {more}
     </section>
   );
 }
 
 /**
- * Home as the home base (WP-64), a design study shown only under the
- * `home-base` preview override: the person's waking-up page, one column in a
- * fixed order. What is waiting on you, where you left off, what happened
- * while you were gone; a section with nothing in it is not drawn. Fixture
- * content only: it reads nothing from the app and calls nothing.
+ * Home as the home base (WP-64), the design study's sample: the person's
+ * waking-up page, one column in a fixed order. What is waiting on you, where
+ * you left off, what happened while you were gone; a section with nothing in
+ * it is not drawn. Fixture content only: it reads nothing from the app and
+ * calls nothing. Drawn only in the test build, for stills (WP-66).
  */
-export function HomeBase() {
-  const fixture = homeBaseFixture();
+export function HomeBaseStudy({ fixture }: { fixture: HomeBaseFixture }) {
   const nowId = React.useId();
   return (
     <div
@@ -159,7 +169,7 @@ export function HomeBase() {
           more={
             <button
               aria-label="Earlier places you left off"
-              className="pf-home-base-quiet pf-home-base-earlier"
+              className="pf-home-base-quiet pf-home-base-more"
               type="button"
             >
               Earlier

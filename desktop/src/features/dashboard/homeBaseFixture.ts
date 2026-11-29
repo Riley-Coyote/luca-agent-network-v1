@@ -1,19 +1,12 @@
+import type { HomeBaseMark } from "./homeBaseModel";
+
 /**
  * The home-base study's content (WP-64): two fixtures, the full day and the
  * calm one. Nothing here is read from the app; every word is the brief's.
  * Accessible names are the only words added, so each control says what it
- * acts on.
+ * acts on. Since WP-66 the real page is Home's; these samples are drawn only
+ * in the test build, for stills.
  */
-
-/**
- * A row's face. Each agent wears its own mark, drawn from its key the way the
- * rail and the chat draw it: Luca from the app's own key for Luca, so it is
- * the rail's Luca; another agent from its key. An app wears its maker's mark.
- */
-export type HomeBaseMark =
-  | { kind: "luca" }
-  | { kind: "agent"; key: string }
-  | { kind: "app"; runtimeId: "claude_code" | "codex" };
 
 /** A control's visible word and the name a screen reader says for it. */
 export type HomeBaseAction = { word: string; name: string };
@@ -212,19 +205,21 @@ export const HOME_BASE_CALM: HomeBaseFixture = {
 
 declare global {
   interface Window {
-    /** Opt-in E2E choice of the study's fixture, never set by the app. */
+    /** Opt-in E2E choice of a sample to draw, never set by the app. */
     __BUZZ_E2E_HOME_BASE_STATE__?: "full" | "calm";
   }
 }
 
-/** The fixture to draw: the full day, unless a dev or E2E build asked for
- *  the calm one. `?.`: node's unit tests load modules without Vite's env. */
-export function homeBaseFixture(): HomeBaseFixture {
-  const testable =
-    import.meta.env?.DEV === true || import.meta.env?.MODE === "e2e";
-  return testable &&
-    typeof window !== "undefined" &&
-    window.__BUZZ_E2E_HOME_BASE_STATE__ === "calm"
-    ? HOME_BASE_CALM
-    : HOME_BASE_FULL;
+/** The sample a test build was asked to draw, for stills; null in every
+ *  other build, which draws the real page. `?.`: node's unit tests load
+ *  modules without Vite's env. */
+export function homeBaseSample(): HomeBaseFixture | null {
+  if (import.meta.env?.MODE !== "e2e" || typeof window === "undefined")
+    return null;
+  const state = window.__BUZZ_E2E_HOME_BASE_STATE__;
+  return state === "full"
+    ? HOME_BASE_FULL
+    : state === "calm"
+      ? HOME_BASE_CALM
+      : null;
 }
