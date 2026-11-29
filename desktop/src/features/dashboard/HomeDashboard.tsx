@@ -23,6 +23,7 @@ import {
   listAllRuntimeTasks,
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
+import { useHomeBaseEnabled } from "@/shared/features/useHomeBaseEnabled";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { useTheme } from "@/shared/theme/ThemeProvider";
 import {
@@ -53,6 +54,7 @@ import {
 } from "./dashboardModel";
 import "./dashboard.css";
 import "./dashboardPanels.css";
+import { HOME_BASE_BAR_HINT, HomeBase } from "./HomeBase";
 
 function useVisibleClock() {
   const [now, setNow] = React.useState(Date.now);
@@ -94,6 +96,8 @@ export function HomeDashboard({
   const connections = useRuntimeConnectionsQuery();
   const needs = useNeedsYou();
   const [tab, setTab] = React.useState<DashboardTab>("overview");
+  // WP-64's study replaces the Overview's body; the other tabs stay as they are.
+  const homeBase = useHomeBaseEnabled() && tab === "overview";
   const [chat, setChat] = React.useState(
     Boolean(aboutTaskId || initialContext),
   );
@@ -214,6 +218,7 @@ export function HomeDashboard({
       setOpen={setChatOpen}
       context={dashboardContextForScope(context, companion.contextScope)}
       clearContext={() => setContext(null)}
+      hint={homeBase ? HOME_BASE_BAR_HINT : undefined}
     />
   );
   return (
@@ -277,6 +282,10 @@ export function HomeDashboard({
         <div className="pf-home-main">
           {tab === "usage" ? (
             <DashboardUsage tasks={tasks} onOpen={openRuntime} />
+          ) : homeBase ? (
+            <div className="pf-home-scroll">
+              <HomeBase />
+            </div>
           ) : (
             <div
               className={`pf-home-scroll${tab === "overview" ? " pf-home-overview" : ""}`}
