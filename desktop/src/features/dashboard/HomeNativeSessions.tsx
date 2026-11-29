@@ -11,23 +11,19 @@ import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import type { useCompanionHome } from "./useCompanionHome";
 import { HARNESS_NAMES, dashboardTaskTime } from "./dashboardModel";
 
-/** Metadata only. Selecting a row opens its harness; it never reads or continues it here. */
-export function HomeNativeSessions({
-  companion,
-  tasks,
-  onOpen,
-}: {
-  companion: ReturnType<typeof useCompanionHome>;
-  tasks: readonly RuntimeTaskProjection[];
-  onOpen: (runtime: HarnessRuntimeFamily, session: HarnessSession) => void;
-}) {
+/** Claude Code's and Codex's native session lists, in that order, read only
+ *  while the window is seen and Luca is set up. All work and Home's Where
+ *  you left off (WP-66) share them. */
+export function useHomeNativeSessionLists(
+  companion: ReturnType<typeof useCompanionHome>,
+) {
   const [visible, setVisible] = React.useState(!document.hidden);
   React.useEffect(() => {
     const update = () => setVisible(!document.hidden);
     document.addEventListener("visibilitychange", update);
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
-  const catalogues = useQueries({
+  return useQueries({
     queries: (["claude_code", "codex"] as const).map((runtimeFamily) => ({
       queryKey: [
         "harness-sessions",
@@ -47,6 +43,19 @@ export function HomeNativeSessions({
       retry: false,
     })),
   });
+}
+
+/** Metadata only. Selecting a row opens its harness; it never reads or continues it here. */
+export function HomeNativeSessions({
+  companion,
+  tasks,
+  onOpen,
+}: {
+  companion: ReturnType<typeof useCompanionHome>;
+  tasks: readonly RuntimeTaskProjection[];
+  onOpen: (runtime: HarnessRuntimeFamily, session: HarnessSession) => void;
+}) {
+  const catalogues = useHomeNativeSessionLists(companion);
   const recorded = new Set(tasks.map((task) => task.taskId));
   return (
     <section className="pf-home-work" aria-label="Native session catalogue">

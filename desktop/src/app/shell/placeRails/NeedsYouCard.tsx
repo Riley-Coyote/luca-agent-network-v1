@@ -62,22 +62,28 @@ import { AgentMark } from "@/shared/ui/AgentMark";
  * row opens its conversation. The same list Ghost shows on the phone.
  */
 
-type Item =
+/** One thing waiting on you: its kind, who asks, where and since when. */
+export type NeedsYouListItem =
   | (NeedsYouEntry<PendingManagedPermission> & { kind: "permission" })
   | (NeedsYouEntry<PendingManagedInput> & { kind: "question" })
   | (NeedsYouEntry<RuntimeTaskProposal> & { kind: "proposal" })
   | (NeedsYouEntry<ProjectProposalV1> & { kind: "project" })
   | (NeedsYouEntry<ExchangeEntry> & { kind: "exchange" });
+type Item = NeedsYouListItem;
 
 function ms(iso: string) {
   const at = Date.parse(iso);
   return Number.isFinite(at) ? at : null;
 }
 
-export function NeedsYouCard() {
+/**
+ * Everything waiting on you, newest first: the one list Needs you and Home
+ * both draw (WP-66), with who asks (`nameOf`), where (`roomOf`) and the
+ * sources of the project a proposal's room belongs to.
+ */
+export function useNeedsYouItems() {
   const needs = useNeedsYou();
   const side = useSideConversations();
-  const { goChannel } = useAppNavigation();
 
   // A proposal is answered as in its room: its project's sources name the
   // working folder.
@@ -88,6 +94,10 @@ export function NeedsYouCard() {
     channels ?? [],
     owner,
     activeCommunity?.relayUrl,
+  );
+  const sourceIdsOf = React.useCallback(
+    (conversationId: string) => projects.get(conversationId)?.sourceIds ?? [],
+    [projects],
   );
 
   const items = React.useMemo(() => {
@@ -152,6 +162,30 @@ export function NeedsYouCard() {
     return orderNeedsYou(entries);
   }, [needs, side.items]);
 
+  // An item opens its conversation; an exchange, at its first message.
+  const { goChannel } = useAppNavigation();
+  const openItem = React.useCallback(
+    (item: Item) =>
+      void goChannel(
+        item.conversationId,
+        item.kind === "exchange"
+          ? { messageId: item.value.record.rootEventId }
+          : undefined,
+      ),
+    [goChannel],
+  );
+  return {
+    items,
+    nameOf: side.nameOf,
+    openItem,
+    roomOf: side.roomOf,
+    sourceIdsOf,
+  };
+}
+
+export function NeedsYouCard() {
+  const { items, nameOf, openItem, roomOf, sourceIdsOf } = useNeedsYouItems();
+
   // An answered item leaves while it holds focus: focus moves on to the
   // next item's first control, or after the last to the empty line.
   const emptyRef = React.useRef<HTMLParagraphElement>(null);
@@ -170,7 +204,7 @@ export function NeedsYouCard() {
 
   // The head's one line (WP-33, Decided 1): how many wait, and from whom,
   // in the order they ask.
-  const askers = [...new Set(items.map((item) => side.nameOf(item.askedBy)))];
+  const askers = [...new Set(items.map((item) => nameOf(item.askedBy)))];
   const state =
     items.length > 0
       ? `${items.length} waiting, from ${namesAsList(askers)}`
@@ -217,20 +251,11 @@ export function NeedsYouCard() {
               <NeedsYouItem
                 item={item}
                 key={item.key}
-                nameOf={side.nameOf}
+                nameOf={nameOf}
                 onAnswered={onAnswered}
-                onOpen={() =>
-                  void goChannel(
-                    item.conversationId,
-                    item.kind === "exchange"
-                      ? { messageId: item.value.record.rootEventId }
-                      : undefined,
-                  )
-                }
-                projectSourceIds={
-                  projects.get(item.conversationId)?.sourceIds ?? []
-                }
-                roomOf={side.roomOf}
+                onOpen={() => openItem(item)}
+                projectSourceIds={sourceIdsOf(item.conversationId)}
+                roomOf={roomOf}
               />
             ))}
           </ul>
@@ -256,9 +281,11 @@ function NeedsYouItem({
   projectSourceIds: string[];
   roomOf: (conversationId: string) => string;
 }) {
-  const who = nameOf(item.askedBy);
   const room = roomOf(item.conversationId);
-  const where = (asking: string) => (room ? `${asking} · ${room}` : asking);
+  const asking =
+    item.kind === "exchange"
+      ? "Waiting for you"
+      : `${nameOf(item.askedBy)} asks`;
   const common: AskCommon = {
     "data-ask-key": item.key,
     "data-needs-key": item.key,
@@ -269,21 +296,46 @@ function NeedsYouItem({
     onOpen,
     openTestId: "needs-you-open",
   };
+  return (
+    <NeedsYouAsk
+      common={common}
+      item={item}
+      nameOf={nameOf}
+      onAnswered={onAnswered}
+      projectSourceIds={projectSourceIds}
+      summary={room ? `${asking} · ${room}` : asking}
+    />
+  );
+}
+
+/**
+ * The ask that answers an item, by its kind: the same answers, in the same
+ * words, making the same calls wherever an item is drawn (Needs you, Home).
+ * The row's second line, `summary`, is the caller's to say.
+ */
+export function NeedsYouAsk({
+  common,
+  item,
+  nameOf,
+  onAnswered,
+  projectSourceIds,
+  summary,
+}: {
+  common: AskCommon;
+  item: NeedsYouListItem;
+  nameOf: (pubkey: string) => string;
+  /** A project ask answered here, to keep its line where it was answered. */
+  onAnswered?: (requestId: string) => void;
+  projectSourceIds: string[];
+  summary: string;
+}) {
   if (item.kind === "permission")
     return (
-      <PermissionAsk
-        common={common}
-        pending={item.value}
-        summary={where(`${who} asks`)}
-      />
+      <PermissionAsk common={common} pending={item.value} summary={summary} />
     );
   if (item.kind === "question")
     return (
-      <QuestionAsk
-        common={common}
-        pending={item.value}
-        summary={where(`${who} asks`)}
-      />
+      <QuestionAsk common={common} pending={item.value} summary={summary} />
     );
   if (item.kind === "proposal")
     return (
@@ -291,8 +343,8 @@ function NeedsYouItem({
         common={common}
         projectSourceIds={projectSourceIds}
         proposal={item.value}
-        summary={where(`${who} asks`)}
-        who={who}
+        summary={summary}
+        who={nameOf(item.askedBy)}
       />
     );
   if (item.kind === "project")
@@ -302,7 +354,7 @@ function NeedsYouItem({
         nameOf={nameOf}
         onAnswered={onAnswered}
         proposal={item.value}
-        summary={where(`${who} asks`)}
+        summary={summary}
       />
     );
   const names = namesAsList(item.value.record.members.map(nameOf));
@@ -311,7 +363,7 @@ function NeedsYouItem({
       common={common}
       entry={item.value}
       names={names}
-      summary={where("Waiting for you")}
+      summary={summary}
     />
   );
 }
