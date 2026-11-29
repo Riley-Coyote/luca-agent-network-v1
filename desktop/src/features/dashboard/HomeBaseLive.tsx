@@ -59,6 +59,7 @@ import {
   homeBasePlaces,
   homeBaseSentence,
 } from "./homeBaseModel";
+import { HomeBaseTop } from "./HomeBaseTop";
 import { useHomeNativeSessionLists } from "./HomeNativeSessions";
 import type { useCompanionHome } from "./useCompanionHome";
 
@@ -172,16 +173,18 @@ function useConversations() {
 
 /**
  * The real Home (WP-66, slice 1), under the `home-base` preview override:
- * the day, the greeting, a sentence composed from counts, then what is
- * waiting on you, where you left off and what is in motion, every row from
- * the lists, hooks and calls Needs you, Work in motion and All work already
- * use. The day and the greeting show at once; the rest arrives together, at
- * its first answers or after one second. A part that failed says so in place.
+ * the day, the person's own Now as the headline (WP-67), the greeting and a
+ * sentence composed from counts as its standfirst, then what is waiting on
+ * you, where you left off and what is in motion, every row from the lists,
+ * hooks and calls Needs you, Work in motion and All work already use. The
+ * day, Now and the greeting show at once; the rest arrives together, at its
+ * first answers or after one second. A part that failed says so in place.
  */
 export function HomeBaseLive({
   companion,
   connections,
   now,
+  nowKey,
   onAllWork,
   openSession,
   openTask,
@@ -191,6 +194,8 @@ export function HomeBaseLive({
   companion: ReturnType<typeof useCompanionHome>;
   connections: ReturnType<typeof useRuntimeConnectionsQuery>;
   now: number;
+  /** Where this profile's Now is kept on this Mac (HomeBaseTop.tsx). */
+  nowKey: string | null;
   onAllWork: () => void;
   openSession: OpenSession;
   openTask: (task: RuntimeTaskProjection) => void;
@@ -256,21 +261,27 @@ export function HomeBaseLive({
   const mac = homeBaseOnThisMac(connections.data ?? []);
   return (
     <div className="pf-home-base" data-state="real" data-testid="home-base">
-      <header className="pf-home-base-head">
-        <p className="pf-home-eyebrow pf-home-base-day">
-          {day.toLocaleDateString(undefined, {
-            weekday: "long",
-            month: "long",
-            day: "numeric",
-          })}
-        </p>
-        <h1>{homeBaseGreeting(day.getHours(), name)}</h1>
-        {arrived ? (
-          <p className="pf-home-base-read">
-            {homeBaseSentence(needs.items.length, moving.length)}
-          </p>
-        ) : null}
-      </header>
+      <HomeBaseTop
+        day={day.toLocaleDateString(undefined, {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+        })}
+        nowKey={nowKey}
+        standfirst={
+          <>
+            {homeBaseGreeting(day.getHours(), name)}
+            {arrived ? (
+              <>
+                {" "}
+                <span className="pf-home-base-sentence">
+                  {homeBaseSentence(needs.items.length, moving.length)}
+                </span>
+              </>
+            ) : null}
+          </>
+        }
+      />
       {arrived ? (
         <>
           <Waiting needs={needs} />

@@ -5,7 +5,8 @@ import type { HomeBaseMark } from "./homeBaseModel";
  * calm one. Nothing here is read from the app; every word is the brief's.
  * Accessible names are the only words added, so each control says what it
  * acts on. Since WP-66 the real page is Home's; these samples are drawn only
- * in the test build, for stills.
+ * in the test build, for stills. Since WP-67 Now is the person's own, kept on
+ * this Mac, on the samples as on the real page.
  */
 
 /** A control's visible word and the name a screen reader says for it. */
@@ -53,8 +54,8 @@ export type HomeBaseFixture = {
   date: string;
   weather: string;
   greeting: string;
+  /** The sentence the standfirst runs on from the greeting. */
   read: string;
-  now: string;
   waiting: readonly HomeBaseAsk[];
   leftOff: readonly HomeBaseLeftOff[];
   away: { since: string; items: readonly HomeBaseAway[] } | null;
@@ -103,7 +104,6 @@ const LEFT_OFF: readonly HomeBaseLeftOff[] = [
 const DATE = "Saturday, November 28";
 const WEATHER = "41° and clear";
 const GREETING = "Good evening, Riley.";
-const NOW = "Getting the beta ready to ship";
 const ON_THIS_MAC = "On this Mac: Claude Code, Codex";
 
 /** A day with something waiting, work done while away, and work running. */
@@ -113,7 +113,6 @@ export const HOME_BASE_FULL: HomeBaseFixture = {
   weather: WEATHER,
   greeting: GREETING,
   read: "Two things are waiting on you. Your agents finished three while you were out.",
-  now: NOW,
   waiting: [
     {
       id: "connect-repository",
@@ -194,7 +193,6 @@ export const HOME_BASE_CALM: HomeBaseFixture = {
   weather: WEATHER,
   greeting: GREETING,
   read: "Nothing is waiting, and nothing moved while you were out.",
-  now: NOW,
   waiting: [],
   leftOff: LEFT_OFF,
   away: null,

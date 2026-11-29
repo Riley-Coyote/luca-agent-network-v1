@@ -17,7 +17,9 @@ import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
  * the `home-base` override with the shell's frame on, from seeded records in
  * the mock build: every kind of waiting row, native sessions with and without
  * a real title (two in one folder), conversations, work in motion; and the
- * real calm page. Stills land in HOME_BASE_SHOTS, measures in its `proof`.
+ * real calm page. Since WP-67 the headline is the person's own Now (empty
+ * here: the question), and the greeting and the sentence are its standfirst.
+ * Stills land in HOME_BASE_SHOTS, measures in its `proof`.
  */
 
 const SHOTS = process.env.HOME_BASE_SHOTS ?? "test-results/home-base-real";
@@ -344,7 +346,8 @@ async function boot(
         const at = performance.now();
         for (const [name, selector] of [
           ["page", "[data-testid='home-base']"],
-          ["sentence", ".pf-home-base-read"],
+          ["headline", ".pf-home-base-now"],
+          ["sentence", ".pf-home-base-sentence"],
           ["section", ".pf-home-base-section"],
         ])
           if (!(name in seen) && document.querySelector(selector))
@@ -488,8 +491,9 @@ async function read(page: Page) {
     );
     return {
       day: text(base.querySelector(".pf-home-base-day")),
-      greeting: text(base.querySelector("h1")),
-      sentence: text(base.querySelector(".pf-home-base-read")),
+      headline: text(base.querySelector(".pf-home-base-now")),
+      standfirst: text(base.querySelector(".pf-home-base-read")),
+      sentence: text(base.querySelector(".pf-home-base-sentence")),
       sections,
       mac: [...base.querySelectorAll(":scope > .pf-home-base-mac")].map(text),
       all: text(base),
@@ -593,7 +597,10 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   measure("real-full", shown);
 
   expect(shown.day).toBe("Saturday, November 28");
-  expect(shown.greeting).toBe("Good evening, Riley.");
+  expect(shown.headline).toBe("What are you working on?");
+  expect(shown.standfirst).toBe(
+    "Good evening, Riley. Six things are waiting on you. Two tasks are running.",
+  );
   expect(shown.sentence).toBe(
     "Six things are waiting on you. Two tasks are running.",
   );
@@ -701,7 +708,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
 }) => {
   const { context, errors, page } = await boot(browser);
   await settle(page);
-  const sentence = page.locator(".pf-home-base-read");
+  const sentence = page.locator(".pf-home-base-sentence");
   await expect(sentence).toHaveText(
     "Six things are waiting on you. Two tasks are running.",
   );
@@ -823,7 +830,7 @@ test("a session row and a conversation row open where they were left", async ({
   await context.close();
 });
 
-test("the calm page: the day, the greeting, the sentence and the faint line", async ({
+test("the calm page: the day, the question, the standfirst and the faint line", async ({
   browser,
 }) => {
   const { context, errors, page } = await boot(browser, {
@@ -834,8 +841,10 @@ test("the calm page: the day, the greeting, the sentence and the faint line", as
   const shown = await read(page);
   measure("real-calm", shown);
   expect(shown.day).toBe("Saturday, November 28");
-  expect(shown.greeting).toBe("Good evening, Riley.");
-  expect(shown.sentence).toBe("Nothing is waiting on you.");
+  expect(shown.headline).toBe("What are you working on?");
+  expect(shown.standfirst).toBe(
+    "Good evening, Riley. Nothing is waiting on you.",
+  );
   expect(shown.sections).toEqual([]);
   expect(shown.mac).toEqual(["On this Mac: Claude Code, Codex, Hermes"]);
   expect(shown.all).not.toMatch(/\b0\b/);
@@ -930,18 +939,19 @@ test("a list that could not be read says so in its place, and reads again", asyn
   await context.close();
 });
 
-test("arriving: the day and the greeting at once, the rest together, nothing above moves", async ({
+test("arriving: the day, Now and the greeting at once, the rest together, nothing above moves", async ({
   browser,
 }) => {
   // One first answer held back past the second: the rest arrive on the
   // second, together, and the late answer moves nothing above it.
   const { context, page } = await boot(browser, { delaySessions: 2500 });
-  await expect(page.locator(".pf-home-base-read")).toBeVisible();
+  await expect(page.locator(".pf-home-base-sentence")).toBeVisible();
   const boxes = () =>
     page.evaluate(() =>
       [
         ".pf-home-base-day",
-        "[data-testid='home-base'] h1",
+        ".pf-home-base-now-label",
+        ".pf-home-base-now",
         ".pf-home-base-read",
         ".pf-home-base-section",
       ].map((selector) => {
@@ -963,10 +973,13 @@ test("arriving: the day and the greeting at once, the rest together, nothing abo
         .__HOME_SEEN__,
   );
   const arrival = {
+    headlineAfterPage: Math.round((seen?.headline ?? -1) - (seen?.page ?? 0)),
     sentenceAfterPage: Math.round((seen?.sentence ?? 0) - (seen?.page ?? 0)),
     sectionAfterPage: Math.round((seen?.section ?? 0) - (seen?.page ?? 0)),
   };
   measure("real-arrival", { arrival, early, late, seen });
+  // Now, the headline, is drawn with the page, before anything arrives.
+  expect(arrival.headlineAfterPage).toBe(0);
   expect(arrival.sentenceAfterPage).toBeGreaterThanOrEqual(900);
   expect(arrival.sentenceAfterPage).toBeLessThan(1600);
   expect(arrival.sectionAfterPage).toBe(arrival.sentenceAfterPage);

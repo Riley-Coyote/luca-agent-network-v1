@@ -6,6 +6,7 @@ import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
 import type { HomeBaseAction, HomeBaseFixture } from "./homeBaseFixture";
 import type { HomeBaseMark } from "./homeBaseModel";
+import { HomeBaseTop } from "./HomeBaseTop";
 import "./homeBase.css";
 
 /** The words of the bar at the bottom while the study's sample is drawn. */
@@ -97,34 +98,36 @@ export function Section({
  * Home as the home base (WP-64), the design study's sample: the person's
  * waking-up page, one column in a fixed order. What is waiting on you, where
  * you left off, what happened while you were gone; a section with nothing in
- * it is not drawn. Fixture content only: it reads nothing from the app and
- * calls nothing. Drawn only in the test build, for stills (WP-66).
+ * it is not drawn. Fixture content, but for Now, which is the person's own
+ * (WP-67); it calls nothing. Drawn only in the test build, for stills (WP-66).
  */
-export function HomeBaseStudy({ fixture }: { fixture: HomeBaseFixture }) {
-  const nowId = React.useId();
+export function HomeBaseStudy({
+  fixture,
+  nowKey,
+}: {
+  fixture: HomeBaseFixture;
+  nowKey: string | null;
+}) {
   return (
     <div
       className="pf-home-base"
       data-state={fixture.state}
       data-testid="home-base"
     >
-      <header className="pf-home-base-head">
-        {/* Home's own date line (dashboard.css), in the faint ink. */}
-        <p className="pf-home-eyebrow pf-home-base-day">
-          {fixture.date} <span>·</span> {fixture.weather}
-        </p>
-        <h1>{fixture.greeting}</h1>
-        <p className="pf-home-base-read">{fixture.read}</p>
-      </header>
-      <section aria-labelledby={nowId} className="pf-home-base-now">
-        <h2 className="type-eyebrow" id={nowId}>
-          Now
-        </h2>
-        <p>{fixture.now}</p>
-        <Quiet
-          action={{ word: "Change", name: "Change what you’re doing now" }}
-        />
-      </section>
+      <HomeBaseTop
+        day={
+          <>
+            {fixture.date} <span>·</span> {fixture.weather}
+          </>
+        }
+        nowKey={nowKey}
+        standfirst={
+          <>
+            {fixture.greeting}{" "}
+            <span className="pf-home-base-sentence">{fixture.read}</span>
+          </>
+        }
+      />
       {fixture.waiting.length > 0 ? (
         <Section label="Waiting on you">
           {fixture.waiting.map((item) => (

@@ -1,14 +1,15 @@
 /* ── Home as the home base (WP-64) ───────────────────────────────────
  * A design study, drawn only under the `home-base` preview override. One
- * column at today's headline's left edge, 45rem at most. Four voices: the
- * greeting, the Now line, a row's first words in the ink, everything else in
- * the second and faint inks. The ink is Home's own (its headline's and its
- * tabs'); the second and faint are the theme's ladder, the faint the rail's
- * labels'. The blue only on what waits on you. Nothing moves but what the
- * page's buttons already do (dashboard.css: their hover plate and colour).
- * Text keeps the column's two edges; what has a surface (a hover plate, an
- * answer's plate inside a row) hangs into the margin, never past an edge's
- * words. */
+ * column at today's headline's left edge, 45rem at most. Its voices: the
+ * person's own Now, the headline (WP-67); a row's first words in the ink;
+ * everything else, the standfirst among it, in the second and faint inks.
+ * The ink is Home's own (its headline's and its tabs'); the second and faint
+ * are the theme's ladder, the faint the rail's labels'. The blue only on what
+ * waits on you.
+ * Nothing moves but what the page's buttons already do (dashboard.css: their
+ * hover plate and colour). Text keeps the column's two edges; what has a
+ * surface (a hover plate, an answer's plate inside a row) hangs into the
+ * margin, never past an edge's words. */
 .pf-home-base {
   --home-base-ink: var(--pf-home-ink);
   --home-base-second: hsl(var(--mn-ink-muted));
@@ -24,47 +25,116 @@
   line-height: 1.5;
 }
 
-/* The greeting: today's headline (dashboard.css, .pf-home-page-heading h1). */
-.pf-home-base h1 {
+/* ── The top (WP-67): your own words are the headline ─────────────────
+ * The day; the small label NOW; the person's own Now in the style and size
+ * today's headline has (dashboard.css, .pf-home-page-heading h1), the largest
+ * type on the page; then the standfirst. An empty Now keeps the label's line,
+ * so the headline never moves when Now is kept or cleared. */
+.pf-home-base-now-label {
+  color: var(--home-base-faint);
+  margin-top: 20px;
+}
+
+.pf-home-base-now-label[data-empty] {
+  visibility: hidden;
+}
+
+/* The headline and its quiet Change, on the headline's first baseline; the
+ * word Change ends on the column's edge, its plate hanging into the margin.
+ * While Now is a field, Change keeps its place unseen, so the field is as
+ * wide as the words were. */
+.pf-home-base-headline {
+  align-items: baseline;
+  display: flex;
+  gap: 14px;
+  margin: 2px 0 8px;
+}
+
+.pf-home-base-headline > h1 {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+}
+
+.pf-home-base-headline > .pf-home-base-quiet {
+  flex: none;
+  margin-right: -8px;
+}
+
+.pf-home-base-headline[data-editing] > .pf-home-base-quiet {
+  visibility: hidden;
+}
+
+/* The headline as a button and as its field: the same type in the same
+ * place, so the words do not jump; it reads as words, not as a control. */
+.pf-dashboard .pf-home-base .pf-home-base-now {
+  background: none;
+  border: 0;
+  border-radius: 0;
   color: var(--home-base-ink);
+  cursor: text;
+  display: block;
+  flex: 1;
+  font-family: inherit;
   font-size: var(--type-heading-size);
   font-weight: 400;
   letter-spacing: -0.03em;
   line-height: 1.15;
-  margin: 9px 0 8px;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0;
+  text-align: left;
+  white-space: pre-wrap;
+  width: 100%;
 }
 
+.pf-dashboard .pf-home-base button.pf-home-base-now:hover {
+  background: none;
+}
+
+textarea.pf-home-base-now {
+  overflow: hidden;
+  resize: none;
+}
+
+/* The page's own ring (dashboard.css), which names buttons, inputs and
+ * selects but not a text area. */
+textarea.pf-home-base-now:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+/* Two lines at most; beyond them, an ellipsis (the whole of it is in the
+ * button's name). */
+.pf-home-base-now > span {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  overflow: hidden;
+}
+
+/* An empty Now: the question, in the faint ink, at the headline's size. */
+.pf-dashboard .pf-home-base .pf-home-base-now[data-empty],
+.pf-home-base-now::placeholder {
+  color: var(--home-base-faint);
+  opacity: 1;
+}
+
+/* Over about 48 characters, one size down the app's ramp. */
+.pf-dashboard .pf-home-base [data-long] > * > .pf-home-base-now,
+.pf-dashboard .pf-home-base [data-long] > .pf-home-base-now {
+  font-size: var(--type-title-size);
+  letter-spacing: var(--type-title-tracking);
+  line-height: var(--type-title-leading);
+}
+
+/* The standfirst: the greeting and the sentence, one paragraph in the
+ * second voice. */
 .pf-home-base-read {
   color: var(--home-base-second);
   font-size: var(--type-ui-size);
   line-height: 1.5;
-}
-
-/* Now, the anchor: the only thing with a mark of its own, the theme's
- * hairline to its left (quieter than the plate, which read as a card in
- * daylight). The hairline hangs 14 into the margin, so the words keep the
- * column's edge. */
-.pf-home-base-now {
-  align-items: baseline;
-  box-shadow: inset 1px 0 0 hsl(var(--mn-border));
-  display: flex;
-  gap: 14px;
-  margin: 26px -14px 0;
-  padding: 11px 6px 11px 14px;
-}
-
-.pf-home-base-now > h2 {
-  color: var(--home-base-faint);
-  flex: none;
-}
-
-.pf-home-base-now > p {
-  color: var(--home-base-ink);
-  flex: 1;
-  font-size: var(--type-title-size);
-  letter-spacing: var(--type-title-tracking);
-  line-height: var(--type-title-leading);
-  min-width: 0;
 }
 
 /* A section: its label in the rail's own style (CHATS, PROJECTS), then its

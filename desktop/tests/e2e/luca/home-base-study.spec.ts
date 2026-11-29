@@ -16,7 +16,9 @@ import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
  * the "override off" test once against a base build with HOME_BASE_PHASE=base
  * (it records the base's hashes), then against this build, which compares.
  * Without the base's hashes it proves what one build can: the override off
- * draws what no override draws, and All work is the same with it on.
+ * draws what no override draws, and All work is the same with it on. Since
+ * WP-67 Now is the person's own, kept on this Mac: `open` types the sample's
+ * Now in its place, as a person would.
  */
 
 const SHOTS = process.env.HOME_BASE_SHOTS ?? "test-results/home-base-study";
@@ -24,6 +26,7 @@ const PROOF = path.join(SHOTS, "proof");
 const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
 const LUCA = "a".repeat(64);
 const CLOCK = new Date("2026-11-28T19:30:00");
+const SAMPLE_NOW = "Getting the beta ready to ship";
 
 type Mode = "dark" | "light";
 type HomeBase = "on" | "off" | "absent";
@@ -49,6 +52,7 @@ async function open(
     height,
     homeBase = "on",
     mode = "dark",
+    now = SAMPLE_NOW,
     reducedMotion = "reduce",
     scale = 2,
     state = "full",
@@ -58,6 +62,8 @@ async function open(
     height: number;
     homeBase?: HomeBase;
     mode?: Mode;
+    /** Typed into Now and kept, when the study is drawn. */
+    now?: string | null;
     reducedMotion?: "reduce" | "no-preference";
     scale?: number;
     state?: "full" | "calm";
@@ -124,12 +130,34 @@ async function open(
       timeout: 20_000,
     });
   }).toPass({ timeout: 60_000 });
-  if (homeBase === "on" && !BASE_PHASE)
+  if (homeBase === "on" && !BASE_PHASE) {
     await expect(page.getByTestId("home-base")).toBeVisible();
+    if (now) await keepNow(page, now);
+  }
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(600);
   await waitForAnimations(page);
   return { context, errors, page };
+}
+
+/** Now, typed in its place and kept with Enter; then nothing focused and the
+ *  pointer away. */
+async function keepNow(page: Page, text: string) {
+  const field = page.getByRole("textbox", {
+    name: "What you’re doing now",
+    exact: true,
+  });
+  await expect(async () => {
+    await page.getByRole("button", { name: /^What you’re doing now/ }).click();
+    await expect(field).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await field.fill(text);
+  await field.press("Enter");
+  await expect(field).toHaveCount(0);
+  await page.evaluate(() =>
+    (document.activeElement as HTMLElement | null)?.blur(),
+  );
+  await page.mouse.move(0, 0);
 }
 
 /** A still of the window; returns its path and hash. Stills compared across
@@ -152,10 +180,11 @@ async function still(page: Page, file: string, { masked = false } = {}) {
 
 const FULL_WORDS = [
   "Saturday, November 28 · 41° and clear",
-  "Good evening, Riley.",
-  "Two things are waiting on you. Your agents finished three while you were out.",
+  "Now",
   "Getting the beta ready to ship",
   "Change",
+  "Good evening, Riley. Two things are waiting on you. Your agents finished three while you were out.",
+  "Two things are waiting on you. Your agents finished three while you were out.",
   "Waiting on you",
   "Luca",
   "May I connect the mnemos-engine-page repository?",
@@ -193,8 +222,8 @@ const FULL_WORDS = [
 ];
 
 /** What the study draws, measured: the column, the time column, each
- *  label's room above its rows, the room around the Now line, the two large
- *  voices, the inks, and what shows above the bar (the fold). */
+ *  label's room above its rows, the headline and the standfirst, the inks,
+ *  and what shows above the bar (the fold). */
 async function layout(page: Page) {
   return page.evaluate(() => {
     const study = document.querySelector<HTMLElement>(
@@ -242,12 +271,13 @@ async function layout(page: Page) {
       const el = study.querySelector(selector);
       return el ? getComputedStyle(el).color : "";
     };
-    const now = study.querySelector(".pf-home-base-now") as HTMLElement;
-    const hairline =
-      getComputedStyle(now).boxShadow.match(/rgba?\([^)]*\)/)?.[0] ?? "";
+    const headline = study.querySelector(".pf-home-base-now") as HTMLElement;
+    const change = study.querySelector(
+      ".pf-home-base-headline > .pf-home-base-quiet",
+    ) as HTMLElement;
+    const standfirst = study.querySelector(".pf-home-base-read") as HTMLElement;
     const inks = {
       ground,
-      nowHairline: hairline,
       main: colour(".pf-home-base-lead"),
       second: colour(".pf-home-base-read"),
       faint: colour(".pf-home-base-label"),
@@ -255,9 +285,7 @@ async function layout(page: Page) {
     };
     const sections = [...study.querySelectorAll("section")].map((section) => {
       const label = section.querySelector("h2") as HTMLElement;
-      const firstWords = section.querySelector(
-        ".pf-home-base-words, .pf-home-base-now > p",
-      );
+      const firstWords = section.querySelector(".pf-home-base-words");
       const firstRow = section.querySelector("li");
       return {
         label: label.textContent,
@@ -317,29 +345,6 @@ async function layout(page: Page) {
       endToBar:
         Math.round((fold - mac.getBoundingClientRect().bottom) * 10) / 10,
     };
-    // The room around the Now line: from the read above it, and to the first
-    // section's label below it.
-    const nowLineBox = (
-      study.querySelector(".pf-home-base-now > p") as HTMLElement
-    ).getBoundingClientRect();
-    const nowRoom = {
-      above:
-        Math.round(
-          (nowLineBox.top -
-            (
-              study.querySelector(".pf-home-base-read") as HTMLElement
-            ).getBoundingClientRect().bottom) *
-            10,
-        ) / 10,
-      below:
-        Math.round(
-          ((
-            study.querySelector(".pf-home-base-section h2") as HTMLElement
-          ).getBoundingClientRect().top -
-            nowLineBox.bottom) *
-            10,
-        ) / 10,
-    };
     const times = [
       ...study.querySelectorAll<HTMLElement>(".pf-home-base-time"),
     ].map((el) => ({ text: el.textContent, ...box(el) }));
@@ -372,7 +377,7 @@ async function layout(page: Page) {
       return Math.round((Math.max(...lines) - Math.min(...lines)) * 100) / 100;
     };
     const baselines = {
-      now: spread([...now.children]),
+      now: spread([headline.querySelector("span") ?? headline, change]),
       rows: [...study.querySelectorAll("li")].map((row) =>
         spread([
           ...row.querySelectorAll(
@@ -381,17 +386,15 @@ async function layout(page: Page) {
         ]),
       ),
     };
-    const heading = study.querySelector("h1") as HTMLElement;
-    const nowLine = study.querySelector(".pf-home-base-now > p") as HTMLElement;
     return {
       study: box(study),
-      greeting: {
-        ...box(heading),
-        size: getComputedStyle(heading).fontSize,
+      headline: {
+        ...box(headline),
+        size: getComputedStyle(headline).fontSize,
       },
-      now: {
-        ...box(now),
-        line: { ...box(nowLine), size: getComputedStyle(nowLine).fontSize },
+      standfirst: {
+        ...box(standfirst),
+        size: getComputedStyle(standfirst).fontSize,
       },
       rowWordsSize: getComputedStyle(
         study.querySelector(".pf-home-base-open") as Element,
@@ -399,7 +402,6 @@ async function layout(page: Page) {
       sections,
       times,
       baselines,
-      nowRoom,
       above,
       inks,
       contrast: {
@@ -407,7 +409,6 @@ async function layout(page: Page) {
         second: ratio(inks.second, ground),
         faint: ratio(inks.faint, ground),
         blue: inks.blue ? ratio(inks.blue, ground) : null,
-        nowHairline: ratio(inks.nowHairline, ground),
       },
       overflowX: document.documentElement.scrollWidth > innerWidth,
       moving: study.getAnimations({ subtree: true }).length,
@@ -493,6 +494,7 @@ test("override off: Home is the base build's", async ({ browser }) => {
       frame: view.frame,
       height: 800,
       homeBase: view.homeBase,
+      now: null,
       width: 1280,
     });
     if (view.homeBase !== "on") {
@@ -611,16 +613,13 @@ test.describe("the study", () => {
     expect([...luca]).toEqual([LUCA]);
     expect(vektor.size).toBe(1);
     expect(vektor.has(LUCA)).toBe(false);
-    // The fold: "While you were away" and its first row whole above the bar,
-    // and the Now line keeps at least 24 on each side.
+    // The fold: "While you were away" and its first row whole above the bar.
     expect(measured.above.awayLabel?.bottom).toBeLessThanOrEqual(
       measured.above.fold,
     );
     expect(measured.above.awayFirstRow?.bottom).toBeLessThanOrEqual(
       measured.above.fold,
     );
-    expect(measured.nowRoom.above).toBeGreaterThanOrEqual(24);
-    expect(measured.nowRoom.below).toBeGreaterThanOrEqual(24);
     // Times line up on one right edge, in tabular figures.
     const leftOff = measured.sections.find(
       (section) => section.label === "Where you left off",
@@ -634,16 +633,15 @@ test.describe("the study", () => {
         .evaluate((el) => getComputedStyle(el).fontVariantNumeric),
     ).toContain("tabular-nums");
     // What reads in one line sits on one baseline: a row's words, its time,
-    // its answers; the Now label, line and "Change".
+    // its answers; the headline and "Change".
     for (const value of [measured.baselines.now, ...measured.baselines.rows])
       expect(value).toBeLessThanOrEqual(0.5);
-    // The greeting is the largest voice, the Now line the next.
-    expect(Number.parseFloat(measured.greeting.size)).toBeGreaterThan(
-      Number.parseFloat(measured.now.line.size),
+    // Now is the largest voice (WP-67); the standfirst speaks at a row's
+    // size.
+    expect(Number.parseFloat(measured.headline.size)).toBeGreaterThan(
+      Number.parseFloat(measured.standfirst.size),
     );
-    expect(Number.parseFloat(measured.now.line.size)).toBeGreaterThan(
-      Number.parseFloat(measured.rowWordsSize),
-    );
+    expect(measured.standfirst.size).toBe(measured.rowWordsSize);
     expect(errors).toEqual([]);
 
     // The lower half, scrolled, for review.
@@ -669,8 +667,8 @@ test.describe("the study", () => {
         { exact: true },
       ),
     ).toBeVisible();
-    // Only the Now line and "Where you left off": no empty section, no zero.
-    await expect(study.locator("section")).toHaveCount(2);
+    // Only "Where you left off": no empty section, no zero.
+    await expect(study.locator("section")).toHaveCount(1);
     await expect(
       study.getByRole("heading", { name: "Where you left off" }),
     ).toBeVisible();
@@ -830,6 +828,7 @@ test.describe("the study", () => {
     measure("focus-order", order);
     const study = order.filter((item) => item.inStudy);
     expect(study.map((item) => item.name)).toEqual([
+      "What you’re doing now: Getting the beta ready to ship",
       "Change what you’re doing now",
       "Luca: May I connect the mnemos-engine-page repository?",
       "Allow Luca to connect the mnemos-engine-page repository",

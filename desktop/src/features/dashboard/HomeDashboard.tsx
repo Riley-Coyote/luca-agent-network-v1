@@ -58,6 +58,7 @@ import "./dashboardPanels.css";
 import { HOME_BASE_BAR_HINT, HomeBaseStudy } from "./HomeBase";
 import { homeBaseSample } from "./homeBaseFixture";
 import { HomeBaseLive } from "./HomeBaseLive";
+import { homeBaseNowKey } from "./HomeBaseTop";
 
 function useVisibleClock() {
   const [now, setNow] = React.useState(Date.now);
@@ -299,12 +300,16 @@ export function HomeDashboard({
           ) : homeBase ? (
             <div className="pf-home-scroll">
               {sample ? (
-                <HomeBaseStudy fixture={sample} />
+                <HomeBaseStudy
+                  fixture={sample}
+                  nowKey={homeBaseNowKey(companion)}
+                />
               ) : (
                 <HomeBaseLive
                   companion={companion}
                   connections={connections}
                   now={now}
+                  nowKey={homeBaseNowKey(companion)}
                   onAllWork={() => setTab("work")}
                   openSession={openSession}
                   openTask={openTask}
