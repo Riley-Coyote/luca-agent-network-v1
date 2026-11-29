@@ -5,8 +5,9 @@ import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { useAskFocusHandoff } from "@/app/shell/placeRails/ManagedAsks";
 import {
   NeedsYouAsk,
-  useNeedsYouItems,
+  useNeedsYouItemsOf,
 } from "@/app/shell/placeRails/NeedsYouCard";
+import { useNeedsYouStanding } from "@/app/shell/placeRails/useNeedsYou";
 import { runtimeTaskAction } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { ALL_RUNTIME_TASKS_KEY } from "@/features/capabilities/useAllRuntimeTasks";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
@@ -29,6 +30,7 @@ import type {
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import { useQueryListStanding } from "@/shared/lib/listStanding";
 import { dashboardTaskInMotion } from "./DashboardSections";
 import {
   HARNESS_NAMES,
@@ -37,12 +39,14 @@ import {
 } from "./dashboardModel";
 import { Face, Section } from "./HomeBase";
 import {
+  HOME_BASE_LONGEST_SENTENCE,
   type HomeBasePlace,
   homeBaseConversations,
   homeBaseGreeting,
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
+  homeBaseWaiting,
 } from "./homeBaseModel";
 import { HomeBaseTop } from "./HomeBaseTop";
 import { useHomeNativeSessionLists } from "./HomeNativeSessions";
@@ -157,7 +161,8 @@ export function HomeBaseLive({
   tasks: readonly RuntimeTaskProjection[];
 }) {
   const name = useProfileQuery().data?.displayName;
-  const needs = useNeedsYouItems();
+  const standing = useNeedsYouStanding();
+  const needs = useNeedsYouItemsOf(standing);
   const lists = useHomeNativeSessionLists(companion);
   const conversations = useConversations();
   const moving = tasks.filter(dashboardTaskInMotion);
@@ -193,18 +198,49 @@ export function HomeBaseLive({
       : []),
   ];
 
-  const [late, setLate] = React.useState(false);
+  // The parts come at the first answers or after one second, and once come
+  // they stay: finding Luca's conversation a moment later, whose sessions are
+  // then read too, never takes them away again (WP-68).
+  const [came, setCame] = React.useState(false);
   React.useEffect(() => {
-    const timer = window.setTimeout(() => setLate(true), 1000);
+    const timer = window.setTimeout(() => setCame(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  // A list still unanswered after eight seconds is shown as failed (WP-68).
+  const [overdue, setOverdue] = React.useState(false);
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setOverdue(true), 8000);
     return () => window.clearTimeout(timer);
   }, []);
   const sessionsRead = Boolean(companion.channel && companion.ready);
   const sources = [taskQuery, connections, conversations.query];
   const arrived =
-    late ||
+    came ||
     (sources.every(answered) && (!sessionsRead || lists.every(answered)));
+  React.useEffect(() => {
+    if (arrived) setCame(true);
+  }, [arrived]);
+
+  // Waiting on you comes once all five of its lists have answered or failed,
+  // and the sentence once every list it counts has; a count that is not
+  // known is never given (WP-68). What is in motion is counted only from a
+  // read of the task list: a task's own news before it, or after a failed
+  // read, is not a count of them all.
+  const waiting = homeBaseWaiting(standing.standing, overdue);
+  const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
+  const sentence =
+    arrived && waiting.known && (tasksStanding !== "unanswered" || overdue)
+      ? homeBaseSentence(
+          waiting.failed.length > 0 ? null : needs.items.length,
+          tasksStanding === "answered" ? moving.length : null,
+        )
+      : null;
+  const retryFailed = () => {
+    for (const list of waiting.failed) standing.retry[list]();
+  };
 
   const day = new Date(now);
+  const greeting = homeBaseGreeting(day.getHours(), name);
   const mac = homeBaseOnThisMac(connections.data ?? []);
   const pageRef = React.useRef<HTMLDivElement>(null);
   return (
@@ -221,23 +257,28 @@ export function HomeBaseLive({
           day: "numeric",
         })}
         nowKey={nowKey}
+        room={`${greeting} ${HOME_BASE_LONGEST_SENTENCE}`}
         standfirst={
-          <>
-            {homeBaseGreeting(day.getHours(), name)}
-            {arrived ? (
+          <span>
+            {greeting}
+            {sentence ? (
               <>
                 {" "}
-                <span className="pf-home-base-sentence">
-                  {homeBaseSentence(needs.items.length, moving.length)}
-                </span>
+                <span className="pf-home-base-sentence">{sentence}</span>
               </>
             ) : null}
-          </>
+          </span>
         }
       />
       {arrived ? (
         <>
-          <Waiting needs={needs} page={pageRef} />
+          {waiting.known ? (
+            <Waiting
+              failed={waiting.failed.length > 0 ? retryFailed : null}
+              needs={needs}
+              page={pageRef}
+            />
+          ) : null}
           <LeftOff
             now={now}
             openSession={openSession}
@@ -282,12 +323,17 @@ export function HomeBaseLive({
 }
 
 /** Waiting on you: Needs you's own rows, at most five, each answered here
- *  exactly as there; then how many more, which opens Needs you. */
+ *  exactly as there; then how many more, which opens Needs you; and, when a
+ *  list of them could not be loaded, one line that says so, whose Try again
+ *  reads only the lists that failed (WP-68). */
 function Waiting({
+  failed,
   needs,
   page,
 }: {
-  needs: ReturnType<typeof useNeedsYouItems>;
+  /** Reads again the lists that failed, when any did. */
+  failed: (() => void) | null;
+  needs: ReturnType<typeof useNeedsYouItemsOf>;
   /** Home itself, to find what follows this section. */
   page: React.RefObject<HTMLElement | null>;
 }) {
@@ -348,7 +394,7 @@ function Waiting({
     [answeredHere],
   );
   const settled = useSettledProjectRequests(answeredIds);
-  if (shown.length === 0 && settled.lines.length === 0) return null;
+  if (shown.length === 0 && settled.lines.length === 0 && !failed) return null;
   // A line stands where its own row stood, so a line made later from a row
   // below it follows it.
   const standing = answeredHere.filter(({ requestId }) =>
@@ -407,9 +453,21 @@ function Waiting({
       label="Waiting on you"
       list={{ className: "pf-home-base-asks", onFocus, ref: listRef }}
       more={
-        more > 0 ? (
-          <More onClick={() => void goNeedsYou()}>{more} more in Activity</More>
-        ) : null
+        <>
+          {more > 0 ? (
+            <More onClick={() => void goNeedsYou()}>
+              {more} more in Activity
+            </More>
+          ) : null}
+          {failed ? (
+            <Failed
+              part={{
+                retry: failed,
+                what: "Some of what's waiting could not be loaded.",
+              }}
+            />
+          ) : null}
+        </>
       }
     >
       {rows}

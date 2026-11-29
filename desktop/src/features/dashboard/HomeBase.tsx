@@ -95,7 +95,11 @@ export function Section({
           </>
         ) : null}
       </h2>
-      <ul {...list}>{children}</ul>
+      {/* A section that only says something could not be loaded has no
+          list to show. */}
+      {React.Children.count(children) > 0 ? (
+        <ul {...list}>{children}</ul>
+      ) : null}
       {more}
     </section>
   );

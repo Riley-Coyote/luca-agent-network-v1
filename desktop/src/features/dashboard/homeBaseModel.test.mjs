@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { buildRailHomes } from "@/features/sidebar/lib/railHomes.ts";
 import {
+  HOME_BASE_LONGEST_SENTENCE,
   homeBaseConversations,
   homeBaseDrewOn,
   homeBaseGreeting,
@@ -10,6 +11,7 @@ import {
   homeBaseOnThisMac,
   homeBasePlaces,
   homeBaseSentence,
+  homeBaseWaiting,
 } from "./homeBaseModel.ts";
 
 describe("homeBaseGreeting", () => {
@@ -69,6 +71,72 @@ describe("homeBaseSentence", () => {
       homeBaseSentence(2, 12),
       "Two things are waiting on you. 12 tasks are in motion.",
     );
+  });
+
+  it("gives no number for what waits when a list of it could not be loaded", () => {
+    assert.equal(
+      homeBaseSentence(null, 2),
+      "Not everything waiting on you could be loaded. Two tasks are in motion.",
+    );
+    assert.equal(
+      homeBaseSentence(null, 0),
+      "Not everything waiting on you could be loaded.",
+    );
+  });
+
+  it("leaves out what is in motion when the task list could not be read", () => {
+    assert.equal(homeBaseSentence(3, null), "Three things are waiting on you.");
+    assert.equal(
+      homeBaseSentence(null, null),
+      "Not everything waiting on you could be loaded.",
+    );
+  });
+
+  it("keeps room for its longest", () => {
+    assert.equal(
+      HOME_BASE_LONGEST_SENTENCE,
+      "Not everything waiting on you could be loaded. Seven tasks are in motion.",
+    );
+  });
+});
+
+describe("homeBaseWaiting", () => {
+  const all = (standing) => ({
+    paused: standing,
+    permissions: standing,
+    projects: standing,
+    proposals: standing,
+    questions: standing,
+  });
+
+  it("is known once every list has answered or failed", () => {
+    assert.deepEqual(homeBaseWaiting(all("answered"), false), {
+      failed: [],
+      known: true,
+    });
+    assert.deepEqual(
+      homeBaseWaiting({ ...all("answered"), questions: "unanswered" }, false),
+      { failed: [], known: false },
+    );
+    assert.deepEqual(
+      homeBaseWaiting({ ...all("answered"), questions: "failed" }, false),
+      { failed: ["questions"], known: true },
+    );
+    assert.deepEqual(homeBaseWaiting(all("failed"), false), {
+      failed: ["permissions", "questions", "proposals", "projects", "paused"],
+      known: true,
+    });
+  });
+
+  it("counts a list still unanswered when the wait is over as failed", () => {
+    assert.deepEqual(
+      homeBaseWaiting({ ...all("answered"), paused: "unanswered" }, true),
+      { failed: ["paused"], known: true },
+    );
+    assert.deepEqual(homeBaseWaiting(all("unanswered"), true), {
+      failed: ["permissions", "questions", "proposals", "projects", "paused"],
+      known: true,
+    });
   });
 });
 

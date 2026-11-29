@@ -302,13 +302,71 @@ const TITLES = {
 /** A uuid, anywhere in what the page says. */
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
-type Boot = {
-  agents?: typeof AGENTS;
-  fixture?: HarnessDashboardFixture | null;
-  height?: number;
+/** How the mock answers some commands (WP-68). */
+type Lists = {
   /** Commands whose answers are held back until this many ms after the
    *  page began: every call made before then answers then. */
   hold?: Record<string, number>;
+  /** Commands that fail until they are answered. */
+  fail?: string[];
+  /** Commands that never answer until they are answered. */
+  never?: string[];
+};
+
+/** The mock installs its invoke on this object (mockIPC); each call of a
+ *  command named here is held, failed or kept waiting, and every call is
+ *  counted. `window.__LISTS__.answer(command)` lets one answer from then on
+ *  and releases the calls kept waiting. */
+async function controlLists(page: Page, lists: Lists) {
+  await page.addInitScript(({ fail = [], hold = {}, never = [] }: Lists) => {
+    type Invoke = (...call: unknown[]) => Promise<unknown>;
+    let inner: Invoke = () => Promise.reject(new Error("No mock yet."));
+    const failing = new Set(fail);
+    const waiting = new Set(never);
+    const kept = new Map<string, Array<() => void>>();
+    const calls: Record<string, number> = {};
+    (window as Window & { __LISTS__?: unknown }).__LISTS__ = {
+      answer(command: string) {
+        failing.delete(command);
+        waiting.delete(command);
+        for (const go of kept.get(command) ?? []) go();
+        kept.delete(command);
+      },
+      calls,
+    };
+    const internals = {};
+    Object.defineProperty(internals, "invoke", {
+      configurable: true,
+      get:
+        (): Invoke =>
+        (command, ...rest) => {
+          const name = String(command);
+          calls[name] = (calls[name] ?? 0) + 1;
+          const call = () => inner(command, ...rest);
+          if (failing.has(name))
+            return Promise.reject(new Error(`${name} could not be read.`));
+          if (waiting.has(name))
+            return new Promise<void>((go) =>
+              kept.set(name, [...(kept.get(name) ?? []), go]),
+            ).then(call);
+          const wait = (hold[name] ?? 0) - performance.now();
+          return wait > 0
+            ? new Promise((done) => setTimeout(done, wait)).then(call)
+            : call();
+        },
+      set: (invoke: Invoke) => {
+        inner = invoke;
+      },
+    });
+    (window as Window & { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ =
+      internals;
+  }, lists);
+}
+
+type Boot = Lists & {
+  agents?: typeof AGENTS;
+  fixture?: HarnessDashboardFixture | null;
+  height?: number;
   mode?: Mode;
   /** Others known from their profiles: people, and agents not on this Mac. */
   profiles?: {
@@ -317,6 +375,8 @@ type Boot = {
     pubkey: string;
   }[];
   waiting?: Record<string, unknown>;
+  /** Keep what Home does as it arrives (WP-68). */
+  watch?: boolean;
   width?: number;
 };
 
@@ -324,12 +384,15 @@ async function boot(
   browser: Browser,
   {
     agents = AGENTS,
+    fail,
     fixture = harness(),
     height = 800,
     hold,
     mode = "dark",
+    never,
     profiles,
     waiting = WAITING,
+    watch = false,
     width = 1280,
   }: Boot = {},
 ) {
@@ -346,32 +409,8 @@ async function boot(
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
-  if (hold)
-    // The mock installs its invoke on this object (mockIPC); each call of a
-    // held command answers once its time has come.
-    await page.addInitScript((hold) => {
-      type Invoke = (...call: unknown[]) => Promise<unknown>;
-      let inner: Invoke = () => Promise.reject(new Error("No mock yet."));
-      const internals = {};
-      Object.defineProperty(internals, "invoke", {
-        configurable: true,
-        get:
-          (): Invoke =>
-          (command, ...rest) => {
-            const wait = (hold[String(command)] ?? 0) - performance.now();
-            const call = () => inner(command, ...rest);
-            return wait > 0
-              ? new Promise((done) => setTimeout(done, wait)).then(call)
-              : call();
-          },
-        set: (invoke: Invoke) => {
-          inner = invoke;
-        },
-      });
-      (
-        window as Window & { __TAURI_INTERNALS__?: object }
-      ).__TAURI_INTERNALS__ = internals;
-    }, hold);
+  if (hold || fail || never) await controlLists(page, { fail, hold, never });
+  if (watch) await watchArrival(page);
   await installMockBridge(page, {
     managedAgents: agents.map((agent) => ({ ...agent })),
     ...(profiles ? { searchProfiles: profiles } : {}),
@@ -1924,16 +1963,632 @@ test("Create on Home leaves Needs you's own line in the row's place, and it leav
   await context.close();
 });
 
+/* ── WP-68: the lists of asks say when they have answered ────────────── */
+
+/** The five lists Waiting on you gathers, by the command that reads each;
+ *  the paused exchange is read back by its own after the relay's catch-up. */
+const LISTS = {
+  permissions: "list_pending_managed_permissions",
+  questions: "list_pending_managed_inputs",
+  proposals: "list_all_runtime_task_proposals",
+  projects: "list_project_proposals",
+  paused: "get_exchange",
+} as const;
+type ListName = keyof typeof LISTS;
+
+/** Every row the seeded lists hold, in Needs you's order, and whose each is. */
+const ROWS: Array<[string, ListName]> = [
+  ["permission:permission-release", "permissions"],
+  ["question:question-word", "questions"],
+  [`exchange:${"2".repeat(64)}`, "paused"],
+  ["proposal:proposal-notes", "proposals"],
+  ["project:project-ghost", "projects"],
+  ["proposal:proposal-images", "proposals"],
+];
+
+/** The rows Waiting on you shows when these lists could not be read: the
+ *  first five of the rest. */
+const shownWithout = (failed: readonly ListName[]) =>
+  ROWS.filter(([, list]) => !failed.includes(list))
+    .map(([key]) => key)
+    .slice(0, 5);
+
+const SENTENCE = "Six things are waiting on you. Two tasks are in motion.";
+const NOT_EVERYTHING =
+  "Not everything waiting on you could be loaded. Two tasks are in motion.";
+
+/** What Home did as it arrived: each time Waiting on you came or went and
+ *  the rows it came with, each wording the sentence had, when the line
+ *  saying a list failed first showed, where the top stood at its first
+ *  paint, and each place the first section below Waiting on you's stood. */
+async function watchArrival(page: Page) {
+  await page.addInitScript(() => {
+    type Box = { y: number; height: number } | null;
+    const seen = {
+      below: [] as { at: number; name: string; y: number }[],
+      failedLine: null as number | null,
+      sentences: [] as { at: number; text: string }[],
+      top: null as { headline: Box; read: Box } | null,
+      waiting: [] as { at: number; keys: string[]; present: boolean }[],
+    };
+    (window as Window & { __ARRIVAL__?: unknown }).__ARRIVAL__ = seen;
+    const box = (selector: string): Box => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect ? { height: rect.height, y: rect.y } : null;
+    };
+    let present = false;
+    new MutationObserver(() => {
+      const at = performance.now();
+      const home = document.querySelector("[data-testid='home-base']");
+      if (!home) return;
+      if (!seen.top && home.querySelector(".pf-home-base-read"))
+        seen.top = {
+          headline: box(".pf-home-base-headline"),
+          read: box(".pf-home-base-read"),
+        };
+      const section = [...home.querySelectorAll(".pf-home-base-section")].find(
+        (each) => each.querySelector("h2")?.textContent === "Waiting on you",
+      );
+      if (Boolean(section) !== present) {
+        present = Boolean(section);
+        seen.waiting.push({
+          at,
+          keys: [
+            ...(section?.querySelectorAll(".pf-home-base-asks > li") ?? []),
+          ].map((li) => (li as HTMLElement).dataset.askKey ?? "line"),
+          present,
+        });
+      }
+      const next = [...home.querySelectorAll(".pf-home-base-section")].find(
+        (each) => each !== section,
+      );
+      if (next) {
+        const name = next.querySelector("h2")?.firstChild?.textContent ?? "";
+        const { y } = next.getBoundingClientRect();
+        const last = seen.below.at(-1);
+        if (last?.name !== name || last.y !== y)
+          seen.below.push({ at, name, y });
+      }
+      const text =
+        home.querySelector(".pf-home-base-sentence")?.textContent ?? "";
+      if (text !== (seen.sentences.at(-1)?.text ?? ""))
+        seen.sentences.push({ at, text });
+      if (
+        seen.failedLine === null &&
+        [...home.querySelectorAll(".pf-home-base-failed")].some((line) =>
+          line.textContent?.startsWith("Some of what"),
+        )
+      )
+        seen.failedLine = at;
+    }).observe(document, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+/** What the watcher saw, when Home first drew, and where the top stands now. */
+async function arrival(page: Page) {
+  return page.evaluate(() => {
+    const box = (selector: string) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect ? { height: rect.height, y: rect.y } : null;
+    };
+    const w = window as Window & {
+      __ARRIVAL__?: {
+        below: { at: number; name: string; y: number }[];
+        failedLine: number | null;
+        sentences: { at: number; text: string }[];
+        top: Record<string, { height: number; y: number } | null> | null;
+        waiting: { at: number; keys: string[]; present: boolean }[];
+      };
+      __HOME_SEEN__?: Record<string, number>;
+    };
+    return {
+      ...(w.__ARRIVAL__ ?? {
+        below: [],
+        failedLine: null,
+        sentences: [],
+        top: null,
+        waiting: [],
+      }),
+      home: w.__HOME_SEEN__?.page ?? null,
+      now: {
+        headline: box(".pf-home-base-headline"),
+        read: box(".pf-home-base-read"),
+      },
+    };
+  });
+}
+
+/** How far the first section below Waiting on you's place was pushed, and
+ *  how many times it moved: Waiting on you coming late may push it, once. */
+function pushedBelow(seen: Awaited<ReturnType<typeof arrival>>) {
+  const name = seen.below.at(-1)?.name ?? null;
+  const places = seen.below.filter((each) => each.name === name);
+  return {
+    moves: Math.max(0, places.length - 1),
+    name,
+    px: (places.at(-1)?.y ?? 0) - (places[0]?.y ?? 0),
+  };
+}
+
+/** How often each list has been read so far. */
+async function reads(page: Page) {
+  const calls = await page.evaluate(
+    () =>
+      (window as Window & { __LISTS__?: { calls: Record<string, number> } })
+        .__LISTS__?.calls ?? {},
+  );
+  return Object.fromEntries(
+    Object.entries(LISTS).map(([list, command]) => [list, calls[command] ?? 0]),
+  ) as Record<ListName, number>;
+}
+
+/** Waiting on you's rows, in order, as their keys. */
+const slotsOf = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll(".pf-home-base-asks > li")].map(
+      (li) => (li as HTMLElement).dataset.askKey ?? "line",
+    ),
+  );
+
+for (const [list, command] of Object.entries(LISTS) as [ListName, string][])
+  test(`WP-68, ${list} 2.5 s late: no number before it is known, nothing above moves, Waiting on you comes once in its final order`, async ({
+    browser,
+  }) => {
+    const { context, errors, page } = await boot(browser, {
+      hold: { [command]: 2500 },
+      watch: true,
+    });
+    await settle(page);
+    const sentence = page.locator(".pf-home-base-sentence");
+    await expect(sentence).toHaveText(SENTENCE, { timeout: 15_000 });
+    const [key] = ROWS.find(([, each]) => each === list) ?? [];
+    await expect(page.getByTestId(`home-base-ask-${key}`)).toBeVisible();
+    const seen = await arrival(page);
+    const pushed = pushedBelow(seen);
+    measure(`late-${list}`, { ...seen, pushed });
+    // The sentence said nothing until the list answered, and then its
+    // final words only.
+    expect(seen.sentences.map((each) => each.text)).toEqual([SENTENCE]);
+    expect(seen.sentences[0]?.at).toBeGreaterThanOrEqual(2500);
+    // Waiting on you came once, after the list answered, its rows in their
+    // final order.
+    expect(seen.waiting.map((each) => each.present)).toEqual([true]);
+    expect(seen.waiting[0]?.at).toBeGreaterThanOrEqual(2500);
+    expect(seen.waiting[0]?.keys).toEqual(shownWithout([]));
+    // Nothing above it moved: the headline, the greeting and the line the
+    // sentence came into stand where they stood at the first paint.
+    expect(seen.now).toEqual(seen.top);
+    // What is below it was pushed down once at most, as it came.
+    expect(pushed.moves).toBeLessThanOrEqual(1);
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+for (const failed of [
+  ...Object.keys(LISTS).map((list) => [list as ListName]),
+  Object.keys(LISTS) as ListName[],
+])
+  test(`WP-68, ${failed.length > 1 ? "all five" : failed[0]} failing: the line, Try again reads only what failed, the words, and back to normal`, async ({
+    browser,
+  }) => {
+    const commands = failed.map((list) => LISTS[list]);
+    const { context, errors, page } = await boot(browser, { fail: commands });
+    await settle(page);
+    const waiting = page.getByRole("region", { name: "Waiting on you" });
+    const line = waiting.locator(".pf-home-base-failed");
+    const sentence = page.locator(".pf-home-base-sentence");
+    await expect(line).toHaveText(
+      "Some of what's waiting could not be loaded. Try again",
+    );
+    await expect(sentence).toHaveText(NOT_EVERYTHING);
+    const rows = await slotsOf(page);
+    expect(rows).toEqual(shownWithout(failed));
+    // With nothing to show, the section is its heading and that line.
+    if (rows.length === 0) {
+      await expect(waiting.locator("ul")).toHaveCount(0);
+      await expect(
+        waiting.getByRole("heading", { name: "Waiting on you" }),
+      ).toBeVisible();
+    }
+    await still(
+      page,
+      path.join(
+        PROOF,
+        `failed-${failed.length > 1 ? "all" : failed[0]}-dark.png`,
+      ),
+    );
+
+    // The lists can be read now: Try again reads only those that failed.
+    const before = await reads(page);
+    await page.evaluate((commands) => {
+      const lists = (
+        window as Window & { __LISTS__?: { answer: (command: string) => void } }
+      ).__LISTS__;
+      for (const command of commands) lists?.answer(command);
+    }, commands);
+    await line.getByRole("button", { name: "Try again" }).click();
+    await expect(line).toHaveCount(0, { timeout: 15_000 });
+    await expect(sentence).toHaveText(SENTENCE);
+    expect(await slotsOf(page)).toEqual(shownWithout([]));
+    const after = await reads(page);
+    const readAgain = Object.fromEntries(
+      (Object.keys(LISTS) as ListName[]).map((list) => [
+        list,
+        after[list] - before[list],
+      ]),
+    );
+    measure(`failed-${failed.length > 1 ? "all" : failed[0]}`, {
+      readAgain,
+      rows,
+    });
+    for (const list of Object.keys(LISTS) as ListName[])
+      expect(readAgain[list] > 0, `${list} read again`).toBe(
+        failed.includes(list),
+      );
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+test("WP-68: a list that never answers is shown as failed at eight seconds, and its rows replace the line when it answers", async ({
+  browser,
+}) => {
+  const command = LISTS.permissions;
+  const { context, errors, page } = await boot(browser, {
+    never: [command],
+    watch: true,
+  });
+  await settle(page);
+  const waiting = page.getByRole("region", { name: "Waiting on you" });
+  const line = waiting.locator(".pf-home-base-failed");
+  const sentence = page.locator(".pf-home-base-sentence");
+  await expect(line).toBeVisible({ timeout: 15_000 });
+  await expect(sentence).toHaveText(NOT_EVERYTHING);
+  expect(await slotsOf(page)).toEqual(shownWithout(["permissions"]));
+  const seen = await arrival(page);
+
+  // It answers after all: its row comes, and the line and the words go.
+  await page.evaluate((command) => {
+    (
+      window as Window & { __LISTS__?: { answer: (command: string) => void } }
+    ).__LISTS__?.answer(command);
+  }, command);
+  await expect(line).toHaveCount(0, { timeout: 15_000 });
+  await expect(
+    page.getByTestId("home-base-ask-permission:permission-release"),
+  ).toBeVisible();
+  await expect(sentence).toHaveText(SENTENCE);
+  const shownAfter =
+    seen.failedLine !== null && seen.home !== null
+      ? Math.round(seen.failedLine - seen.home)
+      : null;
+  const pushed = pushedBelow(seen);
+  measure("never-answers", { pushed, seen, shownAfter });
+  // Shown as failed eight seconds after Home began, and not before.
+  expect(shownAfter).toBeGreaterThanOrEqual(7900);
+  expect(shownAfter).toBeLessThan(9500);
+  expect(seen.sentences.map((each) => each.text)).toEqual([NOT_EVERYTHING]);
+  expect(seen.waiting.map((each) => each.present)).toEqual([true]);
+  expect(seen.now).toEqual(seen.top);
+  expect(pushed.moves).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-68: with every list quick, Waiting on you and the sentence come once and stay", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, { watch: true });
+  // Opens the conversation with Luca a moment after Home first draws, as a
+  // first run does: Home then reads its sessions too.
+  await settle(page);
+  const sentence = page.locator(".pf-home-base-sentence");
+  await expect(sentence).toHaveText(SENTENCE);
+  await page.waitForTimeout(1500);
+  const seen = await arrival(page);
+  const pushed = pushedBelow(seen);
+  measure("quick", { ...seen, pushed });
+  expect(seen.waiting.map((each) => each.present)).toEqual([true]);
+  expect(seen.sentences.map((each) => each.text)).toEqual([SENTENCE]);
+  expect(seen.now).toEqual(seen.top);
+  expect(pushed.moves).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+/** One task's own news, as the backend sends it when a task moves: the
+ *  first of the fixture's tasks, which is working. */
+async function taskNews(page: Page) {
+  await page.evaluate(() => {
+    const w = window as Window & {
+      __BUZZ_E2E_EMIT_TAURI_EVENT__?: (event: string, payload: unknown) => void;
+      __BUZZ_E2E_HARNESS_DASHBOARD__?: HarnessDashboardFixture;
+    };
+    const [task] = w.__BUZZ_E2E_HARNESS_DASHBOARD__?.tasks ?? [];
+    w.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+      "luca://runtime-task",
+      structuredClone(task),
+    );
+  });
+}
+
+test("WP-68: a task's own news before the task list is read gives the sentence no number", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    hold: { list_all_runtime_tasks: 2500 },
+    watch: true,
+  });
+  // Home is drawn and the task list's read is held; a task moves.
+  await taskNews(page);
+  await settle(page);
+  const sentence = page.locator(".pf-home-base-sentence");
+  await expect(sentence).toHaveText(SENTENCE, { timeout: 15_000 });
+  const seen = await arrival(page);
+  measure("task-news-before-read", seen);
+  expect(seen.sentences.map((each) => each.text)).toEqual([SENTENCE]);
+  expect(seen.sentences[0]?.at).toBeGreaterThanOrEqual(2500);
+  expect(seen.now).toEqual(seen.top);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-68: after the task list fails, a task's own news does not bring back what is in motion; a read does", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    fail: ["list_all_runtime_tasks"],
+  });
+  await settle(page);
+  const sentence = page.locator(".pf-home-base-sentence");
+  await expect(sentence).toHaveText("Six things are waiting on you.");
+  await taskNews(page);
+  await expect(
+    page
+      .getByRole("region", { name: "In motion" })
+      .getByText("Mapping the app"),
+  ).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(sentence).toHaveText("Six things are waiting on you.");
+  // The list is read again and answers: the sentence says what is in motion.
+  await page.evaluate(async () => {
+    const w = window as Window & {
+      __BUZZ_E2E_QUERY_CLIENT__?: {
+        invalidateQueries: (input: { queryKey: string[] }) => Promise<void>;
+      };
+      __LISTS__?: { answer: (command: string) => void };
+    };
+    w.__LISTS__?.answer("list_all_runtime_tasks");
+    await w.__BUZZ_E2E_QUERY_CLIENT__?.invalidateQueries({
+      queryKey: ["runtime-tasks-all"],
+    });
+  });
+  await expect(sentence).toHaveText(SENTENCE);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+/** The sentence's line: how many lines tall it is, how many lines its words
+ *  take (by where the words themselves are drawn, not their box, which the
+ *  room stretches), and one line's height. */
+const roomOf = (page: Page) =>
+  page.evaluate(() => {
+    const read = document.querySelector(".pf-home-base-read");
+    const words = read?.firstElementChild;
+    if (!read || !words) return null;
+    const line = Number.parseFloat(getComputedStyle(read).lineHeight);
+    const box = read.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const drawn = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    const wordLines = new Set(
+      drawn.map((rect) =>
+        Math.floor((rect.top + rect.height / 2 - box.top) / line),
+      ),
+    ).size;
+    const roomLines = Math.round(box.height / line);
+    return {
+      emptyLines: roomLines - wordLines,
+      line,
+      room: box.height,
+      roomLines,
+      wordLines,
+      words: words.textContent,
+    };
+  });
+
+test("WP-68: at 1280, 900 and 800 the sentence's line holds its longest words, and a short sentence keeps the room", async ({
+  browser,
+}) => {
+  const widths: Record<number, unknown> = {};
+  for (const [width, height] of [
+    [1280, 800],
+    [900, 700],
+    [800, 500],
+  ]) {
+    // A list late: its words come into the room kept for them.
+    const late = await boot(browser, {
+      height,
+      hold: { [LISTS.permissions]: 2500 },
+      watch: true,
+      width,
+    });
+    await settle(late.page);
+    await expect(late.page.locator(".pf-home-base-sentence")).toHaveText(
+      SENTENCE,
+      { timeout: 15_000 },
+    );
+    const seen = await arrival(late.page);
+    const busy = await roomOf(late.page);
+    // The room is never read out: only the words are.
+    const heard = await late.page.locator(".pf-home-base-read").ariaSnapshot();
+    expect(heard).toContain(SENTENCE);
+    expect(heard).not.toContain("could be loaded");
+    if (width === 900)
+      await still(late.page, path.join(PROOF, "room-900-dark.png"));
+    expect(late.errors).toEqual([]);
+    await late.context.close();
+    // A calm day: the shortest words, in the same room.
+    const calm = await boot(browser, {
+      fixture: null,
+      height,
+      waiting: {},
+      width,
+    });
+    await settle(calm.page, { calm: true });
+    await expect(calm.page.locator(".pf-home-base-sentence")).toHaveText(
+      "Nothing is waiting on you.",
+    );
+    const quiet = await roomOf(calm.page);
+    expect(calm.errors).toEqual([]);
+    await calm.context.close();
+    widths[width] = { busy, calm: quiet, now: seen.now, top: seen.top };
+    expect(seen.now, `${width}: nothing above moved`).toEqual(seen.top);
+  }
+  measure("room", widths);
+});
+
+/** WP-68: how often the chat renders. Run with HOME_BASE_RENDERS=before
+ *  against the build before the lists could say where they stand, then with
+ *  HOME_BASE_RENDERS=after against this one, which compares. */
+const RENDERS = process.env.HOME_BASE_RENDERS;
+
+/** Counts every React commit, those in which any component rendered
+ *  (`working`), every component that rendered, and those inside the page's
+ *  `main`, through the hook React DevTools uses: a component rendered when
+ *  it is new or did work, and a subtree React passed over is not visited. */
+async function countRenders(page: Page) {
+  await page.addInitScript(() => {
+    type Fiber = {
+      alternate: Fiber | null;
+      child: Fiber | null;
+      flags: number;
+      sibling: Fiber | null;
+      stateNode: unknown;
+      tag: number;
+    };
+    const counts = { commits: 0, inside: 0, renders: 0, working: 0 };
+    (window as Window & { __RENDERS__?: unknown }).__RENDERS__ = counts;
+    const COMPONENTS = new Set([0, 1, 11, 14, 15]);
+    const PERFORMED_WORK = 1;
+    const HOST = 5;
+    const firstNode = (fiber: Fiber) => {
+      for (let at: Fiber | null = fiber; at; at = at.child)
+        if (at.tag === HOST) return at.stateNode as Node;
+      return null;
+    };
+    const walk = (next: Fiber, prev: Fiber | null, within: Element | null) => {
+      const rendered =
+        prev === null || (next.flags & PERFORMED_WORK) === PERFORMED_WORK;
+      if (rendered && COMPONENTS.has(next.tag)) {
+        counts.renders += 1;
+        const node = firstNode(next);
+        if (within && node && within.contains(node)) counts.inside += 1;
+      }
+      if (prev !== null && next.child === prev.child) return;
+      for (let child = next.child; child; child = child.sibling)
+        walk(child, child.alternate, within);
+    };
+    (
+      window as Window & { __REACT_DEVTOOLS_GLOBAL_HOOK__?: unknown }
+    ).__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      checkDCE() {},
+      inject: () => 1,
+      onCommitFiberRoot(_id: number, root: { current: Fiber }) {
+        counts.commits += 1;
+        const rendered = counts.renders;
+        walk(
+          root.current,
+          root.current.alternate,
+          document.querySelector("main"),
+        );
+        if (counts.renders > rendered) counts.working += 1;
+      },
+      onCommitFiberUnmount() {},
+      onPostCommitFiberRoot() {},
+      renderers: new Map(),
+      supportsFiber: true,
+    };
+  });
+}
+
+test("WP-68: the chat renders no more often than before", async ({
+  browser,
+}) => {
+  test.skip(!RENDERS, "A measure, run on its own against two builds.");
+  type Counts = Record<string, number>;
+  const runs: Array<Record<"answered" | "denied" | "opened", Counts>> = [];
+  for (let run = 0; run < 3; run += 1) {
+    const { context, errors, page } = await bootOff(
+      browser,
+      `/channels/${GENERAL}`,
+      async (page) => {
+        await expect(
+          page.getByTestId("conversation-activity-shelf"),
+        ).toBeVisible();
+        await composerSettled(page);
+      },
+      { count: true, waiting: ASKED_IN_GENERAL },
+    );
+    const counted = () =>
+      page.evaluate(() => ({
+        ...((window as Window & { __RENDERS__?: Record<string, number> })
+          .__RENDERS__ ?? {}),
+      }));
+    const opened = await counted();
+    const main = page.locator("main");
+    // The same steps each time: the permission denied, then the question
+    // answered, each in the chat, each left to settle.
+    await main.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(main.getByText("Run the release script")).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    const denied = await counted();
+    await main.getByRole("button", { name: "Beta", exact: true }).click();
+    await main.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(
+      main.getByText("Should the Tidepool page say preview or beta?"),
+    ).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    runs.push({ answered: await counted(), denied, opened });
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure(`renders-${RENDERS}`, runs);
+  const beforeFile = path.join(PROOF, "renders-before.json");
+  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
+  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  const middle = (all: typeof runs, key: string) =>
+    [...all.map((each) => each.answered[key] ?? 0)].sort((a, b) => a - b)[1] ??
+    0;
+  // Every component that rendered, those in the chat, and the commits in
+  // which anything rendered. A commit in which nothing rendered is counted
+  // and kept, not compared: how many there are follows the timers.
+  for (const key of ["renders", "inside", "working"])
+    expect
+      .soft(middle(runs, key), `${key}: the middle of three, after`)
+      .toBeLessThanOrEqual(middle(before, key));
+});
+
 /** Run once against the release line's build with HOME_BASE_PHASE=base (it
  *  keeps what it sees), then against this build, which compares. */
 const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
 
 /** The app with Home's switch off, as the release line has it (the shell's
- *  frame on, no `home-base` override), the same records seeded, at one place. */
+ *  frame on, no `home-base` override), the same records seeded (or those
+ *  given), at one place; some lists answered as `lists` says, and its
+ *  renders counted when asked. */
 async function bootOff(
   browser: Browser,
   hash: string,
   ready: (page: Page) => Promise<void>,
+  {
+    count = false,
+    lists,
+    waiting = WAITING,
+  }: { count?: boolean; lists?: Lists; waiting?: object } = {},
 ) {
   const context = await browser.newContext({
     colorScheme: "dark",
@@ -1948,9 +2603,11 @@ async function bootOff(
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
+  if (lists) await controlLists(page, lists);
+  if (count) await countRenders(page);
   await installMockBridge(page, {
     managedAgents: AGENTS.map((agent) => ({ ...agent })),
-    ...WAITING,
+    ...waiting,
   });
   await page.addInitScript(
     ({ fixture, key }) => {
@@ -1983,9 +2640,46 @@ async function composerSettled(page: Page) {
   await expect(page.getByTestId("conversation-effort-picker")).toBeVisible();
 }
 
+/** The permission request and the question both asked in #general. */
+const ASKED_IN_GENERAL = {
+  ...WAITING,
+  managedInputs: WAITING.managedInputs.map((input) => ({
+    ...input,
+    channelName: "general",
+  })),
+};
+const PERMISSIONS_FAIL: Lists = { fail: ["list_pending_managed_permissions"] };
+
 test("switch off: the rail, a chat with its task card, Home and Needs you are the release line's", async ({
   browser,
 }) => {
+  // The rail alone: Luca's empty chat beside it greets with a slow fade.
+  const rail = {
+    hash: "/",
+    part: "[data-shell-rail]",
+    ready: async (page: Page) => {
+      await expect(page.locator("[data-shell-rail]")).toBeVisible();
+      await composerSettled(page);
+    },
+    shoot: async (page: Page) => page.locator("[data-shell-rail]"),
+  };
+  const chat = {
+    hash: `/channels/${GENERAL}`,
+    part: "main",
+    ready: async (page: Page) => {
+      await expect(
+        page.getByTestId("conversation-activity-shelf"),
+      ).toBeVisible();
+      await composerSettled(page);
+    },
+    floatingDay: "Today",
+  };
+  const needsYou = {
+    hash: "/needs-you",
+    part: "[data-testid='needs-you-card']",
+    ready: (page: Page) =>
+      expect(page.getByTestId("needs-you-card")).toBeVisible(),
+  };
   const views: Array<{
     name: string;
     hash: string;
@@ -1993,41 +2687,17 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
     ready: (page: Page) => Promise<void>;
     shoot?: (page: Page) => Promise<Locator>;
     floatingDay?: string;
+    lists?: Lists;
+    waiting?: object;
   }> = [
-    {
-      // The rail alone: Luca's empty chat beside it greets with a slow fade.
-      name: "rail",
-      hash: "/",
-      part: "[data-shell-rail]",
-      ready: async (page: Page) => {
-        await expect(page.locator("[data-shell-rail]")).toBeVisible();
-        await composerSettled(page);
-      },
-      shoot: async (page: Page) => page.locator("[data-shell-rail]"),
-    },
-    {
-      name: "chat-task-card",
-      hash: `/channels/${GENERAL}`,
-      part: "main",
-      ready: async (page: Page) => {
-        await expect(
-          page.getByTestId("conversation-activity-shelf"),
-        ).toBeVisible();
-        await composerSettled(page);
-      },
-      floatingDay: "Today",
-    },
+    { ...rail, name: "rail" },
+    { ...chat, name: "chat-task-card" },
     {
       // The card alone, its running task's Stop brought into view.
+      ...chat,
+      floatingDay: undefined,
       name: "task-card",
-      hash: `/channels/${GENERAL}`,
       part: "[data-testid='conversation-activity-shelf']",
-      ready: async (page: Page) => {
-        await expect(
-          page.getByTestId("conversation-activity-shelf"),
-        ).toBeVisible();
-        await composerSettled(page);
-      },
       shoot: async (page: Page) => {
         const card = page.getByTestId("conversation-activity-shelf");
         await card
@@ -2045,12 +2715,20 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       ready: (page: Page) =>
         expect(page.getByTestId("home-dashboard")).toBeVisible(),
     },
+    { ...needsYou, name: "needs-you" },
+    // WP-68: a chat with a permission request and a question in it.
+    { ...chat, name: "chat-asks", waiting: ASKED_IN_GENERAL },
+    // WP-68: what a person sees today when the permissions list cannot be
+    // read: in Needs you, on the rail, in the chat it was asked in, and in
+    // Needs you when it was the only thing waiting.
+    { ...needsYou, lists: PERMISSIONS_FAIL, name: "needs-you-no-permissions" },
+    { ...rail, lists: PERMISSIONS_FAIL, name: "rail-no-permissions" },
+    { ...chat, lists: PERMISSIONS_FAIL, name: "chat-no-permissions" },
     {
-      name: "needs-you",
-      hash: "/needs-you",
-      part: "[data-testid='needs-you-card']",
-      ready: (page: Page) =>
-        expect(page.getByTestId("needs-you-card")).toBeVisible(),
+      ...needsYou,
+      lists: PERMISSIONS_FAIL,
+      name: "needs-you-only-a-permission",
+      waiting: { managedPermissions: WAITING.managedPermissions },
     },
   ];
   const seen: Record<string, { picture: string; text: string }> = {};
@@ -2059,6 +2737,7 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       browser,
       view.hash,
       view.ready,
+      { lists: view.lists, waiting: view.waiting },
     );
     await expect(page.getByTestId("home-base")).toHaveCount(0);
     // Moving marks (each agent's dendrite) are masked: they grow afresh.

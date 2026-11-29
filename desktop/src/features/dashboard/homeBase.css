@@ -144,6 +144,23 @@ textarea.pf-home-base-now:focus-visible {
   line-height: 1.5;
 }
 
+/* The sentence's line keeps its height from the first paint (WP-68): the
+ * longest the standfirst can say lies under its words, unseen, so nothing
+ * moves when they arrive. */
+.pf-home-base-read[data-room] {
+  display: grid;
+}
+
+.pf-home-base-read[data-room] > *,
+.pf-home-base-read[data-room]::after {
+  grid-area: 1 / 1;
+}
+
+.pf-home-base-read[data-room]::after {
+  content: attr(data-room);
+  visibility: hidden;
+}
+
 /* ── A calm day's drawing (WP-67) ────────────────────────────────────
  * A sheet laid on the ground: its own paper, the app's smallest corners, one
  * soft shadow from above, no border and no card; its left edge on the

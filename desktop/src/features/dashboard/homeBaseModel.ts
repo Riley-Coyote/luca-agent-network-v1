@@ -1,3 +1,4 @@
+import type { NeedsYouList } from "@/app/shell/placeRails/useNeedsYou";
 import { resolveIdentityDisplayName } from "@/features/profile/lib/identity";
 import {
   type RailHome,
@@ -9,6 +10,7 @@ import type {
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
+import type { ListStanding } from "@/shared/lib/listStanding";
 
 /**
  * The top of the real Home (WP-66) as pure functions, so every wording and
@@ -48,16 +50,55 @@ const many = (count: number) => WORDS[count - 2] ?? String(count);
 
 /** The sentence under the greeting, composed from what waits on you and
  *  what is in motion (queued, working, stopping or handed off: the section
- *  below counts the same). */
-export function homeBaseSentence(waiting: number, moving: number): string {
+ *  below counts the same). A count that is not known is `null` (WP-68): then
+ *  it gives no number for what waits, and leaves out what is in motion,
+ *  which In motion says itself. */
+export function homeBaseSentence(
+  waiting: number | null,
+  moving: number | null,
+): string {
   const waits =
-    waiting <= 0
-      ? "Nothing is waiting on you."
-      : waiting === 1
-        ? "One thing is waiting on you."
-        : `${many(waiting)} things are waiting on you.`;
-  if (moving <= 0) return waits;
+    waiting === null
+      ? "Not everything waiting on you could be loaded."
+      : waiting <= 0
+        ? "Nothing is waiting on you."
+        : waiting === 1
+          ? "One thing is waiting on you."
+          : `${many(waiting)} things are waiting on you.`;
+  if (moving === null || moving <= 0) return waits;
   return `${waits} ${moving === 1 ? "One task is in motion." : `${many(moving)} tasks are in motion.`}`;
+}
+
+/** The longest of Home's sentences (the words for a failure, and a count of
+ *  five letters), which its line keeps room for from the first paint
+ *  (WP-68). */
+export const HOME_BASE_LONGEST_SENTENCE = homeBaseSentence(null, 7);
+
+/** The five lists of what waits on you, in the order a person meets them. */
+const WAITING_LISTS: readonly NeedsYouList[] = [
+  "permissions",
+  "questions",
+  "proposals",
+  "projects",
+  "paused",
+];
+
+/** Whether what waits on you is known (WP-68): every list has answered or
+ *  failed, one still unanswered when the wait is over counting as failed;
+ *  and which failed, to say so and to read only those again. */
+export function homeBaseWaiting(
+  standing: Readonly<Record<NeedsYouList, ListStanding>>,
+  overdue: boolean,
+): { known: boolean; failed: NeedsYouList[] } {
+  return {
+    failed: WAITING_LISTS.filter(
+      (list) =>
+        standing[list] === "failed" ||
+        (overdue && standing[list] === "unanswered"),
+    ),
+    known:
+      overdue || WAITING_LISTS.every((list) => standing[list] !== "unanswered"),
+  };
 }
 
 /** One of Polyphonic's own conversations, as the rail names and marks it. */
