@@ -3607,6 +3607,17 @@ const miniChatRoom = (page: Page) =>
     return null;
   });
 
+/** What the release line's build sent for the answers below, kept beside
+ *  this spec and named for the commit it came from (WP-68 round 4), so the
+ *  test needs nothing saved before it runs. When the release line moves,
+ *  record them again: run this test with HOME_BASE_PHASE=base against the
+ *  new line's build, put the record it keeps (proof/answers-base.json) in
+ *  this file's place, and name the file for the new commit. */
+const RELEASE_ANSWERS = new URL(
+  "./home-base-real.answers-df36e79d7.json",
+  import.meta.url,
+);
+
 test("switch off: an answer from Needs you, a chat's cards and the mini chat sends the release line's commands", async ({
   browser,
 }) => {
@@ -3688,14 +3699,13 @@ test("switch off: an answer from Needs you, a chat's cards and the mini chat sen
     expect(errors, "mini-chat").toEqual([]);
     await context.close();
   }
-  const baseFile = path.join(PROOF, "answers-base.json");
+  // Recording them again: see RELEASE_ANSWERS.
   if (BASE_PHASE) {
     measure("answers-base", seen);
     return;
   }
   measure("answers", seen);
-  expect(existsSync(baseFile), "the release line's answers, kept").toBe(true);
-  expect(seen).toEqual(JSON.parse(readFileSync(baseFile, "utf8")));
+  expect(seen).toEqual(JSON.parse(readFileSync(RELEASE_ANSWERS, "utf8")));
 });
 
 /** WP-68 round 3: the second listener each of two lists of asks waits for
