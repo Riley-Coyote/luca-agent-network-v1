@@ -3139,6 +3139,15 @@ const ASKED_IN_GENERAL = {
 };
 const PERMISSIONS_FAIL: Lists = { fail: ["list_pending_managed_permissions"] };
 
+/** A chat's day label, in its list and floating over it. Which of the two
+ *  shows, and where, follows timing, and the release line's own build draws
+ *  it both ways, so the pictures of a chat leave it out (WP-68 round 4). It
+ *  is hidden for the picture, not masked: a mask is drawn where the label
+ *  is, and where it is is what differs. Its words are still in the text,
+ *  which is compared as before. */
+const DAY_LABEL =
+  "[data-testid='message-timeline-day-divider'] > .luca-day-label, [data-testid='message-timeline-stuck-day'] > .luca-day-label";
+
 test("switch off: the rail, a chat with its task card, Home and Needs you are the release line's", async ({
   browser,
 }) => {
@@ -3162,6 +3171,7 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       await composerSettled(page);
     },
     floatingDay: "Today",
+    hide: DAY_LABEL,
   };
   const needsYou = {
     hash: "/needs-you",
@@ -3176,6 +3186,8 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
     ready: (page: Page) => Promise<void>;
     shoot?: (page: Page) => Promise<Locator>;
     floatingDay?: string;
+    /** What its picture leaves out (WP-68 round 4). */
+    hide?: string;
     lists?: Lists;
     waiting?: object;
   }> = [
@@ -3185,6 +3197,7 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       // The card alone, its running task's Stop brought into view.
       ...chat,
       floatingDay: undefined,
+      hide: undefined,
       name: "task-card",
       part: "[data-testid='conversation-activity-shelf']",
       shoot: async (page: Page) => {
@@ -3220,7 +3233,10 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       waiting: { managedPermissions: WAITING.managedPermissions },
     },
   ];
-  const seen: Record<string, { picture: string; text: string }> = {};
+  const seen: Record<
+    string,
+    { floating?: boolean; picture: string; text: string }
+  > = {};
   for (const view of views) {
     const { context, errors, page } = await bootOff(
       browser,
@@ -3240,15 +3256,29 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
       `switch-off-${view.name}-${BASE_PHASE ? "base" : "ours"}.png`,
     );
     mkdirSync(PROOF, { recursive: true });
+    // Which way the chat drew its day label this time, kept with the record.
+    const floating = view.hide
+      ? await page.evaluate(() =>
+          Boolean(
+            document.querySelector(
+              "[data-testid='message-timeline-stuck-day'][data-shown]",
+            ),
+          ),
+        )
+      : undefined;
     const options = {
       animations: "disabled" as const,
       caret: "hide" as const,
       mask,
       path: file,
+      ...(view.hide
+        ? { style: `${view.hide} { visibility: hidden !important; }` }
+        : {}),
     };
     if (view.shoot) await (await view.shoot(page)).screenshot(options);
     else await page.screenshot(options);
     seen[view.name] = {
+      ...(floating === undefined ? {} : { floating }),
       picture: sha(file),
       text: await page
         .locator(view.part)
