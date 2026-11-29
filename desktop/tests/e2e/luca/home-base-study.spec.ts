@@ -174,8 +174,6 @@ const FULL_WORDS = [
   "Ghost app",
   "Set up, ready when you are",
   "Nov 21",
-  "scratch",
-  "Nov 23",
   "Earlier",
   "since 2:10 pm",
   "Anima",
@@ -195,7 +193,8 @@ const FULL_WORDS = [
 ];
 
 /** What the study draws, measured: the column, the time column, each
- *  label's room above its rows, the two large voices, the inks. */
+ *  label's room above its rows, the room around the Now line, the two large
+ *  voices, the inks, and what shows above the bar (the fold). */
 async function layout(page: Page) {
   return page.evaluate(() => {
     const study = document.querySelector<HTMLElement>(
@@ -269,8 +268,78 @@ async function layout(page: Page) {
           : null,
         wordsX: firstWords ? box(firstWords).x : null,
         rows: [...section.querySelectorAll("li")].map((li) => box(li).h),
+        timeRights: [...section.querySelectorAll(".pf-home-base-time")].map(
+          (el) => box(el).right,
+        ),
       };
     });
+    // The fold: where the bar begins, or the scrolling column ends.
+    const scroller = study.closest(".pf-home-scroll") as HTMLElement;
+    const barTop =
+      document.querySelector(".pf-home-dock")?.getBoundingClientRect().top ??
+      Number.POSITIVE_INFINITY;
+    const fold =
+      Math.round(
+        Math.min(barTop, scroller.getBoundingClientRect().bottom) * 10,
+      ) / 10;
+    const top = scroller.getBoundingClientRect().top;
+    const shown = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= top - 0.5 && r.bottom <= fold + 0.5;
+    };
+    // A row by its name (what a screen reader says), a label by its words.
+    const named = (el: Element) => {
+      const open = el.querySelector(".pf-home-base-open");
+      return (
+        open?.getAttribute("aria-label") ??
+        (open ?? el).textContent ??
+        ""
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+    const away = [...study.querySelectorAll("section")].find((section) =>
+      section.querySelector("h2")?.textContent?.startsWith("While"),
+    );
+    const mac = study.querySelector(".pf-home-base-mac") as HTMLElement;
+    const above = {
+      fold,
+      barTop: Math.round(barTop * 10) / 10,
+      // Every label and row wholly above the fold, top to bottom.
+      shown: [...study.querySelectorAll("h2, li, .pf-home-base-mac")]
+        .filter(shown)
+        .map(named),
+      awayLabel: away ? box(away.querySelector("h2") as Element) : null,
+      awayFirstRow: away?.querySelector("li")
+        ? box(away.querySelector("li") as Element)
+        : null,
+      // From the last line of the column to the bar.
+      endToBar:
+        Math.round((fold - mac.getBoundingClientRect().bottom) * 10) / 10,
+    };
+    // The room around the Now line: from the read above it, and to the first
+    // section's label below it.
+    const nowLineBox = (
+      study.querySelector(".pf-home-base-now > p") as HTMLElement
+    ).getBoundingClientRect();
+    const nowRoom = {
+      above:
+        Math.round(
+          (nowLineBox.top -
+            (
+              study.querySelector(".pf-home-base-read") as HTMLElement
+            ).getBoundingClientRect().bottom) *
+            10,
+        ) / 10,
+      below:
+        Math.round(
+          ((
+            study.querySelector(".pf-home-base-section h2") as HTMLElement
+          ).getBoundingClientRect().top -
+            nowLineBox.bottom) *
+            10,
+        ) / 10,
+    };
     const times = [
       ...study.querySelectorAll<HTMLElement>(".pf-home-base-time"),
     ].map((el) => ({ text: el.textContent, ...box(el) }));
@@ -330,6 +399,8 @@ async function layout(page: Page) {
       sections,
       times,
       baselines,
+      nowRoom,
+      above,
       inks,
       contrast: {
         main: ratio(inks.main, ground),
@@ -340,6 +411,38 @@ async function layout(page: Page) {
       },
       overflowX: document.documentElement.scrollWidth > innerWidth,
       moving: study.getAnimations({ subtree: true }).length,
+    };
+  });
+}
+
+/** Each row's face: what draws it and, for an agent, the key its mark is
+ *  given; and how many agent marks the rest of the window draws. */
+function faces(page: Page) {
+  return page.evaluate(() => {
+    const study = document.querySelector(
+      "[data-testid='home-base']",
+    ) as HTMLElement;
+    return {
+      robots: document.querySelectorAll("svg[data-agent-mark]").length,
+      railMarks: [
+        ...document.querySelectorAll("canvas[data-agent-dendrite]"),
+      ].filter((canvas) => !study.contains(canvas)).length,
+      rows: [...study.querySelectorAll("li")].map((li) => {
+        const face = li.querySelector<HTMLElement>(".pf-home-base-face");
+        const words =
+          li.querySelector(".pf-home-base-lead") ??
+          li.querySelector(".pf-home-base-words");
+        return {
+          row: words?.textContent?.trim() ?? "",
+          face: face?.dataset.face ?? "none",
+          drawnBy: face?.querySelector("canvas[data-agent-dendrite]")
+            ? "AgentDendrite"
+            : face?.querySelector("[data-harness]")
+              ? "HarnessFace"
+              : "none",
+          key: face?.dataset.agentKey ?? null,
+        };
+      }),
     };
   });
 }
@@ -475,13 +578,55 @@ test.describe("the study", () => {
     await expect(page.locator(".pf-home-harnesses")).toHaveCount(0);
     const shot = await still(page, path.join(SHOTS, "full-dark-1280.png"));
     const measured = await layout(page);
-    measure("full-dark-1280", { shot, measured });
+    const marks = await faces(page);
+    measure("full-dark-1280", { shot, measured, marks });
     expect(measured.overflowX).toBe(false);
     expect(measured.moving).toBe(0);
     expect(measured.study.w).toBeLessThanOrEqual(720);
+    // Each agent wears its own mark, as the rail draws it; the generic
+    // agent mark is nowhere on the page.
+    expect(marks.robots).toBe(0);
+    expect(marks.rows.map((row) => [row.row, row.face, row.drawnBy])).toEqual([
+      ["Luca", "luca", "AgentDendrite"],
+      ["Vektor", "agent", "AgentDendrite"],
+      ["luca-agent-network-v1", "app", "HarnessFace"],
+      ["mnemos-engine-page", "app", "HarnessFace"],
+      ["Ghost app", "luca", "AgentDendrite"],
+      ["Anima", "agent", "AgentDendrite"],
+      ["Vektor", "agent", "AgentDendrite"],
+      ["Luca", "luca", "AgentDendrite"],
+      ["Mapping the app", "app", "HarnessFace"],
+      ["Weather on Home?", "none", "none"],
+      ["Check the domain renewal", "none", "none"],
+    ]);
+    // The rail draws its Luca the same way, and Luca's three rows are given
+    // the key the rail gives it: the app's own key for Luca (the test app's
+    // Luca is LUCA). Vektor's two rows share one key; three agents, three.
+    expect(marks.railMarks).toBeGreaterThanOrEqual(1);
+    const keysOf = (match: (row: (typeof marks.rows)[number]) => boolean) =>
+      new Set(marks.rows.filter(match).map((row) => row.key));
+    const luca = keysOf((row) => row.face === "luca");
+    const vektor = keysOf((row) => row.row === "Vektor");
+    const anima = keysOf((row) => row.row === "Anima");
+    expect([...luca]).toEqual([LUCA]);
+    expect(vektor.size).toBe(1);
+    expect(new Set([...luca, ...vektor, ...anima]).size).toBe(3);
+    // The fold: "While you were away" and its first row whole above the bar,
+    // and the Now line keeps at least 24 on each side.
+    expect(measured.above.awayLabel?.bottom).toBeLessThanOrEqual(
+      measured.above.fold,
+    );
+    expect(measured.above.awayFirstRow?.bottom).toBeLessThanOrEqual(
+      measured.above.fold,
+    );
+    expect(measured.nowRoom.above).toBeGreaterThanOrEqual(24);
+    expect(measured.nowRoom.below).toBeGreaterThanOrEqual(24);
     // Times line up on one right edge, in tabular figures.
-    const leftOff = measured.times.slice(0, 4);
-    expect(new Set(leftOff.map((time) => time.right)).size).toBe(1);
+    const leftOff = measured.sections.find(
+      (section) => section.label === "Where you left off",
+    );
+    expect(leftOff?.timeRights).toHaveLength(3);
+    expect(new Set(leftOff?.timeRights).size).toBe(1);
     expect(
       await page
         .locator(".pf-home-base-time")
@@ -541,7 +686,9 @@ test.describe("the study", () => {
       study.getByText("On this Mac: Claude Code, Codex", { exact: true }),
     ).toBeVisible();
     const shot = await still(page, path.join(SHOTS, "calm-dark-1280.png"));
-    measure("calm-dark-1280", { shot, measured: await layout(page) });
+    const marks = await faces(page);
+    measure("calm-dark-1280", { shot, measured: await layout(page), marks });
+    expect(marks.robots).toBe(0);
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -558,8 +705,14 @@ test.describe("the study", () => {
       path.join(SHOTS, "full-light-1280.png"),
     );
     const lightMeasured = await layout(light.page);
-    measure("full-light-1280", { shot: lightShot, measured: lightMeasured });
+    const lightMarks = await faces(light.page);
+    measure("full-light-1280", {
+      shot: lightShot,
+      measured: lightMeasured,
+      marks: lightMarks,
+    });
     expect(lightMeasured.overflowX).toBe(false);
+    expect(lightMarks.robots).toBe(0);
     expect(light.errors).toEqual([]);
     await light.context.close();
 
@@ -571,9 +724,11 @@ test.describe("the study", () => {
     const narrowMeasured = await layout(narrow.page);
     measure("full-dark-900", { shot: narrowShot, measured: narrowMeasured });
     expect(narrowMeasured.overflowX).toBe(false);
-    expect(
-      new Set(narrowMeasured.times.slice(0, 4).map((time) => time.right)).size,
-    ).toBe(1);
+    const narrowLeftOff = narrowMeasured.sections.find(
+      (section) => section.label === "Where you left off",
+    );
+    expect(narrowLeftOff?.timeRights).toHaveLength(3);
+    expect(new Set(narrowLeftOff?.timeRights).size).toBe(1);
     await narrow.page.locator(".pf-home-scroll").evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
@@ -684,7 +839,6 @@ test.describe("the study", () => {
       "Pick up luca-agent-network-v1, The memory link fix, in Claude Code, 40 min ago",
       "Pick up mnemos-engine-page, The engine page, in Codex, Yesterday",
       "Pick up Ghost app, Set up, ready when you are, in Luca, Nov 21",
-      "Pick up scratch, in Claude Code, Nov 23",
       "Earlier places you left off",
       "Anima wrote two journal pages.",
       "Read Anima’s two journal pages",
@@ -705,26 +859,85 @@ test.describe("the study", () => {
     await context.close();
   });
 
-  test("reduced motion changes nothing: nothing moves", async ({ browser }) => {
-    const hashes: string[] = [];
-    for (const reducedMotion of ["reduce", "no-preference"] as const) {
+  test("Reduce Motion holds it all still; with motion only the marks live", async ({
+    browser,
+  }) => {
+    // Under Reduce Motion: the column three seconds apart is the same to the
+    // pixel, marks and all, and nothing in it animates.
+    const reduce = await open(browser, { height: 800, width: 1280 });
+    const column = reduce.page.getByTestId("home-base");
+    const first = path.join(PROOF, "motion-reduce-0s.png");
+    const later = path.join(PROOF, "motion-reduce-3s.png");
+    const reduceMasked = path.join(PROOF, "motion-reduce-masked.png");
+    await column.screenshot({ path: first });
+    await reduce.page.clock.runFor(3000);
+    await column.screenshot({ path: later });
+    await column.screenshot({
+      mask: [column.locator("canvas")],
+      path: reduceMasked,
+    });
+    expect(
+      await column.evaluate((el) => el.getAnimations({ subtree: true }).length),
+    ).toBe(0);
+    expect(reduce.errors).toEqual([]);
+    await reduce.context.close();
+
+    // With motion allowed: the same column but for the agents' marks, which
+    // live as the rail's do.
+    const live = await open(browser, {
+      height: 800,
+      reducedMotion: "no-preference",
+      width: 1280,
+    });
+    const liveColumn = live.page.getByTestId("home-base");
+    const liveMasked = path.join(PROOF, "motion-live-masked.png");
+    await liveColumn.screenshot({
+      mask: [liveColumn.locator("canvas")],
+      path: liveMasked,
+    });
+    expect(
+      await liveColumn.evaluate(
+        (el) => el.getAnimations({ subtree: true }).length,
+      ),
+    ).toBe(0);
+    expect(live.errors).toEqual([]);
+    await live.context.close();
+
+    measure("reduced-motion", {
+      reduceAt0s: sha(first),
+      reduceAt3s: sha(later),
+      reduceMarksMasked: sha(reduceMasked),
+      liveMarksMasked: sha(liveMasked),
+    });
+    expect(sha(later)).toBe(sha(first));
+    expect(sha(liveMasked)).toBe(sha(reduceMasked));
+  });
+
+  test("the whole column at once, dark and light", async ({ browser }) => {
+    for (const mode of ["dark", "light"] as const) {
       const { context, errors, page } = await open(browser, {
         height: 800,
-        reducedMotion,
+        mode,
         width: 1280,
       });
-      const file = path.join(PROOF, `motion-${reducedMotion}.png`);
-      await page.getByTestId("home-base").screenshot({ path: file });
-      hashes.push(sha(file));
+      // As tall as the column needs: the window grows by what was hidden.
+      const scroller = page.locator(".pf-home-scroll");
+      const hidden = await scroller.evaluate(
+        (el) => el.scrollHeight - el.clientHeight,
+      );
+      const height = 800 + Math.ceil(hidden);
+      await page.setViewportSize({ width: 1280, height });
+      await page.waitForTimeout(300);
+      await waitForAnimations(page);
       expect(
-        await page
-          .getByTestId("home-base")
-          .evaluate((el) => el.getAnimations({ subtree: true }).length),
-      ).toBe(0);
+        await scroller.evaluate((el) => el.scrollHeight - el.clientHeight),
+      ).toBeLessThanOrEqual(0);
+      const shot = await still(page, path.join(SHOTS, `full-${mode}-tall.png`));
+      const measured = await layout(page);
+      measure(`full-${mode}-tall`, { shot, height, measured });
+      expect(measured.overflowX).toBe(false);
       expect(errors).toEqual([]);
       await context.close();
     }
-    measure("reduced-motion", { reduce: hashes[0], noPreference: hashes[1] });
-    expect(hashes[1]).toBe(hashes[0]);
   });
 });
