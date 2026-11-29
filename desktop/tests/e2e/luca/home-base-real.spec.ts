@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import {
+  type Browser,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 
 import {
   createHarnessDashboardFixture,
@@ -1898,4 +1904,212 @@ test("Create on Home leaves Needs you's own line in the row's place, and it leav
   await expect(line).toHaveCount(0);
   expect(errors).toEqual([]);
   await context.close();
+});
+
+/** Run once against the release line's build with HOME_BASE_PHASE=base (it
+ *  keeps what it sees), then against this build, which compares. */
+const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
+
+/** The app with Home's switch off, as the release line has it (the shell's
+ *  frame on, no `home-base` override), the same records seeded, at one place. */
+async function bootOff(
+  browser: Browser,
+  hash: string,
+  ready: (page: Page) => Promise<void>,
+) {
+  const context = await browser.newContext({
+    colorScheme: "dark",
+    deviceScaleFactor: 2,
+    reducedMotion: "reduce",
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.clock.install({ time: CLOCK });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await installMockBridge(page, {
+    managedAgents: AGENTS.map((agent) => ({ ...agent })),
+    ...WAITING,
+  });
+  await page.addInitScript(
+    ({ fixture, key }) => {
+      const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
+      overrides["shell-frame"] = true;
+      delete overrides["home-base"];
+      localStorage.setItem(key, JSON.stringify(overrides));
+      localStorage.setItem("buzz-theme", "vitesse-black");
+      localStorage.setItem("buzz-follow-system", "false");
+      (
+        window as Window & { __BUZZ_E2E_HARNESS_DASHBOARD__?: unknown }
+      ).__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
+    },
+    { fixture: harness(), key: FEATURE_OVERRIDES_STORAGE_KEY },
+  );
+  await expect(async () => {
+    await page.goto(`/#${hash}`);
+    await ready(page);
+  }).toPass({ timeout: 60_000 });
+  await page.evaluate(() => document.fonts.ready);
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(800);
+  await waitForAnimations(page);
+  return { context, errors, page };
+}
+
+/** The controls under a message bar arrive a moment after the bar itself. */
+async function composerSettled(page: Page) {
+  await expect(page.getByTestId("conversation-access-picker")).toBeVisible();
+  await expect(page.getByTestId("conversation-effort-picker")).toBeVisible();
+}
+
+test("switch off: the rail, a chat with its task card, Home and Needs you are the release line's", async ({
+  browser,
+}) => {
+  const views: Array<{
+    name: string;
+    hash: string;
+    part: string;
+    ready: (page: Page) => Promise<void>;
+    shoot?: (page: Page) => Promise<Locator>;
+    floatingDay?: string;
+  }> = [
+    {
+      // The rail alone: Luca's empty chat beside it greets with a slow fade.
+      name: "rail",
+      hash: "/",
+      part: "[data-shell-rail]",
+      ready: async (page: Page) => {
+        await expect(page.locator("[data-shell-rail]")).toBeVisible();
+        await composerSettled(page);
+      },
+      shoot: async (page: Page) => page.locator("[data-shell-rail]"),
+    },
+    {
+      name: "chat-task-card",
+      hash: `/channels/${GENERAL}`,
+      part: "main",
+      ready: async (page: Page) => {
+        await expect(
+          page.getByTestId("conversation-activity-shelf"),
+        ).toBeVisible();
+        await composerSettled(page);
+      },
+      floatingDay: "Today",
+    },
+    {
+      // The card alone, its running task's Stop brought into view.
+      name: "task-card",
+      hash: `/channels/${GENERAL}`,
+      part: "[data-testid='conversation-activity-shelf']",
+      ready: async (page: Page) => {
+        await expect(
+          page.getByTestId("conversation-activity-shelf"),
+        ).toBeVisible();
+        await composerSettled(page);
+      },
+      shoot: async (page: Page) => {
+        const card = page.getByTestId("conversation-activity-shelf");
+        await card
+          .getByRole("button", { name: /^Stop/ })
+          .first()
+          .scrollIntoViewIfNeeded();
+        await waitForAnimations(page);
+        return card;
+      },
+    },
+    {
+      name: "home",
+      hash: "/dashboard",
+      part: "[data-testid='home-dashboard']",
+      ready: (page: Page) =>
+        expect(page.getByTestId("home-dashboard")).toBeVisible(),
+    },
+    {
+      name: "needs-you",
+      hash: "/needs-you",
+      part: "[data-testid='needs-you-card']",
+      ready: (page: Page) =>
+        expect(page.getByTestId("needs-you-card")).toBeVisible(),
+    },
+  ];
+  const seen: Record<string, { picture: string; text: string }> = {};
+  for (const view of views) {
+    const { context, errors, page } = await bootOff(
+      browser,
+      view.hash,
+      view.ready,
+    );
+    await expect(page.getByTestId("home-base")).toHaveCount(0);
+    // Moving marks (each agent's dendrite) are masked: they grow afresh.
+    const mask = [];
+    for (const canvas of await page.locator("canvas").all()) {
+      const box = await canvas.boundingBox();
+      if (box && box.width < 200 && box.height < 200) mask.push(canvas);
+    }
+    const file = path.join(
+      PROOF,
+      `switch-off-${view.name}-${BASE_PHASE ? "base" : "ours"}.png`,
+    );
+    mkdirSync(PROOF, { recursive: true });
+    const options = {
+      animations: "disabled" as const,
+      caret: "hide" as const,
+      mask,
+      path: file,
+    };
+    if (view.shoot) await (await view.shoot(page)).screenshot(options);
+    else await page.screenshot(options);
+    seen[view.name] = {
+      picture: sha(file),
+      text: await page
+        .locator(view.part)
+        .first()
+        .evaluate((el) => (el as HTMLElement).innerText),
+    };
+    expect(errors, view.name).toEqual([]);
+    await context.close();
+  }
+  const baseFile = path.join(PROOF, "switch-off-base.json");
+  if (BASE_PHASE) {
+    measure("switch-off-base", seen);
+    return;
+  }
+  const base: typeof seen = existsSync(baseFile)
+    ? JSON.parse(readFileSync(baseFile, "utf8"))
+    : {};
+  // A chat draws its day label in the list or floating over it, by timing,
+  // and the release line's build does both: that label's place in the text
+  // is set aside (its count is kept), and so are the blank lines around it.
+  const textOf = (name: string, text: string | undefined) => {
+    const day = views.find((view) => view.name === name)?.floatingDay;
+    if (text === undefined || !day) return text;
+    const lines = text.split("\n").filter((line) => line.trim() !== "");
+    const days = lines.filter((line) => line === day).length;
+    return [`${day} ×${days}`, ...lines.filter((line) => line !== day)].join(
+      "\n",
+    );
+  };
+  const result = Object.fromEntries(
+    views.map(({ name }) => [
+      name,
+      {
+        picture: seen[name]?.picture === base[name]?.picture,
+        text: textOf(name, seen[name]?.text) === textOf(name, base[name]?.text),
+        compared: Boolean(base[name]),
+      },
+    ]),
+  );
+  measure("switch-off", { result, seen });
+  for (const { name } of views) {
+    if (!base[name]) continue;
+    expect
+      .soft(textOf(name, seen[name]?.text), `${name} text`)
+      .toBe(textOf(name, base[name]?.text));
+    expect
+      .soft(seen[name]?.picture, `${name} picture`)
+      .toBe(base[name]?.picture);
+  }
 });
