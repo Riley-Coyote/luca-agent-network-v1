@@ -330,6 +330,14 @@ function Waiting({ needs }: { needs: ReturnType<typeof useNeedsYouItems> }) {
     [needs.items],
   );
   const { listRef, onFocus } = useAskFocusHandoff(keys);
+  // A long name is cut (homeBase.css); the whole of it shows on hover. The
+  // row (PlaceAskRow) titles only its ask, so its name is titled here.
+  React.useLayoutEffect(() => {
+    for (const name of listRef.current?.querySelectorAll<HTMLElement>(
+      ".luca-place-row-summary",
+    ) ?? [])
+      name.title = name.textContent ?? "";
+  });
   if (shown.length === 0) return null;
   const more = needs.items.length - shown.length;
   return (

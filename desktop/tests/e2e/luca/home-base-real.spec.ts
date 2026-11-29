@@ -297,6 +297,7 @@ const TITLES = {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 type Boot = {
+  agents?: typeof AGENTS;
   fixture?: HarnessDashboardFixture | null;
   height?: number;
   /** Commands whose answers are held back until this many ms after the
@@ -310,6 +311,7 @@ type Boot = {
 async function boot(
   browser: Browser,
   {
+    agents = AGENTS,
     fixture = harness(),
     height = 800,
     hold,
@@ -358,7 +360,7 @@ async function boot(
       ).__TAURI_INTERNALS__ = internals;
     }, hold);
   await installMockBridge(page, {
-    managedAgents: AGENTS.map((agent) => ({ ...agent })),
+    managedAgents: agents.map((agent) => ({ ...agent })),
     ...waiting,
   });
   await page.addInitScript(
@@ -1218,4 +1220,257 @@ test("the whole column at once, dark and light, and its keyboard path", async ({
     await context.close();
   }
   measure("real-stills", stills);
+});
+
+/** Eighty characters of each kind of words a row can hold. */
+const LONG = {
+  name: "Atlas, who keeps the release notes, the changelog and each store listing in step",
+  other:
+    "Wren, who writes each word the Tidepool app says to the people who first open it",
+  ask: "Run the release script for the Tidepool landing page and all its store listings.",
+  question:
+    "Should the landing page for the Tidepool app say preview, beta, or early access?",
+  folder:
+    "delta-project-with-a-very-long-folder-name-that-goes-on-and-on-past-eighty-chars",
+  task: "Rewrite every chapter of the guide so each one reads well aloud and on the phone",
+};
+
+type Box = { x: number; y: number; right: number; bottom: number };
+
+/** Every row's parts as the boxes they are drawn in (each cut to whatever
+ *  clips it), each read with its row in view, and what would scroll
+ *  sideways. */
+async function layout(page: Page) {
+  return page.evaluate(() => {
+    const base = document.querySelector<HTMLElement>(
+      "[data-testid='home-base']",
+    );
+    if (!base) throw new Error("Home is not drawn.");
+    const box = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      let drawn = { x: r.x, y: r.y, right: r.right, bottom: r.bottom };
+      for (
+        let up = el.parentElement;
+        up && up !== base;
+        up = up.parentElement
+      ) {
+        if (getComputedStyle(up).overflowX === "visible") continue;
+        const clip = up.getBoundingClientRect();
+        drawn = {
+          x: Math.max(drawn.x, clip.x),
+          y: Math.max(drawn.y, clip.y),
+          right: Math.min(drawn.right, clip.right),
+          bottom: Math.min(drawn.bottom, clip.bottom),
+        };
+      }
+      return drawn;
+    };
+    // One character's width in the element's own type: the "0" (`ch`).
+    const ch = (el: Element) => {
+      const pen = document.createElement("canvas").getContext("2d");
+      if (!pen) return 0;
+      pen.font = getComputedStyle(el).font;
+      return pen.measureText("0").width;
+    };
+    // Something else is drawn at its middle.
+    const covered = (el: Element | null) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        r.x + r.width / 2,
+        r.y + r.height / 2,
+      );
+      return !(hit && (hit === el || el.contains(hit)));
+    };
+    // Before anything is scrolled into view: what scrolls sideways.
+    const doc = document.scrollingElement as HTMLElement;
+    const sideways = [{ who: "page", el: doc }];
+    for (let el = base.parentElement; el; el = el.parentElement)
+      if (/auto|scroll/.test(getComputedStyle(el).overflowX))
+        sideways.push({ who: el.className.toString(), el });
+    const scroll = sideways.map(({ who, el }) => ({
+      who,
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+    }));
+    const asks = [...base.querySelectorAll(".pf-home-base-asks > li")].map(
+      (li) => {
+        li.scrollIntoView({ block: "center", inline: "nearest" });
+        const name = li.querySelector(".luca-place-row-summary");
+        const answers = [...li.querySelectorAll(".luca-ask-answers button")];
+        return {
+          key: (li as HTMLElement).dataset.askKey ?? "",
+          ch: name ? ch(name) : 0,
+          name: box(name),
+          ask: box(li.querySelector(".luca-place-row-title")),
+          answers: answers.map(box),
+          clipped: answers.filter((b) => b.scrollWidth > b.clientWidth + 1)
+            .length,
+          covered: answers.filter(covered).length,
+          words: name?.textContent ?? "",
+          hover: name?.getAttribute("title") ?? null,
+          spoken:
+            li
+              .querySelector(".luca-place-row-open")
+              ?.getAttribute("aria-label") ?? "",
+        };
+      },
+    );
+    const rows = [...base.querySelectorAll(".pf-home-base-row")].map((li) => {
+      li.scrollIntoView({ block: "center", inline: "nearest" });
+      const time = li.querySelector(".pf-home-base-time");
+      const stop = li.querySelector(".pf-home-base-actions button");
+      return {
+        words: li.querySelector(".pf-home-base-lead")?.textContent ?? "",
+        row: box(li),
+        open: box(li.querySelector(".pf-home-base-open")),
+        lead: box(li.querySelector(".pf-home-base-lead")),
+        rest: box(li.querySelector(".pf-home-base-rest")),
+        time: box(time),
+        stop: box(stop),
+        covered: [time, stop].filter(covered).length,
+      };
+    });
+    const column = base.getBoundingClientRect();
+    return { asks, rows, scroll, column: { right: column.right } };
+  });
+}
+
+/** Two drawn boxes share more than half a pixel each way. A box cut away
+ *  to nothing is not drawn. */
+const overlaps = (a: Box | null, b: Box | null) =>
+  Boolean(
+    a &&
+      b &&
+      a.right - a.x > 0.5 &&
+      b.right - b.x > 0.5 &&
+      a.x < b.right - 0.5 &&
+      b.x < a.right - 0.5 &&
+      a.y < b.bottom - 0.5 &&
+      b.y < a.bottom - 0.5,
+  );
+
+test("long words never hide an ask or cover an answer, and the page never scrolls sideways", async ({
+  browser,
+}) => {
+  for (const [name, words] of Object.entries(LONG))
+    expect(words, name).toHaveLength(80);
+  const agents = AGENTS.map((agent) =>
+    agent.pubkey === ATLAS
+      ? { ...agent, name: LONG.name }
+      : agent.pubkey === WREN
+        ? { ...agent, name: LONG.other }
+        : agent,
+  );
+  const waiting = {
+    ...WAITING,
+    managedInputs: WAITING.managedInputs.map((input) => ({
+      ...input,
+      request: { ...input.request, message: LONG.question },
+    })),
+    managedPermissions: [permission("permission-release", LONG.ask)],
+  };
+  const seeded = () => {
+    const fixture = harness();
+    const [newest] = fixture.lists.claude_code.sessions;
+    fixture.lists.claude_code.sessions = [
+      {
+        ...newest,
+        selectionKey: "stable-home-claude-long",
+        sessionId: "home-claude-long",
+        updatedAt: nanos(1),
+        workingFolder: `/synthetic/work/${LONG.folder}`,
+        workspace: LONG.folder,
+      },
+      ...fixture.lists.claude_code.sessions,
+    ];
+    const [first, ...rest] = fixture.tasks;
+    fixture.tasks = [{ ...first, summary: LONG.task }, ...rest];
+    return fixture;
+  };
+  const sizes = [
+    [1280, 800],
+    [900, 700],
+    [800, 500],
+  ] as const;
+  const seen: Record<string, unknown> = {};
+  for (const mode of ["dark", "light"] as const)
+    for (const [width, height] of sizes) {
+      const { context, errors, page } = await boot(browser, {
+        agents,
+        fixture: seeded(),
+        height,
+        mode,
+        waiting,
+        width,
+      });
+      await settle(page);
+      await expect(
+        page.getByTestId("home-base").getByText(LONG.task),
+      ).toBeVisible();
+      const take = `${mode}-${width}x${height}`;
+      if (mode === "light" && width === 900)
+        seen.still = await still(
+          page,
+          path.join(SHOTS, "fix-long-name-900-light.png"),
+        );
+      const shape = await layout(page);
+      seen[take] = shape;
+      measure("fix-long-text", seen);
+      // Nothing scrolls sideways.
+      for (const each of shape.scroll)
+        expect
+          .soft(each.scroll, `${take} ${each.who}`)
+          .toBeLessThanOrEqual(each.client);
+      expect(shape.asks).toHaveLength(5);
+      for (const ask of shape.asks) {
+        const where = `${take} ${ask.key}`;
+        // Name, ask and answers: no two drawn over each other.
+        const parts = [ask.name, ask.ask, ...ask.answers];
+        for (const [i, a] of parts.entries())
+          for (const b of parts.slice(i + 1))
+            expect.soft(overlaps(a, b), `${where} overlap`).toBe(false);
+        // The answers whole and unshrunk, nothing on them.
+        expect.soft(ask.clipped, `${where} clipped`).toBe(0);
+        expect.soft(ask.covered, `${where} covered`).toBe(0);
+        // The name cut at twenty characters at most; the ask keeps sixteen.
+        const nameWidth = (ask.name?.right ?? 0) - (ask.name?.x ?? 0);
+        const askWidth = (ask.ask?.right ?? 0) - (ask.ask?.x ?? 0);
+        expect
+          .soft(nameWidth, `${where} name`)
+          .toBeLessThanOrEqual(ask.ch * 20 + 1);
+        expect
+          .soft(askWidth, `${where} ask`)
+          .toBeGreaterThanOrEqual(ask.ch * 16 - 1);
+        // Answers on a second line start at the words' left edge.
+        const first = ask.answers[0];
+        if (first && ask.name && first.y >= ask.name.bottom)
+          expect
+            .soft(Math.abs(first.x - ask.name.x), `${where} edge`)
+            .toBeLessThanOrEqual(1);
+        // The whole name stays in the spoken name and the hover title.
+        expect.soft(ask.spoken, `${where} spoken`).toContain(ask.words);
+        expect.soft(ask.hover, `${where} hover`).toBe(ask.words);
+      }
+      for (const row of shape.rows) {
+        const where = `${take} ${row.words.slice(0, 24)}`;
+        const parts = [row.lead, row.rest, row.time, row.stop];
+        for (const [i, a] of parts.entries())
+          for (const b of parts.slice(i + 1))
+            expect.soft(overlaps(a, b), `${where} overlap`).toBe(false);
+        // The time and Stop at their places, whole, nothing on them.
+        expect.soft(row.covered, `${where} covered`).toBe(0);
+        if (row.time && row.open)
+          expect
+            .soft(row.time.right, `${where} time`)
+            .toBeLessThanOrEqual(row.open.right);
+        if (row.row && shape.column)
+          expect
+            .soft(row.row.right, `${where} edge`)
+            .toBeLessThanOrEqual(shape.column.right + 8.5);
+      }
+      expect(errors).toEqual([]);
+      await context.close();
+    }
 });

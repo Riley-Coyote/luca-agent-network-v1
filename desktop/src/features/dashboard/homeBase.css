@@ -352,7 +352,14 @@ textarea.pf-home-base-now:focus-visible {
  * whole of it in the row's spoken name and its title), the answers at the
  * end; the mark, the words and the answers' plates on one middle line. A
  * kind's faint line (Details, a proposal's defaults and Change…) and its long
- * form sit under, on the words' edge. */
+ * form sit under, on the words' edge.
+ *
+ * Long words (WP-66 round 2, decision 1): the answers never shrink and
+ * nothing is drawn over them. The name gives way first, cut at twenty
+ * characters at most; the ask keeps sixteen. When the row's own column
+ * cannot hold the mark, the name, sixteen characters of ask and the
+ * answers on one line, the answers move under the ask, on the words' edge:
+ * the row's padding is that edge, and the mark sits in it. */
 .pf-home-base-asks {
   list-style: none;
   margin: 0;
@@ -365,7 +372,7 @@ textarea.pf-home-base-now:focus-visible {
   display: flex;
   flex-wrap: wrap;
   margin: 0 -8px;
-  padding: 8px;
+  padding: 8px 8px 8px 36px;
   row-gap: 0;
 }
 
@@ -373,15 +380,17 @@ textarea.pf-home-base-now:focus-visible {
   background: var(--pf-home-line);
 }
 
+/* The mark in the padding: 18 wide, 10 to the words, 28 before them. */
 .pf-dashboard .pf-home-base-asks .luca-place-row-face {
   height: auto;
+  margin-left: -28px;
   width: 18px;
 }
 
 .pf-dashboard .pf-home-base-asks .luca-place-row-open {
   align-items: baseline;
   display: flex;
-  flex: 1 1 0;
+  flex: 1 1 auto;
   gap: 10px;
   justify-content: flex-start;
   line-height: var(--type-ui-leading);
@@ -394,18 +403,27 @@ textarea.pf-home-base-now:focus-visible {
 
 .pf-dashboard .pf-home-base-asks .luca-place-row-summary {
   color: var(--home-base-ink);
-  flex: none;
+  flex: 0 1 auto;
   font-size: var(--type-ui-size);
-  order: -1;
-}
-
-.pf-dashboard .pf-home-base-asks .luca-place-row-title {
-  color: var(--home-base-second);
-  font-size: var(--type-ui-size);
+  max-width: 20ch;
   min-width: 0;
+  order: -1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Sixteen characters is what the ask brings to the row's measure, and the
+ * least it is ever given; it takes whatever else the line has. */
+.pf-dashboard .pf-home-base-asks .luca-place-row-title {
+  color: var(--home-base-second);
+  flex: 1 0 auto;
+  font-size: var(--type-ui-size);
+  min-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 16ch;
 }
 
 .pf-dashboard .pf-home-base-asks .luca-ask-answers {
@@ -416,7 +434,7 @@ textarea.pf-home-base-now:focus-visible {
 
 .pf-dashboard .pf-home-base-asks .luca-ask-extra {
   flex-basis: 100%;
-  margin: 2px 0 0 28px;
+  margin: 2px 0 0;
   order: 2;
 }
 
