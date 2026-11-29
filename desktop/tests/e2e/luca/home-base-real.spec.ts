@@ -2000,13 +2000,15 @@ const NOT_EVERYTHING =
 /** What Home did as it arrived: each time Waiting on you came or went and
  *  the rows it came with, each wording the sentence had, when the line
  *  saying a list failed first showed, where the top stood at its first
- *  paint, and each place the first section below Waiting on you's stood. */
+ *  paint, each place the first section below Waiting on you's stood, and
+ *  each new arrangement of every section (WP-68 round 2). */
 async function watchArrival(page: Page) {
   await page.addInitScript(() => {
     type Box = { y: number; height: number } | null;
     const seen = {
       below: [] as { at: number; name: string; y: number }[],
       failedLine: null as number | null,
+      layout: [] as { at: number; sections: [string, number][] }[],
       sentences: [] as { at: number; text: string }[],
       top: null as { headline: Box; read: Box } | null,
       waiting: [] as { at: number; keys: string[]; present: boolean }[],
@@ -2049,6 +2051,17 @@ async function watchArrival(page: Page) {
         if (last?.name !== name || last.y !== y)
           seen.below.push({ at, name, y });
       }
+      const sections = [...home.querySelectorAll(".pf-home-base-section")].map(
+        (each): [string, number] => [
+          each.querySelector("h2")?.firstChild?.textContent ?? "",
+          each.getBoundingClientRect().y,
+        ],
+      );
+      if (
+        JSON.stringify(sections) !==
+        JSON.stringify(seen.layout.at(-1)?.sections ?? [])
+      )
+        seen.layout.push({ at, sections });
       const text =
         home.querySelector(".pf-home-base-sentence")?.textContent ?? "";
       if (text !== (seen.sentences.at(-1)?.text ?? ""))
@@ -2079,6 +2092,7 @@ async function arrival(page: Page) {
       __ARRIVAL__?: {
         below: { at: number; name: string; y: number }[];
         failedLine: number | null;
+        layout: { at: number; sections: [string, number][] }[];
         sentences: { at: number; text: string }[];
         top: Record<string, { height: number; y: number } | null> | null;
         waiting: { at: number; keys: string[]; present: boolean }[];
@@ -2089,6 +2103,7 @@ async function arrival(page: Page) {
       ...(w.__ARRIVAL__ ?? {
         below: [],
         failedLine: null,
+        layout: [],
         sentences: [],
         top: null,
         waiting: [],
@@ -2278,7 +2293,7 @@ test("WP-68: a list that never answers is shown as failed at eight seconds, and 
   await context.close();
 });
 
-test("WP-68: with every list quick, Waiting on you and the sentence come once and stay", async ({
+test("WP-68: with every list quick, Waiting on you, the sections under it and the sentence come once, together, and nothing is pushed", async ({
   browser,
 }) => {
   const { context, errors, page } = await boot(browser, { watch: true });
@@ -2294,7 +2309,91 @@ test("WP-68: with every list quick, Waiting on you and the sentence come once an
   expect(seen.waiting.map((each) => each.present)).toEqual([true]);
   expect(seen.sentences.map((each) => each.text)).toEqual([SENTENCE]);
   expect(seen.now).toEqual(seen.top);
-  expect(pushed.moves).toBeLessThanOrEqual(1);
+  // Round 2: the sections under Waiting on you wait for it, so all of it
+  // comes in one render, with the sentence, and nothing is pushed.
+  expect(seen.below[0]?.at).toBe(seen.waiting[0]?.at);
+  expect(seen.sentences[0]?.at).toBe(seen.waiting[0]?.at);
+  expect(pushed).toMatchObject({ moves: 0, px: 0 });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+/** Every section's place on the page, from the first time it was drawn to
+ *  now: how many times it moved, and how far in all (WP-68 round 2). */
+function sectionMoves(seen: Awaited<ReturnType<typeof arrival>>) {
+  const moves: Record<string, { first: number; moves: number; px: number }> =
+    {};
+  for (const { sections } of seen.layout)
+    for (const [name, y] of sections) {
+      const was = moves[name];
+      if (!was) moves[name] = { first: y, moves: 0, px: 0 };
+      else if (was.first + was.px !== y)
+        moves[name] = {
+          first: was.first,
+          moves: was.moves + 1,
+          px: y - was.first,
+        };
+    }
+  return moves;
+}
+
+test("WP-68 round 2: on a quick day the page under the paragraph is drawn once and nothing in it moves", async ({
+  browser,
+}) => {
+  // Nothing is done to the page once it opens, so whatever moves would be
+  // Home's own arriving.
+  const { context, errors, page } = await boot(browser, { watch: true });
+  await expect(page.locator(".pf-home-base-sentence")).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(2500);
+  const seen = await arrival(page);
+  const moved = sectionMoves(seen);
+  measure("quick-untouched", { ...seen, moved });
+  // Every section came in the same render, Waiting on you first.
+  const first = seen.layout[0];
+  expect(first?.sections.map(([name]) => name)).toEqual([
+    "Waiting on you",
+    "Where you left off",
+    "In motion",
+  ]);
+  expect(first?.at).toBe(seen.waiting[0]?.at);
+  expect(seen.sentences[0]?.at).toBe(first?.at);
+  // And none of them moved after.
+  for (const [name, each] of Object.entries(moved))
+    expect(each, name).toMatchObject({ moves: 0, px: 0 });
+  expect(seen.now).toEqual(seen.top);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-68 round 2: a slow list: the sections come at their one second, then Waiting on you pushes them once", async ({
+  browser,
+}) => {
+  const { context, errors, page } = await boot(browser, {
+    hold: { [LISTS.permissions]: 4000 },
+    watch: true,
+  });
+  await expect(page.locator(".pf-home-base-sentence")).toHaveText(SENTENCE, {
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(500);
+  const seen = await arrival(page);
+  const pushed = pushedBelow(seen);
+  const came =
+    seen.below[0] && seen.home !== null
+      ? Math.round(seen.below[0].at - seen.home)
+      : null;
+  measure("slow-list", { ...seen, came, pushed });
+  // The sections waited for the lists, but not past their one second.
+  expect(came).toBeGreaterThanOrEqual(900);
+  expect(came).toBeLessThan(1600);
+  // Waiting on you came when its list answered, and pushed them, once.
+  expect(seen.waiting.map((each) => each.present)).toEqual([true]);
+  expect(seen.waiting[0]?.at).toBeGreaterThanOrEqual(4000);
+  expect(pushed.moves).toBe(1);
+  expect(pushed.px).toBeGreaterThan(0);
+  expect(seen.now).toEqual(seen.top);
   expect(errors).toEqual([]);
   await context.close();
 });

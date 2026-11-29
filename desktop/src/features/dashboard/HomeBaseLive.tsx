@@ -135,8 +135,9 @@ function useConversations() {
  * you, where you left off and what is in motion, every row from the lists,
  * hooks and calls Needs you, Work in motion and All work already use. The
  * day, Now and the greeting show at once; the rest arrives together, at its
- * first answers or after one second. A part that failed says so in place. It
- * shows no drawing: the app has no source of them yet.
+ * first answers (the five lists of asks among them) or after one second. A
+ * part that failed says so in place. It shows no drawing: the app has no
+ * source of them yet.
  */
 export function HomeBaseLive({
   companion,
@@ -198,35 +199,39 @@ export function HomeBaseLive({
       : []),
   ];
 
-  // The parts come at the first answers or after one second, and once come
-  // they stay: finding Luca's conversation a moment later, whose sessions are
-  // then read too, never takes them away again (WP-68).
-  const [came, setCame] = React.useState(false);
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => setCame(true), 1000);
-    return () => window.clearTimeout(timer);
-  }, []);
   // A list still unanswered after eight seconds is shown as failed (WP-68).
   const [overdue, setOverdue] = React.useState(false);
   React.useEffect(() => {
     const timer = window.setTimeout(() => setOverdue(true), 8000);
     return () => window.clearTimeout(timer);
   }, []);
-  const sessionsRead = Boolean(companion.channel && companion.ready);
-  const sources = [taskQuery, connections, conversations.query];
-  const arrived =
-    came ||
-    (sources.every(answered) && (!sessionsRead || lists.every(answered)));
-  React.useEffect(() => {
-    if (arrived) setCame(true);
-  }, [arrived]);
-
   // Waiting on you comes once all five of its lists have answered or failed,
   // and the sentence once every list it counts has; a count that is not
   // known is never given (WP-68). What is in motion is counted only from a
   // read of the task list: a task's own news before it, or after a failed
   // read, is not a count of them all.
   const waiting = homeBaseWaiting(standing.standing, overdue);
+
+  // The parts come together, Waiting on you with them, at the first answers
+  // or after one second, and once come they stay: finding Luca's
+  // conversation a moment later, whose sessions are then read too, never
+  // takes them away again (WP-68). A list of asks slower than the second
+  // comes after them, on its own.
+  const [came, setCame] = React.useState(false);
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setCame(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const sessionsRead = Boolean(companion.channel && companion.ready);
+  const sources = [taskQuery, connections, conversations.query];
+  const arrived =
+    came ||
+    (waiting.known &&
+      sources.every(answered) &&
+      (!sessionsRead || lists.every(answered)));
+  React.useEffect(() => {
+    if (arrived) setCame(true);
+  }, [arrived]);
   const tasksStanding = useQueryListStanding(ALL_RUNTIME_TASKS_KEY);
   const sentence =
     arrived && waiting.known && (tasksStanding !== "unanswered" || overdue)
