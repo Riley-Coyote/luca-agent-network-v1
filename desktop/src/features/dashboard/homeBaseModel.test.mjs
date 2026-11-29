@@ -84,15 +84,6 @@ const session = (fields) => ({
   ...fields,
 });
 
-const titled = (updatedAt, title) => ({
-  available: true,
-  preview: "",
-  sessionId: `session-${updatedAt}`,
-  title,
-  updatedAt,
-  visibleMessageCount: 2,
-});
-
 describe("homeBasePlaces", () => {
   it("keeps one row per folder and harness: the newest session wins", () => {
     const places = homeBasePlaces({
@@ -111,7 +102,6 @@ describe("homeBasePlaces", () => {
           session({ selectionKey: "codex", updatedAt: "2026-11-28T09:00:00Z" }),
         ],
       },
-      titles: {},
     });
     assert.deepEqual(
       places.map((place) => [place.key, place.session.selectionKey]),
@@ -151,7 +141,6 @@ describe("homeBasePlaces", () => {
           session({ selectionKey: "timeless", updatedAt: null }),
         ],
       },
-      titles: {},
     });
     assert.deepEqual(
       places.map((place) => place.key),
@@ -159,53 +148,34 @@ describe("homeBasePlaces", () => {
     );
   });
 
-  it("takes a title only where the Brain-connected list has one for that session", () => {
+  it("names a session by its folder alone: no title is known to be its own", () => {
+    // Changed a moment apart, in the same second and the next: nothing of
+    // one session ever names another.
     const places = homeBasePlaces({
       conversations: [],
       sessions: {
         claude_code: [
           session({
-            selectionKey: "titled",
-            updatedAt: "2026-11-28T12:00:05.123456789+00:00",
+            selectionKey: "alpha",
+            updatedAt: "2026-11-28T12:00:00.700456789+00:00",
+            workingFolder: "/a",
+            workspace: "alpha",
           }),
           session({
-            selectionKey: "untitled",
-            updatedAt: "2026-11-28T11:00:00Z",
+            selectionKey: "beta",
+            title: "3f2a9c1e-6b7d-4e8f-9a0b-1c2d3e4f5a6b",
+            updatedAt: "2026-11-28T12:00:01.200456789+00:00",
             workingFolder: "/b",
-          }),
-          session({
-            selectionKey: "twin-1",
-            updatedAt: "2026-11-28T10:00:00.100Z",
-            workingFolder: "/c",
-          }),
-          session({
-            selectionKey: "twin-2",
-            updatedAt: "2026-11-28T10:00:00.900Z",
-            workingFolder: "/d",
+            workspace: "beta",
           }),
         ],
-        codex: [
-          session({ selectionKey: "codex", updatedAt: "2026-11-28T09:00:00Z" }),
-        ],
-      },
-      titles: {
-        claude_code: [
-          titled("2026-11-28T12:00:05Z", "The memory link fix"),
-          // Two sessions changed in this second: neither is named.
-          titled("2026-11-28T10:00:00Z", "Ambiguous"),
-        ],
-        // The other harness's titles never name this one's sessions.
-        codex: [titled("2026-11-28T12:00:05Z", "Codex only")],
       },
     });
     assert.deepEqual(
-      places.map((place) => [place.session.selectionKey, place.title]),
+      places.map((place) => [place.folder, "title" in place]),
       [
-        ["titled", "The memory link fix"],
-        ["untitled", null],
-        ["twin-2", null],
-        ["twin-1", null],
-        ["codex", null],
+        ["beta", false],
+        ["alpha", false],
       ],
     );
   });
@@ -227,19 +197,13 @@ describe("homeBasePlaces", () => {
     const places = homeBasePlaces({
       conversations: [],
       sessions: { claude_code: listed },
-      titles: {
-        claude_code: [
-          // A title that is only an id's label is no title.
-          titled("2026-11-28T11:00:00Z", "Claude Code session 7e7e7e7e"),
-        ],
-      },
     });
-    const drawn = places.flatMap((place) => [place.folder, place.title ?? ""]);
+    const drawn = places.map((place) => place.folder);
     for (const each of listed)
       for (const id of [each.sessionId, each.selectionKey, each.title])
         assert.ok(!drawn.some((words) => words.includes(id)), id);
     assert.ok(!drawn.some((words) => /session [0-9a-f]{8}/i.test(words)));
-    assert.deepEqual(drawn, ["app", "", "b", ""]);
+    assert.deepEqual(drawn, ["app", "b"]);
   });
 });
 

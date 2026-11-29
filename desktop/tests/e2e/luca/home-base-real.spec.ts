@@ -269,30 +269,39 @@ function harness(): HarnessDashboardFixture {
   return fixture;
 }
 
-/** The Brain-connected list's titles: one for the newest Claude Code
- *  session's file, by the second it last changed. */
+/** One of the Brain-connected list's sessions: its own id, its title, and
+ *  when its file last changed, to the second. */
+const connected = (sessionId: string, title: string, updatedAt: string) => ({
+  available: true,
+  preview: "",
+  sessionId,
+  title,
+  updatedAt,
+  visibleMessageCount: 4,
+});
+
+/** The Brain-connected list: a title for a file changed in the same second
+ *  as the newest Claude Code session. The two lists name their files by
+ *  different ids, so nothing says it is that session's: it is never shown. */
 const TITLES = {
   runtimeId: "claude_code",
   sessions: [
-    {
-      available: true,
-      preview: "",
-      sessionId: "session-connected-memory",
-      title: "The memory link fix",
-      updatedAt: seconds(2),
-      visibleMessageCount: 4,
-    },
+    connected("session-connected-memory", "The memory link fix", seconds(2)),
   ],
   sourceStatus: "current",
   totalSessionCount: 1,
   truncated: false,
 };
 
+/** A uuid, anywhere in what the page says. */
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
 type Boot = {
-  /** Hold the Brain-connected session lists back this long. */
-  delaySessions?: number;
   fixture?: HarnessDashboardFixture | null;
   height?: number;
+  /** Commands whose answers are held back until this many ms after the
+   *  page began: every call made before then answers then. */
+  hold?: Record<string, number>;
   mode?: Mode;
   waiting?: Record<string, unknown>;
   width?: number;
@@ -301,9 +310,9 @@ type Boot = {
 async function boot(
   browser: Browser,
   {
-    delaySessions,
     fixture = harness(),
     height = 800,
+    hold,
     mode = "dark",
     waiting = WAITING,
     width = 1280,
@@ -322,10 +331,35 @@ async function boot(
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
+  if (hold)
+    // The mock installs its invoke on this object (mockIPC); each call of a
+    // held command answers once its time has come.
+    await page.addInitScript((hold) => {
+      type Invoke = (...call: unknown[]) => Promise<unknown>;
+      let inner: Invoke = () => Promise.reject(new Error("No mock yet."));
+      const internals = {};
+      Object.defineProperty(internals, "invoke", {
+        configurable: true,
+        get:
+          (): Invoke =>
+          (command, ...rest) => {
+            const wait = (hold[String(command)] ?? 0) - performance.now();
+            const call = () => inner(command, ...rest);
+            return wait > 0
+              ? new Promise((done) => setTimeout(done, wait)).then(call)
+              : call();
+          },
+        set: (invoke: Invoke) => {
+          inner = invoke;
+        },
+      });
+      (
+        window as Window & { __TAURI_INTERNALS__?: object }
+      ).__TAURI_INTERNALS__ = internals;
+    }, hold);
   await installMockBridge(page, {
     managedAgents: AGENTS.map((agent) => ({ ...agent })),
     ...waiting,
-    ...(delaySessions ? { runtimeSessionsDelayMs: delaySessions } : {}),
   });
   await page.addInitScript(
     ({ fixture, key, light }) => {
@@ -371,7 +405,13 @@ type Mock = (command: string, input?: unknown) => Promise<unknown>;
  *  with Luca (where the native lists are read from), last spoken in three
  *  minutes ago; never the mock's paging rooms. The calm page has no
  *  conversation with anything said in it. Returns Luca's conversation. */
-async function settle(page: Page, { calm = false } = {}) {
+async function settle(
+  page: Page,
+  {
+    calm = false,
+    titles = TITLES,
+  }: { calm?: boolean; titles?: typeof TITLES } = {},
+) {
   const luca = await page.evaluate(
     async ({ calm, luca, rooms, said, titles }) => {
       const runtime = window as typeof window & {
@@ -425,7 +465,7 @@ async function settle(page: Page, { calm = false } = {}) {
       rooms: FIXTURE_ROOMS,
       // Three minutes before the clock began, as every seeded time is.
       said: Math.floor((T - 3 * 60_000) / 1000),
-      titles: TITLES,
+      titles,
     },
   );
   await page.evaluate(() => document.fonts.ready);
@@ -472,6 +512,10 @@ async function read(page: Page) {
         key: row.querySelector<HTMLElement>("[data-agent-key]")?.dataset
           .agentKey,
         kind: (row as HTMLElement).dataset.needsKind ?? null,
+        lead: text(row.querySelector(".pf-home-base-lead")),
+        rest: row.querySelector(".pf-home-base-rest")
+          ? text(row.querySelector(".pf-home-base-rest"))
+          : null,
         name: row.querySelector("button")?.getAttribute("aria-label") ?? "",
         text: text(row.querySelector("button")),
         answers: [...row.querySelectorAll(".luca-ask-answers button")].map(
@@ -517,7 +561,9 @@ function idsShown(page: Awaited<ReturnType<typeof read>>) {
   const said = [page.all, ...page.spoken];
   return (
     ids.filter((id) => said.some((words) => words.includes(id))).length +
-    said.filter((words) => /session [0-9a-f]{8}/i.test(words)).length
+    said.filter(
+      (words) => /session [0-9a-f]{8}/i.test(words) || UUID.test(words),
+    ).length
   );
 }
 
@@ -590,9 +636,7 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   const { context, errors, page } = await boot(browser);
   await settle(page);
   await expect(page.locator(".pf-home-base-section")).toHaveCount(3);
-  await expect(
-    page.locator("[data-place='session'] .pf-home-base-rest"),
-  ).toHaveText("The memory link fix");
+  await expect(page.locator("[data-place='session']").first()).toBeVisible();
   const shown = await read(page);
   measure("real-full", shown);
 
@@ -650,15 +694,17 @@ test("the real page: every kind waiting, where you left off, work in motion", as
     "Should the Tidepool page say preview or beta?, Wren. Open the conversation",
   );
 
-  // Three places, newest first: a session with its real title, Luca's
-  // conversation in Luca's own mark, a session without one.
+  // Three places, newest first: a session by its folder alone (the
+  // Brain-connected list's title from the same second is not known to be
+  // its own), Luca's conversation in Luca's own mark, another session.
   expect(
     leftOff.rows.map((row) => [row.face, row.key ?? null, row.text]),
   ).toEqual([
-    ["app", null, "luca-agent-network-v1The memory link fixPick up2m ago"],
+    ["app", null, "luca-agent-network-v1Pick up2m ago"],
     ["agent", LUCA, "LucaPick up3m ago"],
     ["app", null, "mnemos-engine-pagePick up4m ago"],
   ]);
+  expect(shown.all).not.toContain("The memory link fix");
   expect(leftOff.more).toEqual(["Earlier"]);
   await page
     .getByRole("button", { name: "Earlier places you left off" })
@@ -672,13 +718,11 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   expect(places.length).toBeGreaterThan(3);
   expect(places.length).toBeLessThanOrEqual(10);
   expect(places[3]).toBe("Pick up general, 5m ago");
-  // Two sessions in one folder: one row, the newer; the untitled session
-  // in another folder is named by its folder alone.
+  // Two sessions in one folder: one row, the newer; every session is named
+  // by its folder alone.
   expect(
     places.filter((name) => name.includes("luca-agent-network-v1")),
-  ).toEqual([
-    "Pick up luca-agent-network-v1, The memory link fix, in Claude Code, 2m ago",
-  ]);
+  ).toEqual(["Pick up luca-agent-network-v1, in Claude Code, 2m ago"]);
   expect(places).toContain(
     "Pick up polyphonic-landing, in Claude Code, 3h ago",
   );
@@ -699,6 +743,77 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   measure("real-ids-shown", { ids });
   expect(ids).toBe(0);
   measure("real-console", errors);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("a session wears no title it is not known to have: never another's, never an id", async ({
+  browser,
+}) => {
+  // The checker's case: alpha changed at :00.7 and its title was read at
+  // :01; beta changed at :01.2. Then a title that is a uuid and one that is
+  // a long run of hex, each in the second its own session's file changed.
+  const base = Math.floor((T - 10 * 60_000) / 1000) * 1000;
+  const iso = (ms: number) => new Date(base + ms).toISOString();
+  const fixture = harness();
+  fixture.lists.claude_code.sessions = (
+    [
+      ["alpha", 700],
+      ["beta", 1200],
+      ["gamma", -60_000],
+      ["delta", -120_000],
+    ] as const
+  ).map(([name, ms]) => ({
+    ...SESSION,
+    selectionKey: `stable-home-${name}`,
+    sessionId: `home-${name}`,
+    title: "Claude Code session 5b6c7d8e",
+    updatedAt: iso(ms).replace(/\.(\d{3})Z$/, ".$1456789+00:00"),
+    workingFolder: `/synthetic/work/${name}`,
+    workspace: name,
+  }));
+  fixture.lists.codex.sessions = [];
+  const second = (ms: number) => iso(ms).replace(/\.\d{3}Z$/, "Z");
+  const titles = {
+    ...TITLES,
+    sessions: [
+      connected("session-of-alpha", "Alpha's own title", second(1000)),
+      connected(
+        "session-of-gamma",
+        "019a3f2e-77aa-7c11-9d2e-3b1f0c2a9e41",
+        second(-60_000),
+      ),
+      connected(
+        "session-of-delta",
+        "4f1e9a2c0b7d3e119c2a6f404f1e9a2c",
+        second(-120_000),
+      ),
+    ],
+    totalSessionCount: 3,
+  };
+  const { context, errors, page } = await boot(browser, { fixture });
+  await settle(page, { titles });
+  await page
+    .getByRole("button", { name: "Earlier places you left off" })
+    .click();
+  const shown = await read(page);
+  const sessions = shown.sections[1].rows.filter((row) =>
+    ["alpha", "beta", "gamma", "delta"].includes(row.lead),
+  );
+  measure("real-title-rule", { sessions, titles: titles.sessions });
+  // Each session by its folder alone: no title is known to belong to it.
+  expect(sessions.map((row) => [row.lead, row.rest])).toEqual([
+    ["beta", null],
+    ["alpha", null],
+    ["gamma", null],
+    ["delta", null],
+  ]);
+  for (const words of [shown.all, ...shown.spoken]) {
+    expect(words).not.toContain("Alpha's own title");
+    expect(words).not.toMatch(UUID);
+  }
+  for (const row of shown.sections[1].rows)
+    expect([row.text, row.name].join(" ")).not.toMatch(/[0-9a-f]{16,}/i);
   expect(errors).toEqual([]);
   await context.close();
 });
@@ -942,9 +1057,12 @@ test("a list that could not be read says so in its place, and reads again", asyn
 test("arriving: the day, Now and the greeting at once, the rest together, nothing above moves", async ({
   browser,
 }) => {
-  // One first answer held back past the second: the rest arrive on the
-  // second, together, and the late answer moves nothing above it.
-  const { context, page } = await boot(browser, { delaySessions: 2500 });
+  // One first answer held back past the second (the tool check, which only
+  // the last line reads): the rest arrive on the second, together, and the
+  // late answer moves nothing above it.
+  const { context, page } = await boot(browser, {
+    hold: { list_runtime_connection_status: 2500 },
+  });
   await expect(page.locator(".pf-home-base-sentence")).toBeVisible();
   const boxes = () =>
     page.evaluate(() =>
@@ -997,9 +1115,7 @@ test("the whole column at once, dark and light, and its keyboard path", async ({
       mode,
     });
     await settle(page);
-    await expect(
-      page.locator("[data-place='session'] .pf-home-base-rest"),
-    ).toHaveText("The memory link fix");
+    await expect(page.locator("[data-place='session']").first()).toBeVisible();
     stills.push(
       await still(page, path.join(SHOTS, `real-full-${mode}-tall.png`)),
     );

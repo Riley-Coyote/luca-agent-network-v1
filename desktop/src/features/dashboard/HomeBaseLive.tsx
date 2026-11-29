@@ -23,10 +23,7 @@ import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import { useProfileQuery } from "@/features/profile/hooks";
-import {
-  type useRuntimeConnectionsQuery,
-  useRuntimeSessionsQuery,
-} from "@/features/runtime-sessions/hooks";
+import type { useRuntimeConnectionsQuery } from "@/features/runtime-sessions/hooks";
 import { buildChatListItems } from "@/features/sidebar/lib/chatListModel";
 import {
   buildRailHomes,
@@ -206,8 +203,6 @@ export function HomeBaseLive({
   const name = useProfileQuery().data?.displayName;
   const needs = useNeedsYouItems();
   const lists = useHomeNativeSessionLists(companion);
-  const claudeTitles = useRuntimeSessionsQuery("claude_code");
-  const codexTitles = useRuntimeSessionsQuery("codex");
   const conversations = useConversations();
   const moving = tasks.filter(dashboardTaskInMotion);
 
@@ -218,12 +213,8 @@ export function HomeBaseLive({
       homeBasePlaces({
         conversations: conversations.list,
         sessions: { claude_code: claude, codex },
-        titles: {
-          claude_code: claudeTitles.data?.sessions,
-          codex: codexTitles.data?.sessions,
-        },
       }),
-    [claude, claudeTitles.data, codex, codexTitles.data, conversations.list],
+    [claude, codex, conversations.list],
   );
   const unread: FailedPart[] = [
     ...(["claude_code", "codex"] as const).flatMap((runtime, index) =>
@@ -255,8 +246,7 @@ export function HomeBaseLive({
   const sources = [taskQuery, connections, conversations.query];
   const arrived =
     late ||
-    ([...sources, claudeTitles, codexTitles].every(answered) &&
-      (!sessionsRead || lists.every(answered)));
+    (sources.every(answered) && (!sessionsRead || lists.every(answered)));
 
   const day = new Date(now);
   const mac = homeBaseOnThisMac(connections.data ?? []);
@@ -417,18 +407,16 @@ function LeftOff({
         const row =
           place.kind === "session"
             ? {
-                label: `Pick up ${place.folder}${place.title ? `, ${place.title}` : ""}, in ${HARNESS_NAMES[place.runtime]}, ${when}`,
+                label: `Pick up ${place.folder}, in ${HARNESS_NAMES[place.runtime]}, ${when}`,
                 mark: { kind: "app", runtimeId: place.runtime } as const,
                 name: place.folder,
                 open: () => openSession(place.runtime, place.session),
-                what: place.title,
               }
             : {
                 label: `Pick up ${place.conversation.name}, ${when}`,
                 mark: place.conversation.mark,
                 name: place.conversation.name,
                 open: () => void goChannel(place.conversation.channelId),
-                what: null,
               };
         return (
           <li
@@ -446,9 +434,6 @@ function LeftOff({
               <Face mark={row.mark} />
               <span className="pf-home-base-words">
                 <span className="pf-home-base-lead">{row.name}</span>
-                {row.what ? (
-                  <span className="pf-home-base-rest">{row.what}</span>
-                ) : null}
               </span>
               <span className="pf-home-base-pickup">Pick up</span>
               <span className="pf-home-base-time">{when}</span>

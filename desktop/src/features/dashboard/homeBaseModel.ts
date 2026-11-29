@@ -3,7 +3,6 @@ import type {
   HarnessSession,
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
-import type { ConnectedRuntimeSession } from "@/shared/api/tauriRuntimeSessions";
 
 /**
  * The top of the real Home (WP-66) as pure functions, so every wording and
@@ -62,8 +61,8 @@ export type HomeBaseConversation = {
   lastMessageAt: string;
 };
 
-/** A place you left off: a harness session (by its folder, with its real
- *  title or none) or a conversation. */
+/** A place you left off: a harness session (by its folder alone) or a
+ *  conversation. */
 export type HomeBasePlace =
   | {
       kind: "session";
@@ -71,7 +70,6 @@ export type HomeBasePlace =
       at: number;
       runtime: HarnessRuntimeFamily;
       folder: string;
-      title: string | null;
       /** To open it by; nothing of it but the folder is ever drawn. */
       session: HarnessSession;
     }
@@ -82,66 +80,27 @@ export type HomeBasePlace =
       conversation: HomeBaseConversation;
     };
 
-const second = (ms: number) => Math.floor(ms / 1000);
-
-/** The label the native list makes from a session's id ("Claude Code
- *  session 1a2b3c4d"): never a title. */
-const ID_LABEL = /^(claude code|codex) session [0-9a-f]{8}$/i;
-
-/**
- * The Brain-connected list's titles, by the second a session's file last
- * changed. The two lists name the same files by different ids, so the second
- * is what they share; a title is taken only where exactly one session on each
- * side changed in that second.
- */
-function titlesBySecond(
-  listed: readonly HarnessSession[],
-  connected: readonly ConnectedRuntimeSession[],
-) {
-  const seconds = (times: readonly (string | null)[]) => {
-    const counts = new Map<number, number>();
-    for (const at of times.map((time) => Date.parse(time ?? "")))
-      if (Number.isFinite(at))
-        counts.set(second(at), (counts.get(second(at)) ?? 0) + 1);
-    return counts;
-  };
-  const ours = seconds(listed.map((session) => session.updatedAt));
-  const theirs = seconds(connected.map((session) => session.updatedAt));
-  const titles = new Map<number, string>();
-  for (const session of connected) {
-    const at = second(Date.parse(session.updatedAt ?? ""));
-    const title = session.title.trim();
-    if (title && !ID_LABEL.test(title) && ours.get(at) === 1)
-      if (theirs.get(at) === 1) titles.set(at, title);
-  }
-  return titles;
-}
-
 /**
  * Where you left off, newest first, at most `limit`: one row per folder and
  * harness (the newest session wins, so one folder cannot fill the list), and
- * each conversation by its last message. A session shows its folder's name
- * and its title where the Brain-connected list has one; never its id.
+ * each conversation by its last message. A session is named by its folder
+ * alone: the native list's own title is its id ("Claude Code session
+ * 1a2b3c4d"), and the Brain-connected list names its files by ids of its own,
+ * so no title there is known to be this session's (WP-66 round 2, decision 2).
  */
 export function homeBasePlaces({
   conversations,
   limit = 10,
   sessions,
-  titles,
 }: {
   conversations: readonly HomeBaseConversation[];
   limit?: number;
   sessions: Partial<Record<HarnessRuntimeFamily, readonly HarnessSession[]>>;
-  titles: Partial<
-    Record<HarnessRuntimeFamily, readonly ConnectedRuntimeSession[]>
-  >;
 }): HomeBasePlace[] {
   const places: HomeBasePlace[] = [];
   for (const runtime of ["claude_code", "codex"] as const) {
-    const listed = sessions[runtime] ?? [];
-    const titled = titlesBySecond(listed, titles[runtime] ?? []);
     const newest = new Map<string, HomeBasePlace>();
-    for (const session of listed) {
+    for (const session of sessions[runtime] ?? []) {
       // A session with no time cannot say when you left it.
       const at = Date.parse(session.updatedAt ?? "");
       const seen = newest.get(session.workingFolder);
@@ -153,7 +112,6 @@ export function homeBasePlaces({
         kind: "session",
         runtime,
         session,
-        title: titled.get(second(at)) ?? null,
       });
     }
     places.push(...newest.values());
