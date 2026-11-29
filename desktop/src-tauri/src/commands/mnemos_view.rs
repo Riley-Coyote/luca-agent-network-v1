@@ -179,11 +179,8 @@ fn load(path: &Path, k: &(String, String)) -> Result<Option<Binding>, String> {
         let mut id = b.id();
         if identity::carry_over(&b.file, &mut id) {
             b.birth = id.birth;
-            // Rewritten only while nothing else commits, and only the record just read.
-            if let (Ok(_guard), Ok(carried)) = (COMMIT.try_lock(), serde_json::to_vec(&b)) {
-                if fs::read(path).is_ok_and(|now| now == bytes) {
-                    let _ = atomic_write_json_restricted(path, &carried);
-                }
+            if let Ok(carried) = serde_json::to_vec(&b) {
+                identity::rewrite_carried(&COMMIT, path, &bytes, &carried);
             }
         }
     }

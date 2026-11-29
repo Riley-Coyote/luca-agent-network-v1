@@ -3,9 +3,11 @@
 //! The same real path, the same inode and the same birth time. The device
 //! number is compared only when no birth time was recorded: the Mac gives a
 //! disk a new one each time it mounts it, so it can't outlive a restart.
+use crate::managed_agents::storage::atomic_write_json_restricted;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::SystemTime,
 };
 
@@ -63,6 +65,17 @@ pub(crate) fn carry_over(file: &Path, recorded: &mut FileId) -> bool {
     }
 }
 
+/// Write a carried-over record back: only while nothing else holds `lock`
+/// (every other writer of these records takes it), and only if the file at
+/// `path` still holds `read`, the bytes it was carried over from.
+pub(crate) fn rewrite_carried(lock: &Mutex<()>, path: &Path, read: &[u8], carried: &[u8]) {
+    if let Ok(_guard) = lock.try_lock() {
+        if fs::read(path).is_ok_and(|now| now == read) {
+            let _ = atomic_write_json_restricted(path, carried);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +111,21 @@ mod tests {
         recorded.inode ^= 1;
         assert!(!carry_over(&file, &mut recorded));
         assert_eq!(recorded.birth, None);
+    }
+
+    #[test]
+    fn a_carried_record_is_written_only_unheld_and_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("record.json");
+        let lock = Mutex::new(());
+        fs::write(&path, b"{\"old\":1}").unwrap();
+        let held = lock.lock().unwrap();
+        rewrite_carried(&lock, &path, b"{\"old\":1}", b"{\"new\":1}");
+        assert_eq!(fs::read(&path).unwrap(), b"{\"old\":1}");
+        drop(held);
+        rewrite_carried(&lock, &path, b"{\"stale\":1}", b"{\"new\":1}");
+        assert_eq!(fs::read(&path).unwrap(), b"{\"old\":1}");
+        rewrite_carried(&lock, &path, b"{\"old\":1}", b"{\"new\":1}");
+        assert_eq!(fs::read(&path).unwrap(), b"{\"new\":1}");
     }
 }

@@ -658,15 +658,15 @@ fn write_session_context_result(
                     quick_chat_context = Some(context);
                 }
                 // A linked Mnemos mind already knows the owner: no first-meeting
-                // brief introduces them to each other again.
-                first_meeting_context = if crate::commands::mnemos_linked(
+                // brief introduces them to each other again. In its place, a
+                // linked mind that can't be reached is told so.
+                first_meeting_context = match crate::commands::mnemos_link(
                     app,
                     authority.owner_pubkey.as_str(),
                     intent.resident_pubkey.as_str(),
                 ) {
-                    None
-                } else {
-                    super::first_meeting::for_dispatch(
+                    Some(reachable) => linked_memory_line(reachable),
+                    None => super::first_meeting::for_dispatch(
                         app,
                         &authority.owner_pubkey,
                         intent.resident_pubkey.as_str(),
@@ -675,7 +675,7 @@ fn write_session_context_result(
                         binding_ref,
                         provider_egress,
                         intent.deadline_unix_ms.get(),
-                    )
+                    ),
                 };
                 match authority.context_binding {
                     None => unavailable(ManagedSessionContextStatusV1::Empty),
@@ -1221,37 +1221,26 @@ fn capsule_layer_status(status: ContinuityLayerStatusV1) -> ContinuityLayerMater
 /// What a linked resident is told when its memory can't be reached.
 const UNREACHABLE_MEMORY: &str = "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none.";
 
-/// The capsule layer for a resident linked to a Mnemos mind: present, and
-/// empty by design while the mind can be reached. When it can't, the layer
-/// is unavailable and carries one identity line saying so, and nothing else.
+/// The host line a linked resident's turn carries in the session-context
+/// frame, in the place a first-meeting brief would go (a linked resident
+/// never has one): none while its memory can be reached, and the two
+/// sentences when it can't. Not in the wake packet: a packet needs a ready
+/// layer, and a ready layer would tell the person its continuity is ready.
+fn linked_memory_line(reachable: bool) -> Option<String> {
+    (!reachable).then(|| UNREACHABLE_MEMORY.to_owned())
+}
+
+/// The capsule layer for a resident linked to a Mnemos mind: empty by design
+/// while the mind can be reached, unavailable when it can't. It carries
+/// nothing either way; the resident is told in one place, the host line.
 fn linked_mind_capsule(reachable: bool) -> CapsuleContextV1 {
-    use sha2::{Digest, Sha256};
-    let told = || {
-        Some(luca_protocol::ContinuityWakeItemV1 {
-            item_id: OpaqueId::parse("linked-memory-unreachable").ok()?,
-            record_kind: OpaqueId::parse("identity").ok()?,
-            author_kind: OpaqueId::parse("system").ok()?,
-            body: UNREACHABLE_MEMORY.to_owned(),
-            source_event_ids: Vec::new(),
-            provenance_refs: vec![Sha256Ref::parse(format!(
-                "sha256:{}",
-                hex::encode(Sha256::digest(UNREACHABLE_MEMORY))
-            ))
-            .ok()?],
-        })
-        .filter(|item| item.validate().is_ok())
-    };
     CapsuleContextV1 {
         layer: capsule_layer_status(if reachable {
             ContinuityLayerStatusV1::Empty
         } else {
             ContinuityLayerStatusV1::Unavailable
         }),
-        identity_orientation: if reachable {
-            Vec::new()
-        } else {
-            told().into_iter().collect()
-        },
+        identity_orientation: Vec::new(),
         relationship_orientation: Vec::new(),
     }
 }
@@ -1481,22 +1470,49 @@ mod tests {
 
     use super::*;
 
-    /// (f) A linked resident whose memory can't be reached is told so, in
-    /// one identity line and nothing else. (g) Reachable, it hears nothing.
+    /// What the host sends a linked resident's runtime for one turn, in the
+    /// session-context frame: the base frame, with only the host line set.
+    fn frame_for(line: Option<String>) -> serde_json::Value {
+        serde_json::to_value(ManagedSessionContextResultV1 {
+            protocol: SESSION_CONTEXT_RESULT_PROTOCOL.to_owned(),
+            request_id: OpaqueId::parse("request-1").unwrap(),
+            resident_pubkey: Hex64::parse("52".repeat(32)).unwrap(),
+            status: ManagedSessionContextStatusV1::Empty,
+            snapshot_ref: None,
+            revision: SafeU53::new(0).unwrap(),
+            cwd: None,
+            additional_directories: Vec::new(),
+            selected_source_ids: Vec::new(),
+            native_roots_ref: None,
+            attached_session_context: None,
+            quick_chat_effort: None,
+            quick_chat_context: None,
+            first_meeting_context: line,
+            awareness_context: None,
+            isolate_awareness_history: false,
+            clean_conversation_reply_ids: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    /// (f) Linked and unreachable, with no owner brain: no layer is ready, so
+    /// no wake packet can carry anything, and the two sentences reach the
+    /// runtime in the host's frame, word for word, once. (g) Reachable: the
+    /// frame and the capsule are exactly what they were before.
     #[test]
-    fn a_linked_mind_that_cannot_be_reached_says_so_once() {
-        let told = linked_mind_capsule(false);
-        assert!(format!("{:?}", told.layer).contains("status: Unavailable"));
-        assert!(told.relationship_orientation.is_empty());
-        let [line] = told.identity_orientation.as_slice() else {
-            panic!("one identity line");
-        };
-        assert!(line.validate().is_ok());
-        assert_eq!(line.record_kind.as_str(), "identity");
-        assert_eq!(
-            line.body,
-            "You have a memory, linked to you here, and it could not be reached this session. If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none."
-        );
+    fn a_linked_mind_that_cannot_be_reached_tells_the_turn_once() {
+        let told = frame_for(linked_memory_line(false));
+        let text = told["first_meeting_context"].as_str().unwrap_or_default();
+        assert!(text.contains(
+            "You have a memory, linked to you here, and it could not be reached this session."
+        ));
+        assert!(text.contains("If it matters to what you're asked, say that you can't reach your memory right now; that is the true state, and it is not the same as having none."));
+        let unreachable = linked_mind_capsule(false);
+        assert!(format!("{:?}", unreachable.layer).contains("status: Unavailable"));
+        assert!(unreachable.identity_orientation.is_empty());
+        assert!(unreachable.relationship_orientation.is_empty());
+
+        assert_eq!(frame_for(linked_memory_line(true)), frame_for(None));
         let reachable = linked_mind_capsule(true);
         assert!(format!("{:?}", reachable.layer).contains("status: Empty"));
         assert!(reachable.identity_orientation.is_empty());

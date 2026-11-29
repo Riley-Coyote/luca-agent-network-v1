@@ -11,7 +11,12 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
+
+/// Held by every write of a grant record, so a carried-over record is never
+/// written over one just remembered.
+static WRITES: Mutex<()> = Mutex::new(());
 
 const MAX_RECORD: u64 = 8192;
 const UNAVAILABLE: &str = "view_unavailable";
@@ -65,7 +70,7 @@ pub(crate) fn answer(base: &Path, owner: &str, key: &MindKey) -> Answer {
         return Answer::Unasked;
     };
     match load(&path) {
-        Some(mut g) if g.owner == owner && g.mind == key.agent => {
+        Some((mut g, read)) if g.owner == owner && g.mind == key.agent => {
             let mut id = FileId {
                 device: g.device,
                 inode: g.inode,
@@ -73,7 +78,9 @@ pub(crate) fn answer(base: &Path, owner: &str, key: &MindKey) -> Answer {
             };
             if identity::carry_over(&g.file, &mut id) {
                 g.birth = id.birth;
-                let _ = write(&path, &g);
+                if let Ok(carried) = serde_json::to_vec(&g) {
+                    identity::rewrite_carried(&WRITES, &path, &read, &carried);
+                }
             }
             if g.file == key.file && id.matches(&key.id()) {
                 Answer::Shown
@@ -96,16 +103,14 @@ pub(crate) fn remember(base: &Path, owner: &str, key: &MindKey) -> Result<(), St
         inode: key.inode,
         birth: key.birth,
     };
-    write(&path, &grant)
-}
-
-fn write(path: &Path, grant: &Grant) -> Result<(), String> {
+    let _guard = WRITES.lock().map_err(|_| UNAVAILABLE)?;
     fs::create_dir_all(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
-    let bytes = serde_json::to_vec(grant).map_err(|_| UNAVAILABLE)?;
-    atomic_write_json_restricted(path, &bytes).map_err(|_| UNAVAILABLE.into())
+    let bytes = serde_json::to_vec(&grant).map_err(|_| UNAVAILABLE)?;
+    atomic_write_json_restricted(&path, &bytes).map_err(|_| UNAVAILABLE.into())
 }
 
-fn load(path: &Path) -> Option<Grant> {
+/// The record at `path`, and the bytes it was read from.
+fn load(path: &Path) -> Option<(Grant, Vec<u8>)> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = fs::OpenOptions::new();
     options
@@ -121,5 +126,5 @@ fn load(path: &Path) -> Option<Grant> {
     if bytes.len() as u64 > MAX_RECORD {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    Some((serde_json::from_slice(&bytes).ok()?, bytes))
 }
