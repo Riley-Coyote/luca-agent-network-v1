@@ -25,7 +25,15 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   Riley: "land it if it passes"): Home's Luca panel reads too, through one shared rule.
   Checked at 315bb62da: types, `pnpm run check`, 4,764 of 4,764 units, and in the browser
   its spec with 22 files near it. The full browser run of `6895870e4` was not repeated for
-  any of the three.
+  any of the three. **A ninth landed at 6:32 pm** (ab39c35df; Riley: "yes fix that"): a
+  linked Mnemos memory survives a restart of the Mac, and says so when it can't be reached
+  (under "Found in Riley's own use" below). Built by one Opus agent and checked, twice, by a
+  second independent one. Checked at ab39c35df: desktop Rust library
+  3,195 passed, 0 failed, 18 ignored; all of `buzz-acp` 1,094 passed, 0 failed, 4 ignored.
+  Checked at 4cc09b65f (the first of its two commits; the second changed only Rust): types,
+  `pnpm run check`, 4,765 of 4,765 units, and in the browser 148 passed of 152 near it, with
+  1 skipped, 2 not run and 1 failed, the failure being one already on the left-out list
+  (`shell-frame`, "the frame, Black, dark"). The app's code is now `ab39c35df`.
 - **Checks.** At `6895870e4`: types, no errors; `pnpm run check`, clean; frontend units,
   4,760 of 4,760; every browser test outside the named lists, once, on a busy Mac (load up to
   23): 1,497 passed, 22 skipped, 5 failed, and each of the five is accounted for in
@@ -192,7 +200,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
     - **Left open.** A newer answer in the main flow moves the marker past an older,
       unopened thread reply, as a newer plain message always did.
 - **Found in Riley's own use (November 28, 5:03 pm): a linked Mnemos memory is dropped
-  after the Mac restarts, and nothing says so. New in beta.14 (the link is new). Not fixed.**
+  after the Mac restarts, and nothing says so. New in beta.14 (the link is new). Fixed at
+  6:32 pm (ab39c35df; Riley: "yes fix that"). Not yet seen in the real app.**
   Riley said hello to Luca in the rebuilt test app after a week away. Luca answered that it
   does not keep going between conversations and has no news. (Its first line, "Right now is
   where I live too", answered his typo, "its right now" for "its riley now".)
@@ -215,8 +224,40 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   - **Also on the same check:** the Mnemos place's grants (`mnemos_place/grant.rs`,
     `session.rs`). After a restart they stop matching too. Read in the code, not tried;
     the records made on November 27 and 28 carry the new number.
-  - **Not done.** No fix is built or approved. Unlinking and linking again would write the
-    new number and last until the next restart (not tried).
+  - **The fix (4cc09b65f, ab39c35df).** One rule for "the same file", in
+    `commands/mnemos_view/identity.rs`, used by the link and by the place's grants: the
+    path, the inode and the file's birth time. The device number is compared only where a
+    file has no birth time. A record made before the fix (no birth time) is carried over
+    when its path and inode still match, and rewritten with the birth time, under the same
+    lock as every other write and only if the file still holds what was read.
+  - **It says so now.** The status reports "reachable" beside "linked", from one function.
+    When a memory is linked and can't be reached, the agent's Mnemos tab says: "{Name}
+    can't reach this memory right now. Its file has moved or been replaced since it was
+    linked. Unlink it and link it again." The resident is told too, in the turn itself:
+    "You have a memory, linked to you here, and it could not be reached this session. If it
+    matters to what you're asked, say that you can't reach your memory right now; that is
+    the true state, and it is not the same as having none." The app's own notebook still
+    stays off while a memory is linked.
+  - **Proof.** Ten new Rust tests, among them a record shaped like Riley's (linked and
+    reachable), a restart that renumbers the disk, a replaced file refused, and an old
+    record carried over. The first build put the resident's two sentences where they never
+    arrived: a wake packet is dropped unless a layer is ready, and a linked turn has none.
+    The second checker proved that by running it, and the sentences moved into the
+    session's context. The check of the second build ran the desktop's real frame through
+    the runtime's real reader and the real builder of the turn text: with the memory
+    unreachable the sentences are in the turn, as their own block between the context
+    lines and the message; reachable, the frame is byte for byte what it was before the
+    fix. Two one-line steps in `buzz-acp`'s `pool.rs` could not be called from a test and
+    were copied into it; a permanent test of that last step is not in the suite yet.
+    Suites are under Source.
+  - **Read, not run.** The sentences arrive on every turn while the memory can't be
+    reached, including a session that was already open.
+  - **Known and left.** A place grant rewritten with a birth time does not load in a build
+    made before the fix. The Mnemos place's list shows an unreachable memory as not linked.
+    The continuity panel still says "Off while this agent remembers with its Mnemos memory"
+    when the memory can't be reached. `just desktop-tauri-clippy` and the format check fail
+    the same way before and after (160 lines and 578 diffs on both); neither is new.
+  - **In the real app.** Not yet. The test app open since 4:51 pm is from before the fix.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
   "fix both"). In the real app since: the second is seen fixed (November 28, "The second
   look"); the first needs a live reply and is for Riley's walkthrough.**
