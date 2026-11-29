@@ -9,7 +9,10 @@ import {
   useManagedAgentsQuery,
 } from "@/features/agents/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
-import { useAllProvenanceQuery } from "@/features/provenance/useAgentProvenance";
+import {
+  allProvenanceQueryKey,
+  useAllProvenanceQuery,
+} from "@/features/provenance/useAgentProvenance";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import type { Channel } from "@/shared/api/types";
@@ -187,16 +190,15 @@ export function useHomeAway({
     until,
   ]);
 
-  // Where the signed record is kept, as useAllProvenanceQuery keys it, so
-  // Try again can drop a read of it still out (round 3).
+  // Where the signed record is kept, by the hook's own key, so Try again can
+  // drop a read of it still out (rounds 3 and 4).
   const { activeCommunity } = useCommunities();
-  const provenanceKey = [
-    "provenance-all",
+  const provenanceKey = allProvenanceQueryKey(
     activeCommunity?.id ?? "",
     activeCommunity?.relayUrl ?? "",
-    normalizePubkey(owner ?? ""),
-    [...new Set(pubkeys.map(normalizePubkey))].sort().join(","),
-  ] as const;
+    owner ?? "",
+    pubkeys,
+  );
   const askAgain = useAskAgain();
   const retry = (readTasks: () => void) => {
     if (tasksStanding !== "answered") readTasks();

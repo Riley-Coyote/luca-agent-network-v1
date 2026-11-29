@@ -300,6 +300,17 @@ textarea.pf-home-base-now:focus-visible {
   margin: 8px 0 0 28px;
 }
 
+/* Inside the sentence a name's plate and ring hug the word: no padding and
+ * no offset, so the ring never reaches the next word and the line never
+ * moves when a name is hovered or focused (round 4). */
+.pf-home-base-talk .luca-ask-link {
+  padding: 0;
+}
+
+.pf-home-base-talk .luca-ask-link:focus-visible {
+  outline-offset: 0;
+}
+
 /* Times: the faint ink, right-aligned at the row's end, tabular. */
 .pf-home-base-time {
   color: var(--home-base-faint);
