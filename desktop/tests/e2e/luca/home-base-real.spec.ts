@@ -6533,8 +6533,13 @@ async function wp70QuickDay(page: Page) {
 
 /** A picture kept for a WP-70 comparison, by this build's phase, with the
  *  agents' growing marks masked (they grow afresh each time). */
-async function wp70Keep(page: Page, name: string, target?: Locator) {
-  const mask = [];
+async function wp70Keep(
+  page: Page,
+  name: string,
+  target?: Locator,
+  also: Locator[] = [],
+) {
+  const mask = [...also];
   for (const canvas of await page.locator("canvas").all()) {
     const box = await canvas.boundingBox();
     if (box && box.width < 200 && box.height < 200) mask.push(canvas);
@@ -6858,8 +6863,12 @@ test("WP-70: Home with the switch absent, at Riley's window, is the release's", 
     { scale: 1, size: { height: 1243, width: 3900 } },
   );
   await expect(page.getByTestId("home-base")).toHaveCount(0);
-  // Masked as the ten switch-off views are: each agent's growing mark.
-  const { masks } = await wp70Keep(page, "absent-3900");
+  // Masked as the ten switch-off views are: each agent's growing mark. And
+  // here only, the Today chart by its own box: two runs of the release
+  // (df36e79d7) at 3900×1243 differ from each other by 210 pixels inside it.
+  const chart = page.locator(".pf-home-timeline");
+  await expect(chart).toBeVisible();
+  const { masks } = await wp70Keep(page, "absent-3900", undefined, [chart]);
   const result = WP70_PHASE
     ? null
     : await wp70Differ(page, "absent-3900", "release");
