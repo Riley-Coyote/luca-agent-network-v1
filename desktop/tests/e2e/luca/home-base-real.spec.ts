@@ -3284,7 +3284,7 @@ test("WP-69: with Home's switch on, the chat renders no more often than before",
       .toBeLessThanOrEqual(middle(before, key));
 });
 
-test("WP-69: with the switch off nothing of it runs: the release line's listeners on Home's page and in a chat, but the one that reads the switch, and nothing written", async ({
+test("WP-69: with the switch off nothing of it runs: every listener on the window and the document is the release line's on Home's page and in a chat, but the differences named here, Try again is never sent, and nothing is written", async ({
   browser,
 }) => {
   const context = await browser.newContext({
@@ -3293,43 +3293,100 @@ test("WP-69: with the switch off nothing of it runs: the release line's listener
   });
   await context.clock.install({ time: CLOCK });
   const page = await context.newPage();
-  // Every listener on the window or the document, by its kind: how many
-  // are there at the end (added less removed). How many were ever added
-  // follows the timing of effects, so it is kept but not compared.
-  await page.addInitScript(() => {
+  // Every listener on the window or the document, of every kind: how many
+  // are held at the end. How many were ever added
+  // follows the timing of effects, so it is kept but not compared. And every
+  // time Home's Try again for permissions is sent, on anything.
+  await page.addInitScript((readAgain: string) => {
     const added: Record<string, number> = {};
-    const held: Record<string, number> = {};
-    Object.assign(window, { __ADDED__: added, __HELD__: held });
+    // Held: each listener once per kind and capture, as the browser keeps
+    // them; a removal of one never added changes nothing, and one added
+    // `once` is not held (it goes when it is heard).
+    const listening = new Map<string, Map<unknown, Set<boolean>>>();
+    const sent: Record<string, number> = { [readAgain]: 0 };
+    const heldNow = () =>
+      Object.fromEntries(
+        [...listening].map(([key, listeners]) => [
+          key,
+          [...listeners.values()].reduce((sum, set) => sum + set.size, 0),
+        ]),
+      );
+    Object.assign(window, {
+      __ADDED__: added,
+      __HELD__: heldNow,
+      __SENT__: sent,
+    });
     const name = (target: EventTarget, type: string) =>
       target === window
         ? `window ${type}`
         : target === document
           ? `document ${type}`
           : null;
+    const capture = (options: unknown) =>
+      typeof options === "boolean"
+        ? options
+        : Boolean((options as { capture?: boolean } | undefined)?.capture);
+    const forget = (key: string, listener: unknown, captured: boolean) => {
+      listening.get(key)?.get(listener)?.delete(captured);
+    };
     const add = EventTarget.prototype.addEventListener;
     const remove = EventTarget.prototype.removeEventListener;
+    const dispatch = EventTarget.prototype.dispatchEvent;
     EventTarget.prototype.addEventListener = function (
       this: EventTarget,
       type: string,
-      ...rest: unknown[]
+      listener: unknown,
+      options?: unknown,
     ) {
       const key = name(this, type);
-      if (key) {
+      if (key && listener) {
         added[key] = (added[key] ?? 0) + 1;
-        held[key] = (held[key] ?? 0) + 1;
+        const settings = (typeof options === "object" ? options : {}) as {
+          once?: boolean;
+          signal?: AbortSignal;
+        };
+        if (!settings?.once && !settings?.signal?.aborted) {
+          const captured = capture(options);
+          const listeners = listening.get(key) ?? new Map();
+          listening.set(key, listeners);
+          const set = listeners.get(listener) ?? new Set<boolean>();
+          listeners.set(listener, set);
+          set.add(captured);
+          settings?.signal?.addEventListener("abort", () =>
+            forget(key, listener, captured),
+          );
+        }
       }
-      return (add as (...all: unknown[]) => void).call(this, type, ...rest);
+      return (add as (...all: unknown[]) => void).call(
+        this,
+        type,
+        listener,
+        options,
+      );
     } as typeof EventTarget.prototype.addEventListener;
     EventTarget.prototype.removeEventListener = function (
       this: EventTarget,
       type: string,
-      ...rest: unknown[]
+      listener: unknown,
+      options?: unknown,
     ) {
       const key = name(this, type);
-      if (key) held[key] = (held[key] ?? 0) - 1;
-      return (remove as (...all: unknown[]) => void).call(this, type, ...rest);
+      if (key) forget(key, listener, capture(options));
+      return (remove as (...all: unknown[]) => void).call(
+        this,
+        type,
+        listener,
+        options,
+      );
     } as typeof EventTarget.prototype.removeEventListener;
-  });
+    EventTarget.prototype.dispatchEvent = function (
+      this: EventTarget,
+      event: Event,
+    ) {
+      if (event.type === readAgain) sent[readAgain] += 1;
+      return dispatch.call(this, event);
+    };
+  }, READ_AGAIN);
   await installMockBridge(page, {
     managedAgents: AGENTS.map((agent) => ({ ...agent })),
     ...WAITING,
@@ -3352,18 +3409,21 @@ test("WP-69: with the switch off nothing of it runs: the release line's listener
   });
   await page.waitForTimeout(1500);
   const counts = () =>
-    page.evaluate(() => ({
-      added: {
-        ...(window as Window & { __ADDED__?: Record<string, number> })
-          .__ADDED__,
-      },
-      held: {
-        ...(window as Window & { __HELD__?: Record<string, number> }).__HELD__,
-      },
-      kept: Object.keys(localStorage).filter((key) =>
-        key.startsWith("polyphonic-home-away"),
-      ),
-    }));
+    page.evaluate(() => {
+      const mine = window as Window & {
+        __ADDED__?: Record<string, number>;
+        __HELD__?: () => Record<string, number>;
+        __SENT__?: Record<string, number>;
+      };
+      return {
+        added: { ...mine.__ADDED__ },
+        held: mine.__HELD__?.() ?? {},
+        kept: Object.keys(localStorage).filter((key) =>
+          key.startsWith("polyphonic-home-away"),
+        ),
+        sent: { ...mine.__SENT__ },
+      };
+    });
   await input(page);
   await goTo(page, `/channels/${GENERAL}`);
   await page.waitForTimeout(1500);
@@ -3374,18 +3434,14 @@ test("WP-69: with the switch off nothing of it runs: the release line's listener
   await page.waitForTimeout(1500);
   const seen = await counts();
   await context.close();
-  const kinds = [
-    "window pointerdown",
-    "window pointermove",
-    "window keydown",
-    "window wheel",
-    "window storage",
-    "window focus",
-    "document visibilitychange",
-  ];
-  const of = (counts: Record<string, number> | undefined) =>
-    Object.fromEntries(kinds.map((kind) => [kind, counts?.[kind] ?? 0]));
-  // Held at each place: Home's page (after a chat and back) and the chat.
+  // Every kind held at each place, Home's page (after a chat and back) and
+  // the chat; a kind none of are held is left out, as one never added is.
+  const of = (counts: Held) =>
+    Object.fromEntries(
+      Object.entries(counts)
+        .filter(([, count]) => count !== 0)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    );
   const ours = { chat: of(inChat.held), home: of(seen.held) };
   // Recording them again: see RELEASE_ANSWERS; this record's `value` goes
   // in that file under `listeners`.
@@ -3394,29 +3450,64 @@ test("WP-69: with the switch off nothing of it runs: the release line's listener
     return;
   }
   const release = releaseAnswers().listeners;
+  if (!release?.home || !release.chat)
+    throw new Error(
+      `The release's listeners are missing from home-base-real.answers-${RELEASE}.json.`,
+    );
+  // The only differences from the release, each by name, count and reason.
+  const expected = {
+    // HomeDashboard.tsx reads Home's switch (useHomeBaseEnabled), and the
+    // feature store's subscribe (shared/features/useFeatureEnabled.ts) holds
+    // one window "storage" listener per reader. It goes when Home's page
+    // goes, so a chat holds the release's.
+    home: {
+      ...release.home,
+      "window storage": (release.home["window storage"] ?? 0) + 1,
+      [`window ${READ_AGAIN}`]: 4,
+    },
+    // Each reader of the permissions list waits for Home's Try again
+    // (features/agents/useManagedPermissions.ts, WP-68 round 3): four
+    // readers, on Home's page and in a chat, none on the release. They do
+    // nothing unless the event is sent, and with the switch absent it is
+    // never sent (below).
+    chat: { ...release.chat, [`window ${READ_AGAIN}`]: 4 },
+  };
+  const differs = (place: "chat" | "home") =>
+    [
+      ...new Set([
+        ...Object.keys(ours[place]),
+        ...Object.keys(release[place] ?? {}),
+      ]),
+    ]
+      .filter((kind) => ours[place][kind] !== release[place]?.[kind])
+      .map((kind) => ({
+        kind,
+        ours: ours[place][kind] ?? 0,
+        release: release[place]?.[kind] ?? 0,
+      }));
   measure("switch-off-listeners", {
     added: { chat: of(inChat.added), home: of(seen.added) },
+    compared: {
+      chat: Object.keys(ours.chat).length,
+      home: Object.keys(ours.home).length,
+    },
+    differs: { chat: differs("chat"), home: differs("home") },
     kept: [...inChat.kept, ...seen.kept],
     ours,
     release,
+    sent: seen.sent,
   });
   expect(inChat.kept).toEqual([]);
   expect(seen.kept).toEqual([]);
-  if (!release?.home || !release.chat)
-    throw new Error(
-      "The release's listeners are missing from home-base-real.answers-df36e79d7.json.",
-    );
-  // One more window "storage" listener than the release on Home's page, and
-  // only there: HomeDashboard.tsx reads Home's switch (useHomeBaseEnabled),
-  // and the feature store's subscribe (shared/features/useFeatureEnabled.ts)
-  // holds one per reader. It goes when Home's page goes, so a chat holds
-  // exactly the release's.
-  expect(ours.home).toEqual({
-    ...release.home,
-    "window storage": release.home["window storage"] + 1,
-  });
-  expect(ours.chat).toEqual(release.chat);
+  expect(ours.home).toEqual(of(expected.home));
+  expect(ours.chat).toEqual(of(expected.chat));
+  // With the switch absent, Home's Try again is never sent.
+  expect(seen.sent[READ_AGAIN]).toBe(0);
 });
+
+/** The event Home's Try again sends to every reader of the permissions
+ *  list (features/agents/useManagedPermissions.ts). */
+const READ_AGAIN = "luca:managed-permissions-read-again";
 
 /** Run once against a build of the release with HOME_BASE_PHASE=base and
  *  HOME_BASE_COMMIT naming it (it keeps what it sees, with that commit), then
@@ -6864,8 +6955,11 @@ test("WP-70: Home with the switch absent, at Riley's window, is the release's", 
   );
   await expect(page.getByTestId("home-base")).toHaveCount(0);
   // Masked as the ten switch-off views are: each agent's growing mark. And
-  // here only, the Today chart by its own box: two runs of the release
-  // (df36e79d7) at 3900×1243 differ from each other by 210 pixels inside it.
+  // here only, the Today chart by its own box: at 3900×1243 it differs
+  // between runs of one build, on either build (the builder saw two release
+  // runs differ by 210 pixels inside it; the independent check saw three
+  // release runs identical and two runs of this build differ by 348), and a
+  // run of this build identical to the release's exists.
   const chart = page.locator(".pf-home-timeline");
   await expect(chart).toBeVisible();
   const { masks } = await wp70Keep(page, "absent-3900", undefined, [chart]);
