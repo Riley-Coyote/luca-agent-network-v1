@@ -474,6 +474,8 @@ type Boot = Lists & {
   }[];
   /** Pixels to a point (2 unless given; 3 for a close look). */
   scale?: number;
+  /** Motion as the person's Mac allows it (reduced unless given; WP-70). */
+  motion?: boolean;
   /** Keep when Home sets its own second (WP-68 round 4). */
   second?: boolean;
   waiting?: Record<string, unknown>;
@@ -491,6 +493,7 @@ async function boot(
     height = 800,
     hold,
     mode = "dark",
+    motion = false,
     name,
     never,
     profiles,
@@ -505,7 +508,7 @@ async function boot(
   const context = await browser.newContext({
     colorScheme: mode,
     deviceScaleFactor: scale,
-    reducedMotion: "reduce",
+    reducedMotion: motion ? "no-preference" : "reduce",
     viewport: { width, height },
   });
   await context.clock.install({ time: CLOCK });
@@ -3356,20 +3359,26 @@ async function bootOff(
     count = false,
     lists,
     on = false,
+    scale = 2,
+    size = { width: 1280, height: 800 },
     waiting = WAITING,
   }: {
     count?: boolean;
     lists?: Lists;
     /** Home's switch on (WP-69: the chat's renders with it on). */
     on?: boolean;
+    /** Pixels to a point (2 unless given; WP-70). */
+    scale?: number;
+    /** The window, if not 1280 by 800 (WP-70). */
+    size?: { width: number; height: number };
     waiting?: object;
   } = {},
 ) {
   const context = await browser.newContext({
     colorScheme: "dark",
-    deviceScaleFactor: 2,
+    deviceScaleFactor: scale,
     reducedMotion: "reduce",
-    viewport: { width: 1280, height: 800 },
+    viewport: size,
   });
   await context.clock.install({ time: CLOCK });
   const page = await context.newPage();
@@ -6343,6 +6352,664 @@ test("WP-69 round 6: the still: Home with Where you left off's line showing (128
     ),
   );
   expect(errors).toEqual([]);
+  await context.close();
+});
+
+/* ── WP-70: Home takes the middle of the page ─────────────────────────── */
+
+/** The windows WP-70 is judged at, widest first: Riley's own window, then
+ *  three more. */
+const WP70_SIZES = [
+  [3900, 1243],
+  [2560, 1200],
+  [1600, 1000],
+  [1280, 800],
+] as const;
+
+/** Which build a WP-70 comparison is keeping pictures from: `before` (a
+ *  build of 6fdba7989), `release` (a build of the release), or none, this
+ *  build, which compares against what they kept. */
+const WP70_PHASE = process.env.WP70_PHASE ?? "";
+
+/** Where Home's column, the bar's message box and the bar's heading sit, and
+ *  whether anything scrolls sideways (WP-70). Text edges are the text's own,
+ *  from a range over it. */
+const wp70Geometry = (page: Page) =>
+  page.evaluate(() => {
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const rect = (el: Element | null | undefined) => {
+      const r = el?.getBoundingClientRect();
+      return r
+        ? {
+            centre: round(r.left + r.width / 2),
+            left: round(r.left),
+            right: round(r.right),
+            width: round(r.width),
+          }
+        : null;
+    };
+    const text = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const r = range.getBoundingClientRect();
+      return { left: round(r.left), right: round(r.right) };
+    };
+    const scroll = document.querySelector<HTMLElement>(".pf-home-scroll");
+    const heading = document.querySelector(".pf-home-dock-heading");
+    const doc = document.documentElement;
+    return {
+      box: rect(
+        document.querySelector(
+          ".pf-home-composer [data-testid='message-composer']",
+        ),
+      ),
+      change: text(
+        document.querySelector(".pf-home-base-headline > .pf-home-base-quiet"),
+      ),
+      column: rect(document.querySelector(".pf-home-base")),
+      day: text(document.querySelector(".pf-home-base-day")),
+      luca: text(heading?.querySelector(":scope > span")),
+      main: rect(document.querySelector(".pf-home-main")),
+      open: text(heading?.querySelector(":scope > button")),
+      pane: rect(document.querySelector(".pf-home-luca")),
+      scroll: scroll
+        ? {
+            ...rect(scroll),
+            clientWidth: scroll.clientWidth,
+            scrollWidth: scroll.scrollWidth,
+          }
+        : null,
+      sideways: {
+        page: doc.scrollWidth > doc.clientWidth,
+        body: document.body.scrollWidth > document.body.clientWidth,
+        scroll: scroll ? scroll.scrollWidth > scroll.clientWidth : null,
+      },
+    };
+  });
+
+/** Home on its quick day: three places, Earlier, the On this Mac line. */
+async function wp70QuickDay(page: Page) {
+  await settle(page);
+  await expect(page.locator("[data-place='session']").first()).toBeVisible();
+  await expect(page.locator(".pf-home-base-mac").first()).toBeVisible();
+  await page.mouse.move(1, 1);
+  await waitForAnimations(page);
+  await page.waitForTimeout(300);
+}
+
+/** A picture kept for a WP-70 comparison, by this build's phase, with the
+ *  agents' growing marks masked (they grow afresh each time). */
+async function wp70Keep(page: Page, name: string, target?: Locator) {
+  const mask = [];
+  for (const canvas of await page.locator("canvas").all()) {
+    const box = await canvas.boundingBox();
+    if (box && box.width < 200 && box.height < 200) mask.push(canvas);
+  }
+  const file = path.join(PROOF, `wp70-${name}-${WP70_PHASE || "ours"}.png`);
+  mkdirSync(PROOF, { recursive: true });
+  const options = {
+    animations: "disabled" as const,
+    caret: "hide" as const,
+    mask,
+    path: file,
+  };
+  if (target) await target.screenshot(options);
+  else await page.screenshot(options);
+  return file;
+}
+
+/** How many pixels of this build's picture differ from the one kept from
+ *  `phase`, counted in the page (null when that one was not kept). */
+async function wp70Differ(page: Page, name: string, phase: string) {
+  const theirs = path.join(PROOF, `wp70-${name}-${phase}.png`);
+  const ours = path.join(PROOF, `wp70-${name}-ours.png`);
+  if (!existsSync(theirs) || !existsSync(ours)) return null;
+  if (sha(theirs) === sha(ours)) return { differing: 0, same: true };
+  return page.evaluate(
+    async ({ a, b }) => {
+      const load = async (src: string) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const pen = canvas.getContext("2d") as CanvasRenderingContext2D;
+        pen.drawImage(image, 0, 0);
+        return pen.getImageData(0, 0, canvas.width, canvas.height);
+      };
+      const [x, y] = await Promise.all([load(a), load(b)]);
+      if (x.width !== y.width || x.height !== y.height)
+        return {
+          differing: -1,
+          same: false,
+          sizes: [
+            [x.width, x.height],
+            [y.width, y.height],
+          ],
+        };
+      let differing = 0;
+      for (let k = 0; k < x.data.length; k += 4)
+        if (
+          x.data[k] !== y.data[k] ||
+          x.data[k + 1] !== y.data[k + 1] ||
+          x.data[k + 2] !== y.data[k + 2] ||
+          x.data[k + 3] !== y.data[k + 3]
+        )
+          differing += 1;
+      return { differing, same: false };
+    },
+    {
+      a: `data:image/png;base64,${readFileSync(theirs).toString("base64")}`,
+      b: `data:image/png;base64,${readFileSync(ours).toString("base64")}`,
+    },
+  );
+}
+
+test("WP-70: one axis and one measure at four widths: the column and the message box share a centre, the bar's heading takes the column's two text edges", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const seen: Record<string, unknown> = {};
+  for (const [width, height] of WP70_SIZES) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    const at = await wp70Geometry(page);
+    seen[`${width}x${height}`] = at;
+    if (width === 3900 || width === 1280)
+      await still(page, path.join(SHOTS, `wp70-${width}-dark.png`));
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("wp70-one-axis", seen);
+  for (const [width, height] of WP70_SIZES) {
+    const at = seen[`${width}x${height}`] as Awaited<
+      ReturnType<typeof wp70Geometry>
+    >;
+    const column = at.column ?? { centre: 0, left: 0, right: 0, width: 0 };
+    expect(Math.abs(column.centre - (at.box?.centre ?? 0))).toBeLessThanOrEqual(
+      0.5,
+    );
+    expect(column.width).toBe(720);
+    expect(
+      Math.abs((at.luca?.left ?? 0) - (at.day?.left ?? 0)),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs((at.open?.right ?? 0) - (at.change?.right ?? 0)),
+    ).toBeLessThanOrEqual(0.5);
+    expect(at.sideways).toEqual({ body: false, page: false, scroll: false });
+  }
+  // The same window in light, for the file.
+  const { context, page } = await boot(browser, {
+    height: 1243,
+    mode: "light",
+    scale: 1,
+    width: 3900,
+  });
+  await wp70QuickDay(page);
+  await still(page, path.join(SHOTS, "wp70-3900-light.png"));
+  await context.close();
+});
+
+test("WP-70: from 760 to 1400 wide, the column comes to the middle without a jump", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 800,
+    scale: 1,
+    width: 760,
+  });
+  await wp70QuickDay(page);
+  const steps: Array<{
+    width: number;
+    column: number;
+    luca: number | null;
+    box: number | null;
+    scroll: number;
+    sideways: unknown;
+  }> = [];
+  for (let width = 760; width <= 1400; width += 20) {
+    await page.setViewportSize({ height: 800, width });
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    const at = await wp70Geometry(page);
+    steps.push({
+      box: at.box?.centre ?? null,
+      column: at.column?.left ?? 0,
+      luca: at.luca?.left ?? null,
+      scroll: at.scroll?.left ?? 0,
+      sideways: at.sideways,
+      width,
+    });
+  }
+  // How far the column's left edge moves each step on the page, and how far
+  // within its scroll area: the shell moves the scroll area itself (the
+  // chats rail comes in at 780, and the shell's own edges step at 820 and
+  // 1320), which Home does not decide; Home decides where in that area the
+  // column sits.
+  const moves = steps
+    .slice(1)
+    .map((step, index) => Math.abs(step.column - steps[index].column));
+  const within = steps
+    .slice(1)
+    .map((step, index) =>
+      Math.abs(
+        step.column - step.scroll - (steps[index].column - steps[index].scroll),
+      ),
+    );
+  measure("wp70-no-jump", {
+    largest: Math.max(...moves),
+    largestWithin: Math.max(...within),
+    moves,
+    steps,
+    within,
+  });
+  expect(Math.max(...within)).toBeLessThanOrEqual(10);
+  for (const step of steps)
+    expect(step.sideways, `${step.width}`).toEqual({
+      body: false,
+      page: false,
+      scroll: false,
+    });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70: narrow windows, All work and Usage, and Luca's pane are as before, and with the pane open the column takes the middle of the room left", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE === "release", "kept from 6fdba7989 and this build");
+  const results: Record<string, unknown> = {};
+  const compare = async (page: Page, name: string) => {
+    if (WP70_PHASE) return;
+    results[name] = await wp70Differ(page, name, "before");
+  };
+  // Narrow: no room on both sides of the column.
+  for (const [width, height] of [
+    [760, 800],
+    [390, 844],
+  ] as const) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    await wp70Keep(page, `narrow-${width}`);
+    if (!WP70_PHASE) results[`geometry-${width}`] = await wp70Geometry(page);
+    await compare(page, `narrow-${width}`);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  // All work and Usage, and Luca's pane, at 1280 and at Riley's window.
+  for (const [width, height] of [
+    [1280, 800],
+    [3900, 1243],
+  ] as const) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    const tabs = page.getByRole("navigation", { name: "Home sections" });
+    for (const [tab, name] of [
+      ["All work", "work"],
+      ["Usage", "usage"],
+    ] as const) {
+      await tabs.getByRole("button", { name: tab }).click();
+      await expect(page.getByTestId("home-base")).toHaveCount(0);
+      await page.mouse.move(1, 1);
+      await waitForAnimations(page);
+      await page.waitForTimeout(300);
+      await wp70Keep(page, `${name}-${width}`);
+      await compare(page, `${name}-${width}`);
+    }
+    await tabs.getByRole("button", { name: "Overview" }).click();
+    await expect(page.getByTestId("home-base")).toBeVisible();
+    await page.getByRole("button", { name: "Open conversation" }).click();
+    const pane = page.locator(".pf-home-luca");
+    await expect(pane).toBeVisible();
+    await page.mouse.move(1, 1);
+    await waitForAnimations(page);
+    await page.waitForTimeout(300);
+    await wp70Keep(page, `pane-${width}`, pane);
+    await compare(page, `pane-${width}`);
+    if (!WP70_PHASE) {
+      const at = await wp70Geometry(page);
+      const room = {
+        centre:
+          Math.round(
+            (((at.main?.left ?? 0) + (at.pane?.left ?? 0)) / 2) * 100,
+          ) / 100,
+        left: at.main?.left ?? 0,
+        right: at.pane?.left ?? 0,
+      };
+      results[`pane-open-${width}`] = { at, room };
+      expect(
+        Math.abs((at.column?.centre ?? 0) - room.centre),
+      ).toBeLessThanOrEqual(0.5);
+      expect(at.sideways).toEqual({ body: false, page: false, scroll: false });
+      if (width === 3900)
+        await still(page, path.join(SHOTS, "wp70-3900-pane-dark.png"));
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  if (WP70_PHASE) return;
+  measure("wp70-as-before", results);
+  for (const name of [
+    "narrow-760",
+    "narrow-390",
+    "work-1280",
+    "usage-1280",
+    "pane-1280",
+    "work-3900",
+    "usage-3900",
+    "pane-3900",
+  ])
+    expect(results[name], name).toEqual(
+      expect.objectContaining({ differing: 0 }),
+    );
+});
+
+test("WP-70: Home with the switch absent, at Riley's window, is the release's", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE === "before", "kept from the release and this build");
+  const { context, errors, page } = await bootOff(
+    browser,
+    "/dashboard",
+    (page) => expect(page.getByTestId("home-dashboard")).toBeVisible(),
+    { scale: 1, size: { height: 1243, width: 3900 } },
+  );
+  await expect(page.getByTestId("home-base")).toHaveCount(0);
+  await wp70Keep(page, "absent-3900");
+  const result = WP70_PHASE
+    ? null
+    : await wp70Differ(page, "absent-3900", "release");
+  expect(errors).toEqual([]);
+  await context.close();
+  if (WP70_PHASE) return;
+  measure("wp70-absent", result);
+  expect(result).toEqual(expect.objectContaining({ differing: 0 }));
+});
+
+test("WP-70: Luca's pane opening with motion: where the column is, frame by frame", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 1000,
+    motion: true,
+    scale: 1,
+    width: 1600,
+  });
+  await wp70QuickDay(page);
+  // Each frame for 600 ms from the press: the pane's width, the room left of
+  // it, and the column's centre.
+  await page.evaluate(() => {
+    const frames: Array<{
+      at: number;
+      column: number;
+      pane: number;
+      room: number;
+    }> = [];
+    (window as Window & { __WP70_FRAMES__?: unknown }).__WP70_FRAMES__ = frames;
+    const start = performance.now();
+    const tick = () => {
+      const column = document
+        .querySelector(".pf-home-base")
+        ?.getBoundingClientRect();
+      const main = document
+        .querySelector(".pf-home-main")
+        ?.getBoundingClientRect();
+      const pane = document
+        .querySelector(".pf-home-luca")
+        ?.getBoundingClientRect();
+      if (column && main)
+        frames.push({
+          at: Math.round(performance.now() - start),
+          column: Math.round((column.left + column.width / 2) * 100) / 100,
+          pane: Math.round((pane?.width ?? 0) * 100) / 100,
+          room: Math.round((main.left + main.width / 2) * 100) / 100,
+        });
+      if (performance.now() - start < 600) requestAnimationFrame(tick);
+    };
+    document.addEventListener("click", () => requestAnimationFrame(tick), {
+      capture: true,
+      once: true,
+    });
+  });
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  await page.waitForTimeout(900);
+  const frames = (await page.evaluate(
+    () => (window as Window & { __WP70_FRAMES__?: unknown }).__WP70_FRAMES__,
+  )) as Array<{ at: number; column: number; pane: number; room: number }>;
+  const widths = [...new Set(frames.map((frame) => frame.pane))];
+  const apart = Math.max(
+    ...frames.map((frame) => Math.abs(frame.column - frame.room)),
+  );
+  measure("wp70-pane-motion", { apart, frames, widths });
+  // The column keeps the room's centre at every frame.
+  expect(apart).toBeLessThanOrEqual(0.5);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70: inside the column: Now being edited, Earlier open, a wrapped row while you were away, a line that could not be loaded", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const seen: Record<string, unknown> = {};
+  for (const [width, height] of [
+    [1280, 800],
+    [3900, 1243],
+    [1600, 1000],
+  ] as const) {
+    const fixture = awayFixture();
+    const landing = fixture.tasks.find(
+      (task) => task.taskId === "home-task-landing",
+    );
+    if (landing)
+      landing.summary =
+        "Check the landing copy for the Tidepool preview page, its two new screens, the beta sign-up form and every word of the email that goes out with it before Friday";
+    const { context, errors, page } = await boot(browser, {
+      fail: ["list_runtime_connection_status"],
+      fixture,
+      height,
+      scale: 1,
+      width,
+    });
+    await settle(page);
+    await awayAndBack(page);
+    const away = page.locator("[data-part='away']");
+    await expect(away.locator(":scope > ul > li")).toHaveCount(3, {
+      timeout: 15_000,
+    });
+    if (width === 1600) {
+      await page.mouse.move(1, 1);
+      await waitForAnimations(page);
+      await still(page, path.join(SHOTS, "wp70-1600-away-dark.png"));
+      expect(errors).toEqual([]);
+      await context.close();
+      continue;
+    }
+    await expect(
+      page.locator(".pf-home-base-failed", {
+        hasText: "The tools on this Mac could not be checked.",
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await page
+      .getByRole("button", { name: "Earlier places you left off" })
+      .click();
+    await page.locator("button.pf-home-base-now").click();
+    await expect(page.locator("textarea.pf-home-base-now")).toBeVisible();
+    await waitForAnimations(page);
+    const inside = await page.evaluate(() => {
+      const column = document
+        .querySelector(".pf-home-base")
+        ?.getBoundingClientRect();
+      if (!column) return null;
+      const outside: string[] = [];
+      let boxes = 0;
+      for (const el of document.querySelectorAll(".pf-home-base *")) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        boxes += 1;
+        if (r.left < column.left - 8.5 || r.right > column.right + 8.5)
+          outside.push(
+            `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)} ${Math.round(r.left)}–${Math.round(r.right)}`,
+          );
+      }
+      // The wrapped row: the long one, on more than one line.
+      const rows = [
+        ...document.querySelectorAll("[data-part='away'] > ul > li"),
+      ].map((li) => {
+        const words = li.querySelector("span, p") ?? li;
+        const lines = Math.round(
+          li.getBoundingClientRect().height /
+            Number.parseFloat(getComputedStyle(words).lineHeight || "20"),
+        );
+        return { height: Math.round(li.getBoundingClientRect().height), lines };
+      });
+      return {
+        boxes,
+        column: { left: column.left, right: column.right },
+        editing: Boolean(document.querySelector("textarea.pf-home-base-now")),
+        earlierOpen: !document.querySelector(
+          "[aria-label='Earlier places you left off']",
+        ),
+        outside,
+        rows,
+      };
+    });
+    seen[`${width}`] = inside;
+    expect(inside?.editing).toBe(true);
+    expect(inside?.outside).toEqual([]);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("wp70-inside", seen);
+});
+
+test("WP-70: the junction at 1280, close up (3×)", async ({ browser }) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 800,
+    scale: 3,
+    width: 1280,
+  });
+  await wp70QuickDay(page);
+  await page
+    .locator(".pf-home-scroll")
+    .evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await waitForAnimations(page);
+  const at = await wp70Geometry(page);
+  const dock = await page.locator(".pf-home-dock").boundingBox();
+  if (!dock || !at.column || !at.box) throw new Error("No junction.");
+  const left = Math.min(at.column.left, at.box.left) - 24;
+  await page.screenshot({
+    clip: { height: 220, width: 460, x: left, y: dock.y - 120 },
+    path: path.join(SHOTS, "wp70-junction-3x.png"),
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70 (report only): a chat's own column when a side panel opens beside it", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, page } = await boot(browser, {
+    height: 1243,
+    scale: 1,
+    start: `/channels/${GENERAL}`,
+    width: 3900,
+  });
+  // The chat's message box (its column's width) and the timeline's own
+  // column, whichever are drawn, and the panel beside them.
+  const read = () =>
+    page.evaluate(() => {
+      const box = (el: Element | null | undefined) => {
+        const r = el?.getBoundingClientRect();
+        return r && r.width > 0
+          ? {
+              centre: Math.round((r.left + r.width / 2) * 100) / 100,
+              left: Math.round(r.left),
+              width: Math.round(r.width),
+            }
+          : null;
+      };
+      const drawn = (selector: string) =>
+        [...document.querySelectorAll(selector)].find(
+          (el) => el.getBoundingClientRect().width > 0,
+        );
+      return {
+        composer: box(drawn("[data-testid='message-composer']")),
+        main: box(drawn("main")),
+        panel: box(drawn("[data-testid='message-thread-panel']")),
+        timeline: box(drawn("[data-testid='message-timeline']")),
+      };
+    });
+  let result: Record<string, unknown>;
+  try {
+    await expect(page.getByTestId("message-input").first()).toBeVisible({
+      timeout: 15_000,
+    });
+    const root = await page.evaluate(
+      (pubkey) =>
+        (
+          window as Window & {
+            __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => { id: string };
+          }
+        ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+          channelName: "general",
+          content: "The landing copy is in the folder.",
+          pubkey,
+        })?.id ?? null,
+      WREN,
+    );
+    await page.evaluate(
+      ({ parentEventId, pubkey }) =>
+        (
+          window as Window & {
+            __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => unknown;
+          }
+        ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+          channelName: "general",
+          content: "And the two new screens.",
+          parentEventId,
+          pubkey,
+        }),
+      { parentEventId: root, pubkey: WREN },
+    );
+    await waitForAnimations(page);
+    const before = await read();
+    await page
+      .locator('[data-testid^="reply-message-"]')
+      .first()
+      .click({ force: true, timeout: 10_000 });
+    await expect(page.getByTestId("message-thread-panel")).toBeVisible({
+      timeout: 10_000,
+    });
+    await waitForAnimations(page);
+    await page.waitForTimeout(400);
+    result = { after: await read(), before };
+  } catch (error) {
+    result = { notRun: String(error).split("\n")[0] };
+  }
+  measure("wp70-chat-panel", result);
   await context.close();
 });
 
