@@ -8,9 +8,17 @@ import { resolveEnabled } from "./resolveEnabled";
  */
 export const HOME_BASE_FEATURE_ID = "home-base";
 
-/** Pure resolution: the preview override decides, off when there is none. */
+/**
+ * Test apps only (this branch is never merged): a page built with
+ * `VITE_LUCA_HOME_BASE=1` draws the home base unless the override says no.
+ * `?.`: node's unit tests run without Vite's env.
+ */
+const onInThisBuild = (): boolean =>
+  import.meta.env?.VITE_LUCA_HOME_BASE === "1";
+
+/** Pure resolution: the preview override decides; without one, the build. */
 export function resolveHomeBaseEnabled(
   overrides: Record<string, boolean>,
 ): boolean {
-  return resolveEnabled(HOME_BASE_FEATURE_ID, overrides, false);
+  return resolveEnabled(HOME_BASE_FEATURE_ID, overrides, onInThisBuild());
 }

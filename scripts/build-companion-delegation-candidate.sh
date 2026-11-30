@@ -75,6 +75,11 @@ readonly ENTITLEMENTS_PATH="$REPO_ROOT/desktop/src-tauri/Entitlements.plist"
 SHELL_FRAME=0
 case "$CANDIDATE_KIND" in rail-glass|mnemos-link) SHELL_FRAME=1 ;; esac
 readonly SHELL_FRAME
+# 1 when this kind is the test app for the new Home: its page is built with
+# Home's home base on. Test apps only; the release ships it off.
+HOME_BASE=0
+case "$CANDIDATE_KIND" in mnemos-link) HOME_BASE=1 ;; esac
+readonly HOME_BASE
 readonly SIDECARS=(buzz-acp buzz-agent buzz-dev-mcp git-credential-nostr buzz buzz-relay)
 # Unsigned mode is never inherited; the executable requires an explicit flag.
 UNSIGNED_LOCAL=0
@@ -415,6 +420,7 @@ build_candidate() {
     # The rail-glass candidate is the shell's test app (docs/luca/rail-system/
     # SHELL_BUILD.md): its page is built with the shell's frame switched on.
     [[ "$SHELL_FRAME" != 1 ]] || export VITE_LUCA_SHELL_FRAME=1
+    [[ "$HOME_BASE" != 1 ]] || export VITE_LUCA_HOME_BASE=1
     signing=$(resolve_signing_identity)
     mkdir -p "$TARGET_DIR"
     validate_directory "$TARGET_DIR"
