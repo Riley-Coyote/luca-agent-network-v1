@@ -48,5 +48,25 @@
         "tense": "deny"
       }
     }
-  ]
+  ],
+  "listeners": {
+    "chat": {
+      "window pointerdown": 2,
+      "window pointermove": 2,
+      "window keydown": 10,
+      "window wheel": 2,
+      "window storage": 69,
+      "window focus": 4,
+      "document visibilitychange": 10
+    },
+    "home": {
+      "window pointerdown": 2,
+      "window pointermove": 1,
+      "window keydown": 9,
+      "window wheel": 2,
+      "window storage": 32,
+      "window focus": 4,
+      "document visibilitychange": 9
+    }
+  }
 }

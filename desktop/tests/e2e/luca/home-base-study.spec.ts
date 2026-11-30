@@ -12,11 +12,13 @@ import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
  * WP-64, Home as the home base: a design study under the `home-base` preview
  * override, fixture content only, proven with the shell's frame on. Stills
  * land in HOME_BASE_SHOTS, proof (hashes, measures, extra stills) in its
- * `proof` folder. With the override off Home must be the base build's: run
- * the "override off" test once against a base build with HOME_BASE_PHASE=base
- * (it records the base's hashes), then against this build, which compares.
- * Without the base's hashes it proves what one build can: the override off
- * draws what no override draws, and All work is the same with it on. Since
+ * `proof` folder. With the override off Home must be the release's: run the
+ * "override off" test once against a build of the release with
+ * HOME_BASE_PHASE=base and HOME_BASE_COMMIT naming it (it records the base's
+ * hashes, with that commit), then against this build, which compares, and
+ * fails when the base is missing or was kept from another build. It also
+ * proves what one build can: the override off draws what no override draws,
+ * and All work is the same with it on. Since
  * WP-67 Now is the person's own, kept on this Mac: `open` types the sample's
  * Now in its place, as a person would.
  */
@@ -44,6 +46,9 @@ function measure(key: string, value: unknown) {
 
 const sha = (file: string) =>
   createHash("sha256").update(readFileSync(file)).digest("hex");
+
+/** The release line the base is kept from (WP-70). */
+const RELEASE = "df36e79d7";
 
 async function open(
   browser: Browser,
@@ -484,10 +489,32 @@ test("override off: Home is the base build's", async ({ browser }) => {
         ]),
   ];
   const baseFile = path.join(PROOF, "override-off-base.json");
-  const base: Record<string, string> =
-    !BASE_PHASE && existsSync(baseFile)
-      ? JSON.parse(readFileSync(baseFile, "utf8"))
-      : {};
+  // The base names the commit of the build that served it (its runner gives
+  // it in HOME_BASE_COMMIT); one kept from any build but the release, or
+  // none at all, fails here rather than passing unseen (WP-70).
+  const commit = process.env.HOME_BASE_COMMIT ?? "";
+  if (BASE_PHASE && !/^[0-9a-f]{7,40}$/.test(commit))
+    throw new Error(
+      "A base run names the commit of the build it is served from in HOME_BASE_COMMIT.",
+    );
+  let base: Record<string, string> = {};
+  if (!BASE_PHASE) {
+    if (!existsSync(baseFile))
+      throw new Error(`No base at ${baseFile}: keep it first from ${RELEASE}.`);
+    const kept = JSON.parse(readFileSync(baseFile, "utf8")) as {
+      commit?: string;
+      value?: Record<string, string>;
+    };
+    const from = kept.commit ?? "";
+    if (
+      from.length < 7 ||
+      !(from.startsWith(RELEASE) || RELEASE.startsWith(from))
+    )
+      throw new Error(
+        `${baseFile} was kept from ${from || "a build it does not name"}, not ${RELEASE}.`,
+      );
+    base = kept.value ?? {};
+  }
   const ours: Record<string, string> = {};
   for (const view of views) {
     const { context, errors, page } = await open(browser, {
@@ -525,14 +552,14 @@ test("override off: Home is the base build's", async ({ browser }) => {
     ours[view.name] = shot.hash;
   }
   if (BASE_PHASE) {
-    measure("override-off-base", ours);
+    measure("override-off-base", { commit, value: ours });
     return;
   }
   // In this build: the override off draws what no override draws, and the
   // study leaves All work as it is.
   expect(ours["frame-off"]).toBe(ours.frame);
   expect(ours["frame-all-work-on"]).toBe(ours["frame-all-work"]);
-  // Against the base build, when its hashes were recorded.
+  // Against the release's build: every view has its base.
   const result = Object.fromEntries(
     views.map((view) => [
       view.name,
@@ -540,8 +567,10 @@ test("override off: Home is the base build's", async ({ browser }) => {
     ]),
   );
   measure("override-off", result);
-  for (const [name, pair] of Object.entries(result))
-    if (pair.base) expect(pair.ours, name).toBe(pair.base);
+  for (const [name, pair] of Object.entries(result)) {
+    expect(pair.base, `${name} was kept from the release`).toBeTruthy();
+    expect(pair.ours, name).toBe(pair.base);
+  }
 });
 
 test.describe("the study", () => {

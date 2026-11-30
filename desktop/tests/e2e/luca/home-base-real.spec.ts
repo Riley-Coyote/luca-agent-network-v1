@@ -73,6 +73,50 @@ function measure(key: string, value: unknown) {
 const sha = (file: string) =>
   createHash("sha256").update(readFileSync(file)).digest("hex");
 
+/** The release line: every base is kept from a build of it, and the answers
+ *  beside this spec are named for it. */
+const RELEASE = "df36e79d7";
+
+/** The commit of the build a base run is served from, as its runner names it
+ *  in HOME_BASE_COMMIT. Required: a base kept from the wrong build compares
+ *  a build with itself and passes (WP-70). */
+function servedCommit() {
+  const commit = process.env.HOME_BASE_COMMIT ?? "";
+  if (!/^[0-9a-f]{7,40}$/.test(commit))
+    throw new Error(
+      "A base run names the commit of the build it is served from in HOME_BASE_COMMIT.",
+    );
+  return commit;
+}
+
+/** Keeps a base in the proof folder, with the commit it was kept from. */
+function keepBase(key: string, value: unknown) {
+  measure(key, { commit: servedCommit(), value });
+}
+
+/** A base kept by `keepBase`. Fails when there is none, or when it was kept
+ *  from any build but one of `from`. */
+function readBase<T>(key: string, from = RELEASE): T {
+  const file = path.join(PROOF, `${key}.json`);
+  if (!existsSync(file))
+    throw new Error(
+      `No base at ${file}: keep it first from a build of ${from}.`,
+    );
+  const kept = JSON.parse(readFileSync(file, "utf8")) as {
+    commit?: string;
+    value?: T;
+  };
+  const commit = kept.commit ?? "";
+  if (
+    commit.length < 7 ||
+    !(commit.startsWith(from) || from.startsWith(commit))
+  )
+    throw new Error(
+      `${file} was kept from ${commit || "a build it does not name"}, not ${from}.`,
+    );
+  return kept.value as T;
+}
+
 const AGENTS = [
   {
     channelNames: ["general"],
@@ -3049,8 +3093,9 @@ for (const [width, height] of [
   });
 
 /** WP-68: how often the chat renders. Run with HOME_BASE_RENDERS=before
- *  against the build before the lists could say where they stand, then with
- *  HOME_BASE_RENDERS=after against this one, which compares. */
+ *  against a build of the release (HOME_BASE_COMMIT naming it), then with
+ *  HOME_BASE_RENDERS=after against this one, which compares and fails
+ *  without that base. */
 const RENDERS = process.env.HOME_BASE_RENDERS;
 
 /** Counts every React commit, those in which any component rendered
@@ -3153,10 +3198,12 @@ test("WP-68: the chat renders no more often than before", async ({
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`renders-${RENDERS}`, runs);
-  const beforeFile = path.join(PROOF, "renders-before.json");
-  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  if (RENDERS !== "after") {
+    keepBase("renders-before", runs);
+    return;
+  }
+  measure("renders-after", runs);
+  const before = readBase<typeof runs>("renders-before");
   // Counted from the chat open to both answers settled (WP-69 round 2): what
   // the app does before the chat opens follows the order its first reads
   // answer in, and moves the total by 11 on either build (12102 or 12113,
@@ -3218,10 +3265,12 @@ test("WP-69: with Home's switch on, the chat renders no more often than before",
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`renders-on-${RENDERS}`, runs);
-  const beforeFile = path.join(PROOF, "renders-on-before.json");
-  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  if (RENDERS !== "after") {
+    keepBase("renders-on-before", runs);
+    return;
+  }
+  measure("renders-on-after", runs);
+  const before = readBase<typeof runs>("renders-on-before");
   // What the steps cost, the pointer moving included: from the chat drawn to
   // both answered. The totals are kept beside them (renders-on-*.json); a
   // component drawn once as the app starts is counted there, not here.
@@ -3235,7 +3284,7 @@ test("WP-69: with Home's switch on, the chat renders no more often than before",
       .toBeLessThanOrEqual(middle(before, key));
 });
 
-test("WP-69: with the switch off nothing of it runs: no listener more than the release line's, nothing written", async ({
+test("WP-69: with the switch off nothing of it runs: the release line's listeners on Home's page and in a chat, but the one that reads the switch, and nothing written", async ({
   browser,
 }) => {
   const context = await browser.newContext({
@@ -3302,21 +3351,28 @@ test("WP-69: with the switch off nothing of it runs: no listener more than the r
     timeout: 30_000,
   });
   await page.waitForTimeout(1500);
+  const counts = () =>
+    page.evaluate(() => ({
+      added: {
+        ...(window as Window & { __ADDED__?: Record<string, number> })
+          .__ADDED__,
+      },
+      held: {
+        ...(window as Window & { __HELD__?: Record<string, number> }).__HELD__,
+      },
+      kept: Object.keys(localStorage).filter((key) =>
+        key.startsWith("polyphonic-home-away"),
+      ),
+    }));
   await input(page);
   await goTo(page, `/channels/${GENERAL}`);
   await page.waitForTimeout(1500);
   await idle(page, 12);
+  const inChat = await counts();
   await input(page);
   await goTo(page, "/dashboard");
   await page.waitForTimeout(1500);
-  const seen = await page.evaluate(() => ({
-    added: (window as Window & { __ADDED__?: Record<string, number> })
-      .__ADDED__,
-    held: (window as Window & { __HELD__?: Record<string, number> }).__HELD__,
-    kept: Object.keys(localStorage).filter((key) =>
-      key.startsWith("polyphonic-home-away"),
-    ),
-  }));
+  const seen = await counts();
   await context.close();
   const kinds = [
     "window pointerdown",
@@ -3329,22 +3385,43 @@ test("WP-69: with the switch off nothing of it runs: no listener more than the r
   ];
   const of = (counts: Record<string, number> | undefined) =>
     Object.fromEntries(kinds.map((kind) => [kind, counts?.[kind] ?? 0]));
-  const ours = { added: of(seen.added), held: of(seen.held) };
+  // Held at each place: Home's page (after a chat and back) and the chat.
+  const ours = { chat: of(inChat.held), home: of(seen.held) };
+  // Recording them again: see RELEASE_ANSWERS; this record's `value` goes
+  // in that file under `listeners`.
   if (BASE_PHASE) {
-    measure("switch-off-listeners-base", ours);
+    keepBase("switch-off-listeners-base", ours);
     return;
   }
-  const baseFile = path.join(PROOF, "switch-off-listeners-base.json");
-  const base = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : null;
-  measure("switch-off-listeners", { base, kept: seen.kept, ours });
+  const release = releaseAnswers().listeners;
+  measure("switch-off-listeners", {
+    added: { chat: of(inChat.added), home: of(seen.added) },
+    kept: [...inChat.kept, ...seen.kept],
+    ours,
+    release,
+  });
+  expect(inChat.kept).toEqual([]);
   expect(seen.kept).toEqual([]);
-  if (base?.held) expect(ours.held).toEqual(base.held);
+  if (!release?.home || !release.chat)
+    throw new Error(
+      "The release's listeners are missing from home-base-real.answers-df36e79d7.json.",
+    );
+  // One more window "storage" listener than the release on Home's page, and
+  // only there: HomeDashboard.tsx reads Home's switch (useHomeBaseEnabled),
+  // and the feature store's subscribe (shared/features/useFeatureEnabled.ts)
+  // holds one per reader. It goes when Home's page goes, so a chat holds
+  // exactly the release's.
+  expect(ours.home).toEqual({
+    ...release.home,
+    "window storage": release.home["window storage"] + 1,
+  });
+  expect(ours.chat).toEqual(release.chat);
 });
 
-/** Run once against the release line's build with HOME_BASE_PHASE=base (it
- *  keeps what it sees), then against this build, which compares. */
+/** Run once against a build of the release with HOME_BASE_PHASE=base and
+ *  HOME_BASE_COMMIT naming it (it keeps what it sees, with that commit), then
+ *  against this build, which compares, and fails when the base is missing or
+ *  was kept from another build. */
 const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
 
 /** The app with Home's switch off, as the release line has it (the shell's
@@ -3584,14 +3661,11 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
     expect(errors, view.name).toEqual([]);
     await context.close();
   }
-  const baseFile = path.join(PROOF, "switch-off-base.json");
   if (BASE_PHASE) {
-    measure("switch-off-base", seen);
+    keepBase("switch-off-base", seen);
     return;
   }
-  const base: typeof seen = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : {};
+  const base = readBase<typeof seen>("switch-off-base");
   // A chat draws its day label in the list or floating over it, by timing,
   // and the release line's build does both: that label's place in the text
   // is set aside (its count is kept), and so are the blank lines around it.
@@ -3616,7 +3690,7 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
   );
   measure("switch-off", { result, seen });
   for (const { name } of views) {
-    if (!base[name]) continue;
+    expect(base[name], `${name} was kept from the release`).toBeTruthy();
     expect
       .soft(textOf(name, seen[name]?.text), `${name} text`)
       .toBe(textOf(name, base[name]?.text));
@@ -3626,9 +3700,9 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
   }
 });
 
-/** Run once against the build before a round with HOME_BASE_PHASE=base, then
- *  against this one (WP-69 round 4: the signed record's key moved into the
- *  hook's own file). */
+/** Kept from a build of the release with HOME_BASE_PHASE=base, then compared
+ *  on this one (WP-69 round 4: the signed record's key moved into the hook's
+ *  own file). */
 test("switch off: All activity, its words and its picture, as before the round", async ({
   browser,
 }) => {
@@ -3690,25 +3764,18 @@ test("switch off: All activity, its words and its picture, as before the round",
   expect(errors).toEqual([]);
   await context.close();
   if (BASE_PHASE) {
-    measure("all-activity-off-base", seen);
+    keepBase("all-activity-off-base", seen);
     return;
   }
-  const baseFile = path.join(PROOF, "all-activity-off-base.json");
-  const base: typeof seen | null = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : null;
+  const base = readBase<typeof seen>("all-activity-off-base");
   measure("all-activity-off", {
-    compared: Boolean(base),
-    labels: base
-      ? JSON.stringify(seen.labels) === JSON.stringify(base.labels)
-      : null,
-    picture: base ? seen.picture === base.picture : null,
-    text: base ? seen.text === base.text : null,
+    labels: JSON.stringify(seen.labels) === JSON.stringify(base.labels),
+    picture: seen.picture === base.picture,
+    text: seen.text === base.text,
   });
-  expect(base, "the base was kept first").toBeTruthy();
-  expect(seen.text).toBe(base?.text);
-  expect(seen.labels).toEqual(base?.labels);
-  expect(seen.picture).toBe(base?.picture);
+  expect(seen.text).toBe(base.text);
+  expect(seen.labels).toEqual(base.labels);
+  expect(seen.picture).toBe(base.picture);
 });
 
 /** WP-68 round 3: the count Home's sentence gives, or null while it gives
@@ -3867,8 +3934,9 @@ test("WP-68 round 3: an answer while Home reads a list again: Home and the rail 
 });
 
 /** WP-68 round 3: how each reader reads the lists while nobody presses Try
- *  again. Run with HOME_BASE_READS=before against the build before, then with
- *  HOME_BASE_READS=after against this one, which compares. */
+ *  again. Run with HOME_BASE_READS=before against a build of the release
+ *  (HOME_BASE_COMMIT naming it), then with HOME_BASE_READS=after against this
+ *  one, which compares and fails without that base. */
 const READS = process.env.HOME_BASE_READS;
 
 /** The reads of the lists of asks and of tasks, by command, as the mock
@@ -3958,11 +4026,12 @@ test("WP-68 round 3: while nobody presses Try again, every reader reads as often
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`reads-${READS}`, runs);
-  const beforeFile = path.join(PROOF, "reads-before.json");
-  if (READS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
-  expect(runs).toEqual(before);
+  if (READS !== "after") {
+    keepBase("reads-before", runs);
+    return;
+  }
+  measure("reads-after", runs);
+  expect(runs).toEqual(readBase<typeof runs>("reads-before"));
 });
 
 /** The commands an answer sent: every one the mock logged from `from` on,
@@ -4018,16 +4087,29 @@ const miniChatRoom = (page: Page) =>
     return null;
   });
 
-/** What the release line's build sent for the answers below, kept beside
- *  this spec and named for the commit it came from (WP-68 round 4), so the
- *  test needs nothing saved before it runs. When the release line moves,
- *  record them again: run this test with HOME_BASE_PHASE=base against the
- *  new line's build, put the record it keeps (proof/answers-base.json) in
- *  this file's place, and name the file for the new commit. */
+/** What the release line's build sent for the answers below, and the
+ *  listeners it holds on Home's page and in a chat (`listeners`, WP-70),
+ *  kept beside this spec and named for the commit they came from (WP-68
+ *  round 4), so neither test needs anything saved before it runs. When the
+ *  release line moves, record them again: run both tests with
+ *  HOME_BASE_PHASE=base and HOME_BASE_COMMIT against the new line's build,
+ *  put the `value` of each record they keep (proof/answers-base.json,
+ *  proof/switch-off-listeners-base.json) in this file, change RELEASE, and
+ *  name the file for the new commit. */
 const RELEASE_ANSWERS = new URL(
-  "./home-base-real.answers-df36e79d7.json",
+  `./home-base-real.answers-${RELEASE}.json`,
   import.meta.url,
 );
+
+type Held = Record<string, number>;
+
+/** The release's answers file; reading it fails when it is missing. */
+function releaseAnswers() {
+  return JSON.parse(readFileSync(RELEASE_ANSWERS, "utf8")) as Record<
+    string,
+    unknown
+  > & { listeners?: { chat?: Held; home?: Held } };
+}
 
 test("switch off: an answer from Needs you, a chat's cards and the mini chat sends the release line's commands", async ({
   browser,
@@ -4112,11 +4194,16 @@ test("switch off: an answer from Needs you, a chat's cards and the mini chat sen
   }
   // Recording them again: see RELEASE_ANSWERS.
   if (BASE_PHASE) {
-    measure("answers-base", seen);
+    keepBase("answers-base", seen);
     return;
   }
   measure("answers", seen);
-  expect(seen).toEqual(JSON.parse(readFileSync(RELEASE_ANSWERS, "utf8")));
+  const release = releaseAnswers();
+  expect(seen).toEqual({
+    chat: release.chat,
+    "mini-chat": release["mini-chat"],
+    "needs-you": release["needs-you"],
+  });
 });
 
 /** WP-68 round 3: the second listener each of two lists of asks waits for
@@ -6368,8 +6455,14 @@ const WP70_SIZES = [
 
 /** Which build a WP-70 comparison is keeping pictures from: `before` (a
  *  build of 6fdba7989), `release` (a build of the release), or none, this
- *  build, which compares against what they kept. */
+ *  build, which compares against what they kept. A phase's run names its
+ *  build's commit in HOME_BASE_COMMIT, and a picture kept from any other
+ *  build is refused. */
 const WP70_PHASE = process.env.WP70_PHASE ?? "";
+const WP70_FROM: Record<string, string> = {
+  before: "6fdba7989",
+  release: RELEASE,
+};
 
 /** Where Home's column, the bar's message box and the bar's heading sit, and
  *  whether anything scrolls sideways (WP-70). Text edges are the text's own,
@@ -6456,15 +6549,29 @@ async function wp70Keep(page: Page, name: string, target?: Locator) {
   };
   if (target) await target.screenshot(options);
   else await page.screenshot(options);
-  return file;
+  const masks = [];
+  for (const canvas of mask) {
+    const box = await canvas.boundingBox();
+    if (box) masks.push([box.x, box.y, box.x + box.width, box.y + box.height]);
+  }
+  if (WP70_PHASE)
+    keepBase(`wp70-${name}-${WP70_PHASE}`, { masks, picture: sha(file) });
+  return { file, masks };
 }
 
 /** How many pixels of this build's picture differ from the one kept from
- *  `phase`, counted in the page (null when that one was not kept). */
+ *  `phase`, counted in the page, and where, by 40-pixel cell. Fails when
+ *  either picture is missing, or the kept one is not from `phase`'s build. */
 async function wp70Differ(page: Page, name: string, phase: string) {
   const theirs = path.join(PROOF, `wp70-${name}-${phase}.png`);
   const ours = path.join(PROOF, `wp70-${name}-ours.png`);
-  if (!existsSync(theirs) || !existsSync(ours)) return null;
+  const kept = readBase<{ picture: string }>(
+    `wp70-${name}-${phase}`,
+    WP70_FROM[phase],
+  );
+  if (!existsSync(theirs) || sha(theirs) !== kept.picture)
+    throw new Error(`${theirs} is not the picture kept from ${phase}.`);
+  if (!existsSync(ours)) throw new Error(`${ours} was not kept.`);
   if (sha(theirs) === sha(ours)) return { differing: 0, same: true };
   return page.evaluate(
     async ({ a, b }) => {
@@ -6490,15 +6597,32 @@ async function wp70Differ(page: Page, name: string, phase: string) {
           ],
         };
       let differing = 0;
+      const cells = new Map<string, number[]>();
       for (let k = 0; k < x.data.length; k += 4)
         if (
           x.data[k] !== y.data[k] ||
           x.data[k + 1] !== y.data[k + 1] ||
           x.data[k + 2] !== y.data[k + 2] ||
           x.data[k + 3] !== y.data[k + 3]
-        )
+        ) {
           differing += 1;
-      return { differing, same: false };
+          const px = (k / 4) % x.width;
+          const py = Math.floor(k / 4 / x.width);
+          const key = `${Math.floor(px / 40)},${Math.floor(py / 40)}`;
+          const cell = cells.get(key) ?? [0, px, py, px, py];
+          cell[0] += 1;
+          cell[1] = Math.min(cell[1], px);
+          cell[2] = Math.min(cell[2], py);
+          cell[3] = Math.max(cell[3], px);
+          cell[4] = Math.max(cell[4], py);
+          cells.set(key, cell);
+        }
+      // Each cell's count and the box its differing pixels lie in.
+      const where = [...cells.values()].map(([count, ...box]) => ({
+        box,
+        count,
+      }));
+      return { differing, same: false, where };
     },
     {
       a: `data:image/png;base64,${readFileSync(theirs).toString("base64")}`,
@@ -6734,15 +6858,33 @@ test("WP-70: Home with the switch absent, at Riley's window, is the release's", 
     { scale: 1, size: { height: 1243, width: 3900 } },
   );
   await expect(page.getByTestId("home-base")).toHaveCount(0);
-  await wp70Keep(page, "absent-3900");
+  // Masked as the ten switch-off views are: each agent's growing mark.
+  const { masks } = await wp70Keep(page, "absent-3900");
   const result = WP70_PHASE
     ? null
     : await wp70Differ(page, "absent-3900", "release");
   expect(errors).toEqual([]);
   await context.close();
   if (WP70_PHASE) return;
-  measure("wp70-absent", result);
-  expect(result).toEqual(expect.objectContaining({ differing: 0 }));
+  // What differs outside the masks (inside them both pictures are the
+  // mask's own colour).
+  expect(
+    result?.differing,
+    "the two pictures are one size",
+  ).toBeGreaterThanOrEqual(0);
+  const where = (result && "where" in result ? result.where : []) as Array<{
+    box: number[];
+    count: number;
+  }>;
+  const outside = where.filter(
+    ({ box: [left, top, right, bottom] }) =>
+      !masks.some(
+        ([x0, y0, x1, y1]) =>
+          left >= x0 && right <= x1 && top >= y0 && bottom <= y1,
+      ),
+  );
+  measure("wp70-absent", { masks, outside, result });
+  expect(outside).toEqual([]);
 });
 
 test("WP-70: Luca's pane opening with motion: where the column is, frame by frame", async ({
@@ -6853,9 +6995,11 @@ test("WP-70: inside the column: Now being edited, Earlier open, a wrapped row wh
     await page
       .getByRole("button", { name: "Earlier places you left off" })
       .click();
-    await page.locator("button.pf-home-base-now").click();
-    await expect(page.locator("textarea.pf-home-base-now")).toBeVisible();
     await waitForAnimations(page);
+    // Now being edited: measured while its field still has the focus (a
+    // blur ends the editing).
+    await page.locator("button.pf-home-base-now").click();
+    await expect(page.locator("textarea.pf-home-base-now")).toBeFocused();
     const inside = await page.evaluate(() => {
       const column = document
         .querySelector(".pf-home-base")
@@ -6887,6 +7031,7 @@ test("WP-70: inside the column: Now being edited, Earlier open, a wrapped row wh
         boxes,
         column: { left: column.left, right: column.right },
         editing: Boolean(document.querySelector("textarea.pf-home-base-now")),
+        focus: `${document.activeElement?.tagName.toLowerCase()}.${String(document.activeElement?.className ?? "").slice(0, 40)}`,
         earlierOpen: !document.querySelector(
           "[aria-label='Earlier places you left off']",
         ),
@@ -6895,6 +7040,7 @@ test("WP-70: inside the column: Now being edited, Earlier open, a wrapped row wh
       };
     });
     seen[`${width}`] = inside;
+    measure("wp70-inside", seen);
     expect(inside?.editing).toBe(true);
     expect(inside?.outside).toEqual([]);
     expect(errors).toEqual([]);
@@ -6937,10 +7083,11 @@ test("WP-70 (report only): a chat's own column when a side panel opens beside it
     start: `/channels/${GENERAL}`,
     width: 3900,
   });
-  // The chat's message box (its column's width) and the timeline's own
-  // column, whichever are drawn, and the panel beside them.
-  const read = () =>
-    page.evaluate(() => {
+  // The chat's message box (its column's width), the timeline's own column,
+  // and what was newly drawn beside them: every element with a test id that
+  // was not drawn before, the widest of them its panel.
+  const read = (earlier: string[] = []) =>
+    page.evaluate((earlier) => {
       const box = (el: Element | null | undefined) => {
         const r = el?.getBoundingClientRect();
         return r && r.width > 0
@@ -6955,59 +7102,52 @@ test("WP-70 (report only): a chat's own column when a side panel opens beside it
         [...document.querySelectorAll(selector)].find(
           (el) => el.getBoundingClientRect().width > 0,
         );
+      const shown = [...document.querySelectorAll("[data-testid]")].filter(
+        (el) => el.getBoundingClientRect().width > 0,
+      );
+      const fresh = shown.filter(
+        (el) => !earlier.includes(el.getAttribute("data-testid") ?? ""),
+      );
+      const widest = fresh.sort(
+        (a, b) =>
+          b.getBoundingClientRect().width - a.getBoundingClientRect().width,
+      )[0];
       return {
-        composer: box(drawn("[data-testid='message-composer']")),
+        composer: box(drawn("main [data-testid='message-composer']")),
+        fresh: fresh.map((el) => el.getAttribute("data-testid")).slice(0, 12),
+        ids: shown.map((el) => el.getAttribute("data-testid") ?? ""),
         main: box(drawn("main")),
-        panel: box(drawn("[data-testid='message-thread-panel']")),
-        timeline: box(drawn("[data-testid='message-timeline']")),
+        panel: widest
+          ? { id: widest.getAttribute("data-testid"), ...box(widest) }
+          : null,
+        timeline: box(drawn("main [data-testid='message-timeline']")),
       };
-    });
+    }, earlier);
   let result: Record<string, unknown>;
   try {
-    await expect(page.getByTestId("message-input").first()).toBeVisible({
-      timeout: 15_000,
-    });
-    const root = await page.evaluate(
-      (pubkey) =>
-        (
-          window as Window & {
-            __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => { id: string };
-          }
-        ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
-          channelName: "general",
-          content: "The landing copy is in the folder.",
-          pubkey,
-        })?.id ?? null,
-      WREN,
+    await expect(page.locator("main").getByTestId("message-input")).toBeVisible(
+      { timeout: 15_000 },
     );
-    await page.evaluate(
-      ({ parentEventId, pubkey }) =>
-        (
-          window as Window & {
-            __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: object) => unknown;
-          }
-        ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
-          channelName: "general",
-          content: "And the two new screens.",
-          parentEventId,
-          pubkey,
-        }),
-      { parentEventId: root, pubkey: WREN },
-    );
-    await waitForAnimations(page);
-    const before = await read();
-    await page
-      .locator('[data-testid^="reply-message-"]')
-      .first()
-      .click({ force: true, timeout: 10_000 });
-    await expect(page.getByTestId("message-thread-panel")).toBeVisible({
-      timeout: 10_000,
-    });
     await waitForAnimations(page);
     await page.waitForTimeout(400);
-    result = { after: await read(), before };
+    const { ids, ...before } = await read();
+    // The chat's side panel: its details, from the button on its bar. (A
+    // thread opens in the chat's own place, not beside it.)
+    await page.getByTestId("shell-lip-details").click();
+    await expect(page.getByTestId("shell-lip-details")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await waitForAnimations(page);
+    await page.waitForTimeout(600);
+    const { ids: _shown, ...after } = await read(ids);
+    result = { after, before };
   } catch (error) {
-    result = { notRun: String(error).split("\n")[0] };
+    result = {
+      notRun: (error instanceof Error ? error.message : String(error))
+        .split("\n")
+        .slice(0, 8),
+    };
   }
   measure("wp70-chat-panel", result);
   await context.close();
