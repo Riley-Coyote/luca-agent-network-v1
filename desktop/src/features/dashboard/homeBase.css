@@ -1,6 +1,12 @@
 /* ── Home as the home base (WP-64) ───────────────────────────────────
  * A design study, drawn only under the `home-base` preview override. One
- * column at today's headline's left edge, 45rem at most. Its voices: the
+ * column, 45rem at most, centred in the page's scroll area, so it and the
+ * bar's message box below share one centre line; where the area has no room
+ * beside the column, it fills the area between its paddings, as before
+ * (WP-70, which replaced WP-64's "at today's headline's left edge"). The
+ * bar's heading is gathered to the column's measure on the same axis: "Luca"
+ * starts on the column's left text edge and "Open conversation" ends on its
+ * right; the hairline above the bar keeps the full width. Its voices: the
  * person's own Now, the headline (WP-67); a row's first words in the ink;
  * everything else, the standfirst among it, in the second and faint inks.
  * The ink is Home's own (its headline's and its tabs'); the second and faint
@@ -17,8 +23,19 @@
   /* A sheet's one shadow: the soft fall under the theme's cards
    * (conversation-shell.css, --mn-card-edge), cast in each mode's own way. */
   --home-base-sheet-shadow: 0 12px 32px -8px hsl(var(--mn-ink) / 0.12);
+  margin-inline: auto;
   max-width: 45rem;
   padding-bottom: 12px;
+}
+
+/* The bar's heading on the column's axis and measure (WP-70): its box is
+ * the column's 45rem plus its own 12px either side, centred in the bar, so
+ * its words take the column's two text edges once the bar has that room;
+ * narrower, it spans the bar as before. Only on Home's Overview with the
+ * switch on (HomeDashboard.tsx marks the page). */
+.pf-dashboard[data-home-base] .pf-home-dock-heading {
+  margin-inline: auto;
+  max-width: calc(45rem + 24px);
 }
 
 .dark .pf-home-base {
