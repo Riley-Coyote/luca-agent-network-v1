@@ -1,5 +1,4 @@
 import * as React from "react";
-import { useQueries } from "@tanstack/react-query";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
@@ -34,12 +33,12 @@ import {
 import {
   activeAt,
   activeRailHome,
-  buildRailHomes,
   type CreatedAtById,
   type RailHome,
   type RailSideRow,
   shownHomeEntries,
 } from "@/features/sidebar/lib/railHomes";
+import { useRailHomes } from "@/features/sidebar/lib/useRailHomes";
 import { useNewAppConversation } from "@/features/sidebar/lib/appConversation";
 import { useProjectRoomsPlacement } from "@/features/sidebar/lib/projectRoomsPlacement";
 import { useRailWork } from "@/features/sidebar/lib/useRailWork";
@@ -63,8 +62,6 @@ import { useCurrentAgentRailVisibility } from "@/features/sidebar/lib/useAgentRa
 import { buildProjectNavigatorViewModel } from "@/features/projects/lib/projectNavigator";
 import { ProjectDetailsDialog } from "@/features/projects/ui/ProjectRoomWorkspace";
 import { usePublishFieldAnchor } from "@/features/onboarding/polyphonicOnboardingGeometry";
-import { useUsersBatchQuery } from "@/features/profile/hooks";
-import { resolveIdentityDisplayName } from "@/features/profile/lib/identity";
 import { useRuntimeRailConnections } from "@/features/runtime-sessions/RuntimeRailSection";
 import { runtimeRailFamilyFromRuntimeId } from "@/features/runtime-sessions/runtimeRailPreferences";
 import { ChatRowContextMenu } from "@/features/sidebar/ui/ChatList";
@@ -72,7 +69,6 @@ import {
   ContextMenuIconSlot,
   deferMenuAction,
 } from "@/features/sidebar/ui/sidebarMenuHelpers";
-import { getChannelDetails } from "@/shared/api/tauri";
 import { AgentMark } from "@/shared/ui/AgentMark";
 import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
 import { ContextMenuItem } from "@/shared/ui/context-menu";
@@ -308,89 +304,13 @@ export function ShellRail({
   onLeave,
 }: ShellRailProps) {
   const railVisibility = useCurrentAgentRailVisibility();
-  // Everyone in the rail's chats who is not one of this Mac's agents, from
-  // their profiles: their names, so a group is named by its members and never
-  // by a chat, and whether they are an agent (Agents) or a person.
-  const strangers = React.useMemo(() => {
-    const known = new Set(agents.map((agent) => agent.pubkey.toLowerCase()));
-    return [
-      ...new Set(
-        items.flatMap((item) =>
-          item.participants.map((pubkey) => pubkey.toLowerCase()),
-        ),
-      ),
-    ].filter((pubkey) => !known.has(pubkey));
-  }, [agents, items]);
-  const profiles = useUsersBatchQuery(strangers).data?.profiles;
-  const { names, agentPubkeys } = React.useMemo(() => {
-    const byKey = new Map<string, string>();
-    const agentKeys = new Set<string>();
-    for (const pubkey of strangers) {
-      const profile = profiles?.[pubkey];
-      if (!profile) continue;
-      if (profile.isAgent) agentKeys.add(pubkey);
-      const name = resolveIdentityDisplayName({
-        displayName: profile.displayName,
-        name: profile.name,
-        nip05Handle: profile.nip05Handle,
-        pubkey,
-      });
-      // "Person" is the resolver's own stand-in, not a name.
-      if (name !== "Person") byKey.set(pubkey, name);
-    }
-    return { names: byKey, agentPubkeys: agentKeys };
-  }, [profiles, strangers]);
-  // A chat nothing has been said in yet is as recent as its making: its
-  // creation time, from its details, fetched for those chats only.
-  const quietIds = React.useMemo(
-    () =>
-      items
-        .filter((item) => !item.channel.lastMessageAt)
-        .map((item) => item.channel.id),
-    [items],
-  );
-  const madeAt = useQueries({
-    queries: quietIds.map((id) => ({
-      queryKey: ["channels", id, "detail"],
-      queryFn: () => getChannelDetails(id),
-      staleTime: 30_000,
-    })),
+  const { createdAtById, homes } = useRailHomes({
+    agents,
+    items,
+    primaryPubkey,
+    projectByChannelId,
+    projects,
   });
-  const madeAtKey = madeAt
-    .map((query, index) => `${quietIds[index]}=${query.data?.createdAt ?? ""}`)
-    .join("|");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: madeAtKey is the content of madeAt, which is a new array every render.
-  const createdAtById = React.useMemo<CreatedAtById>(() => {
-    const byId = new Map<string, string>();
-    madeAt.forEach((query, index) => {
-      const at = query.data?.createdAt;
-      if (at) byId.set(quietIds[index], at);
-    });
-    return byId;
-  }, [madeAtKey]);
-  const homes = React.useMemo(
-    () =>
-      buildRailHomes({
-        items,
-        agents,
-        agentPubkeys,
-        primaryPubkey,
-        projects,
-        projectByChannelId,
-        names,
-        createdAtById,
-      }),
-    [
-      agentPubkeys,
-      agents,
-      createdAtById,
-      items,
-      names,
-      primaryPubkey,
-      projectByChannelId,
-      projects,
-    ],
-  );
 
   // Apps (WP-34, Decided 1): the apps connected on this Mac, the ones the
   // Agents place listed under Connected, each its own home.

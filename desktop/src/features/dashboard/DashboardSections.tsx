@@ -10,6 +10,12 @@ import {
 } from "./dashboardModel";
 import type { HomeContext } from "./HomeCompanion";
 
+/** Work in motion: what is queued, working or stopping, and what was sent
+ *  to its app and has not come back. Home's In motion reads the same. */
+export function dashboardTaskInMotion(task: RuntimeTaskProjection) {
+  return dashboardTaskActive(task) || task.state === "awaiting_native";
+}
+
 export function DashboardWork({
   tasks,
   all,
@@ -21,14 +27,7 @@ export function DashboardWork({
   onOpen: (task: RuntimeTaskProjection) => void;
   onAsk: (context: HomeContext) => void;
 }) {
-  const shown = all
-    ? tasks
-    : tasks
-        .filter(
-          (task) =>
-            dashboardTaskActive(task) || task.state === "awaiting_native",
-        )
-        .slice(0, 8);
+  const shown = all ? tasks : tasks.filter(dashboardTaskInMotion).slice(0, 8);
   return (
     <section
       className="pf-home-work"

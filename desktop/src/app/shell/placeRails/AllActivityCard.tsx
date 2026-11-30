@@ -18,13 +18,11 @@ import {
   type TaskSide,
 } from "@/features/exchange/sideConversations";
 import { useSideConversations } from "@/features/exchange/useSideConversations";
-import type { ProvenanceRecord } from "@/features/provenance/lib/provenanceRecord";
 import { useAllProvenanceQuery } from "@/features/provenance/useAgentProvenance";
 import { runtimeRailFamilyFromRuntimeId } from "@/features/runtime-sessions/runtimeRailPreferences";
-import type { SearchHit } from "@/shared/api/types";
-import { normalizePubkey } from "@/shared/lib/pubkey";
 import { AgentMark } from "@/shared/ui/AgentMark";
 import { Button } from "@/shared/ui/button";
+import { activityNameOf, activityRecordLine } from "./activityRecordLine";
 
 /**
  * All activity (BETA14_RELEASE.md WP-34, Decided 10): Activity is the record
@@ -45,12 +43,6 @@ type Entry = {
   open: (() => void) | null;
   kind: "record" | "task";
 };
-
-/** A sentence's first word lowered, to follow a name: "Posted a message"
- *  under Luca reads "Luca posted a message". */
-function following(verb: string) {
-  return verb.charAt(0).toLocaleLowerCase() + verb.slice(1);
-}
 
 function timeOfDay(at: number) {
   return new Intl.DateTimeFormat(undefined, {
@@ -77,51 +69,26 @@ export function AllActivityCard() {
     () => provenance.data?.pages.flatMap((page) => page.records) ?? [],
     [provenance.data],
   );
-  const nameByKey = React.useMemo(
-    () =>
-      new Map(
-        agents.map((agent) => [normalizePubkey(agent.pubkey), agent.name]),
-      ),
-    [agents],
+  const sayName = React.useMemo(
+    () => activityNameOf(agents, nameOf),
+    [agents, nameOf],
   );
 
   const entries = React.useMemo(() => {
-    const openRecord = (record: ProvenanceRecord) => {
-      if (!record.channelId) return null;
-      const channelId = record.channelId;
-      return () => {
-        const hit: SearchHit = {
-          channelId,
-          channelName: roomOf(channelId) || null,
-          content: record.event.content,
-          createdAt: record.createdAt,
-          eventId: record.event.id,
-          kind: record.event.kind,
-          pubkey: record.event.pubkey,
-          score: 0,
-        };
-        void openSearchHit(hit);
-      };
-    };
     const fromRecords = records.map((record): Entry => {
-      const author = normalizePubkey(record.event.pubkey);
-      const name = nameByKey.get(author) ?? nameOf(author);
-      const room = record.channelId ? roomOf(record.channelId) : "";
+      const { at, hit, summary, title } = activityRecordLine(
+        record,
+        sayName,
+        roomOf,
+      );
       return {
-        at: record.createdAt * 1000,
+        at,
         face: <AgentMark />,
         key: `record:${record.event.id}`,
         kind: "record",
-        open: openRecord(record),
-        summary:
-          [
-            record.object,
-            room,
-            record.verification === "failed" ? "signature failed" : null,
-          ]
-            .filter(Boolean)
-            .join(" · ") || undefined,
-        title: `${name} ${following(record.verb)}`,
+        open: hit ? () => void openSearchHit(hit) : null,
+        summary,
+        title,
       };
     });
     const fromTasks = sideItems
@@ -161,11 +128,11 @@ export function AllActivityCard() {
   }, [
     goAppTask,
     goChannel,
-    nameByKey,
     nameOf,
     openSearchHit,
     records,
     roomOf,
+    sayName,
     sideItems,
   ]);
 

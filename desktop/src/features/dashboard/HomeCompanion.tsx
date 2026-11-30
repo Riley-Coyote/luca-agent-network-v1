@@ -162,6 +162,7 @@ export function HomeCompanion({
   setOpen,
   context,
   clearContext,
+  hint,
 }: {
   companion: ReturnType<typeof useCompanionHome>;
   conversation: ReturnType<typeof useHomeConversation>;
@@ -169,6 +170,8 @@ export function HomeCompanion({
   setOpen: (next: boolean) => void;
   context: HomeContext | null;
   clearContext: () => void;
+  /** The bar's words when no work is selected; Home's own when absent. */
+  hint?: string;
 }) {
   const scroll = React.useRef<HTMLDivElement>(null);
   const present = useIsPresent();
@@ -207,7 +210,7 @@ export function HomeCompanion({
         placeholder={
           context
             ? "Ask Luca about this work…"
-            : "Ask Luca to handle something…"
+            : (hint ?? "Ask Luca to handle something…")
         }
         onSend={async (content, mentions, tags) => {
           setOpen(true);

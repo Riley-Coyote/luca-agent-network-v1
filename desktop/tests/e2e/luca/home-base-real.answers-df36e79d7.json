@@ -1,0 +1,52 @@
+{
+  "needs-you": [
+    {
+      "command": "resolve_managed_permission",
+      "payload": {
+        "pendingId": "permission-release",
+        "optionId": null,
+        "tense": "deny"
+      }
+    },
+    {
+      "command": "resolve_managed_input",
+      "payload": {
+        "pendingId": "question-word",
+        "action": "answered",
+        "answers": {
+          "word": "beta"
+        }
+      }
+    }
+  ],
+  "chat": [
+    {
+      "command": "resolve_managed_permission",
+      "payload": {
+        "pendingId": "permission-release",
+        "optionId": null,
+        "tense": "deny"
+      }
+    },
+    {
+      "command": "resolve_managed_input",
+      "payload": {
+        "pendingId": "question-word",
+        "action": "answered",
+        "answers": {
+          "word": "beta"
+        }
+      }
+    }
+  ],
+  "mini-chat": [
+    {
+      "command": "resolve_managed_permission",
+      "payload": {
+        "pendingId": "permission-mini",
+        "optionId": null,
+        "tense": "deny"
+      }
+    }
+  ]
+}

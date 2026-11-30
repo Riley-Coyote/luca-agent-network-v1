@@ -24,6 +24,7 @@ import { resetAgentObserverStore } from "@/features/agents/observerRelayStore";
 import { resetMindPageTitle } from "@/features/agents/space/mindPageTitle";
 import { resetMindVisits } from "@/features/agents/space/mindVisits";
 import { resetExchangeStore } from "@/features/exchange/exchangeStore";
+import { resetExchangeCatchUp } from "@/features/exchange/useExchangeSync";
 import { resetOpenSide } from "@/features/exchange/openSide";
 import { resetPaneState } from "@/features/panes/paneState";
 import { resetSidebarRelayConnectionCardState } from "@/features/sidebar/ui/useSidebarRelayConnectionCard";
@@ -36,6 +37,7 @@ import { resetFailedSendRetryState } from "@/features/messages/lib/failedSendRet
 import { resetRuntimeSessionContextHandoff } from "@/features/runtime-sessions/runtimeSessionHandoff";
 import { resetShellStatus } from "@/app/shell/shellStatus";
 import { resetMnemosPlace } from "@/features/mnemos/placeStore";
+import { resetHomeAway } from "@/features/dashboard/homeAway";
 
 import {
   initFirstCommunity,
@@ -69,6 +71,7 @@ function resetCommunityState(): void {
   clearMarkdownNodeCache();
   resetLivingInkClocks();
   resetExchangeStore();
+  resetExchangeCatchUp();
   resetOpenSide();
   resetPaneState();
   resetBackgroundTasks();
@@ -77,6 +80,7 @@ function resetCommunityState(): void {
   resetMindVisits();
   resetMindPageTitle();
   resetMnemosPlace();
+  resetHomeAway();
 }
 
 type CommunityInitResult =

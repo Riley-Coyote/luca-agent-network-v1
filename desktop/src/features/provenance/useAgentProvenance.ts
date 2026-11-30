@@ -50,6 +50,27 @@ export const provenanceQueryKeys = {
     ] as const,
 };
 
+/**
+ * Where every mind's trail read as one is kept: the key
+ * `useAllProvenanceQuery` reads under, for any reader that must reach that
+ * same read (Home's Try again). The minds are named once each, normalized and
+ * sorted, so the same minds in any order are one read.
+ */
+export function allProvenanceQueryKey(
+  communityId: string,
+  relayUrl: string,
+  readerPubkey: string,
+  pubkeys: readonly string[],
+) {
+  return [
+    "provenance-all",
+    communityId,
+    relayUrl,
+    normalizePubkey(readerPubkey),
+    [...new Set(pubkeys.map(normalizePubkey))].sort().join(","),
+  ] as const;
+}
+
 type ProvenancePage = {
   records: ProvenanceRecord[];
   /** The next request is either a same-second completion or a strict `until`. */
@@ -196,15 +217,16 @@ export function useAllProvenanceQuery(pubkeys: readonly string[]) {
     [pubkeys],
   );
   const authorsKey = authors.join(",");
+  // Kept by the joined names, so a new list of the same minds keeps the key
+  // (and the read under it) as it is.
   const queryKey = useMemo(
     () =>
-      [
-        "provenance-all",
+      allProvenanceQueryKey(
         communityId,
         relayUrl,
-        normalizePubkey(readerPubkey),
-        authorsKey,
-      ] as const,
+        readerPubkey,
+        authorsKey ? authorsKey.split(",") : [],
+      ),
     [authorsKey, communityId, relayUrl, readerPubkey],
   );
 

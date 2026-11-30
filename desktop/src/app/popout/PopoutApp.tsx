@@ -14,6 +14,9 @@ import { usePopoutReadState } from "@/app/popout/usePopoutReadState";
 import { router } from "@/app/router";
 import { KnownAgentPubkeysProvider } from "@/features/agents/useKnownAgentPubkeys";
 import { useChannelsQuery } from "@/features/channels/hooks";
+import { HomeAwayWatch } from "@/features/dashboard/HomeAwayWatch";
+import { getOverrides } from "@/shared/features";
+import { resolveHomeBaseEnabled } from "@/shared/features/homeBase";
 import { useRegisterCanonicalLuca } from "@/features/luca/canonicalLucaResident";
 import { CommunitiesProvider } from "@/features/communities/useCommunities";
 import { HuddleProvider } from "@/features/huddle";
@@ -186,6 +189,11 @@ export function PopoutApp() {
       <TooltipProvider delayDuration={300}>
         <QueryClientProvider client={queryClient}>
           <CommunitiesProvider>
+            {/* He is here in this window too, with Home's switch on
+                (WP-69); read as the window opens. */}
+            {resolveHomeBaseEnabled(getOverrides()) ? (
+              <HomeAwayWatch main={false} />
+            ) : null}
             <KnownAgentPubkeysProvider>
               <HuddleProvider>
                 <PopoutChannelNavigation>

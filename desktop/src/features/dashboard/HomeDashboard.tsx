@@ -19,10 +19,12 @@ import {
   useAllRuntimeTasks,
 } from "@/features/capabilities/useAllRuntimeTasks";
 import { useRuntimeConnectionsQuery } from "@/features/runtime-sessions/hooks";
+import type { HarnessSession } from "@/shared/api/tauriHarnessDashboard";
 import {
   listAllRuntimeTasks,
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
+import { useHomeBaseEnabled } from "@/shared/features/useHomeBaseEnabled";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { useTheme } from "@/shared/theme/ThemeProvider";
 import {
@@ -53,6 +55,10 @@ import {
 } from "./dashboardModel";
 import "./dashboard.css";
 import "./dashboardPanels.css";
+import { HOME_BASE_BAR_HINT, HomeBaseStudy } from "./HomeBase";
+import { homeBaseSample } from "./homeBaseFixture";
+import { HomeBaseLive } from "./HomeBaseLive";
+import { homeBaseNowKey } from "./HomeBaseTop";
 
 function useVisibleClock() {
   const [now, setNow] = React.useState(Date.now);
@@ -94,6 +100,10 @@ export function HomeDashboard({
   const connections = useRuntimeConnectionsQuery();
   const needs = useNeedsYou();
   const [tab, setTab] = React.useState<DashboardTab>("overview");
+  // The home base replaces the Overview's body; the other tabs stay as they
+  // are. A test build may draw WP-64's sample instead, for stills.
+  const homeBase = useHomeBaseEnabled() && tab === "overview";
+  const sample = homeBase ? homeBaseSample() : null;
   const [chat, setChat] = React.useState(
     Boolean(aboutTaskId || initialContext),
   );
@@ -187,6 +197,15 @@ export function HomeDashboard({
     } as never);
   const openTask = (task: RuntimeTaskProjection) =>
     openRuntime(task.runtimeFamily, task);
+  const openSession = (
+    runtime: "claude_code" | "codex",
+    session: HarnessSession,
+  ) =>
+    void navigate({
+      to: "/apps/$appId",
+      params: { appId: runtime === "claude_code" ? "claude" : "codex" },
+      search: { session: session.selectionKey },
+    });
   const ask = (next: HomeContext) => {
     setContext({ ...next, origin: companion.contextScope });
     setChat(true);
@@ -214,6 +233,7 @@ export function HomeDashboard({
       setOpen={setChatOpen}
       context={dashboardContextForScope(context, companion.contextScope)}
       clearContext={() => setContext(null)}
+      hint={sample ? HOME_BASE_BAR_HINT : undefined}
     />
   );
   return (
@@ -277,6 +297,28 @@ export function HomeDashboard({
         <div className="pf-home-main">
           {tab === "usage" ? (
             <DashboardUsage tasks={tasks} onOpen={openRuntime} />
+          ) : homeBase ? (
+            <div className="pf-home-scroll">
+              {sample ? (
+                <HomeBaseStudy
+                  fixture={sample}
+                  now={now}
+                  nowKey={homeBaseNowKey(companion)}
+                />
+              ) : (
+                <HomeBaseLive
+                  companion={companion}
+                  connections={connections}
+                  now={now}
+                  nowKey={homeBaseNowKey(companion)}
+                  onAllWork={() => setTab("work")}
+                  openSession={openSession}
+                  openTask={openTask}
+                  taskQuery={taskQuery}
+                  tasks={tasks}
+                />
+              )}
+            </div>
           ) : (
             <div
               className={`pf-home-scroll${tab === "overview" ? " pf-home-overview" : ""}`}
@@ -502,15 +544,7 @@ export function HomeDashboard({
                 <HomeNativeSessions
                   companion={companion}
                   tasks={tasks}
-                  onOpen={(runtime, session) =>
-                    void navigate({
-                      to: "/apps/$appId",
-                      params: {
-                        appId: runtime === "claude_code" ? "claude" : "codex",
-                      },
-                      search: { session: session.selectionKey },
-                    })
-                  }
+                  onOpen={openSession}
                 />
               ) : null}
               {tab === "overview" && modules.timeline ? (

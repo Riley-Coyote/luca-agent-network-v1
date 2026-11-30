@@ -66,6 +66,14 @@
       "platforms": [
         "desktop"
       ]
+    },
+    {
+      "id": "home-base",
+      "name": "Home as your home base",
+      "description": "Home opens on what is waiting on you, where you left off and what is in motion, from what the app already knows",
+      "platforms": [
+        "desktop"
+      ]
     }
   ]
 }

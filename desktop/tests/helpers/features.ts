@@ -28,8 +28,9 @@ const manifest = featuresManifest as FeaturesManifest;
  * Preview features that change the whole window's layout. Seeding them on by
  * default would redraw every existing spec's app, so a spec opts in to them
  * by itself. `shell-frame`: docs/luca/rail-system/SHELL_BUILD.md, WP-01.
+ * `home-base`: WP-64's study of Home, which redraws Home's whole Overview.
  */
-const LAYOUT_PREVIEW_FEATURE_IDS = new Set(["shell-frame"]);
+const LAYOUT_PREVIEW_FEATURE_IDS = new Set(["shell-frame", "home-base"]);
 
 /** IDs of every preview feature on desktop that specs get by default. */
 export const PREVIEW_FEATURE_IDS: string[] = manifest.features

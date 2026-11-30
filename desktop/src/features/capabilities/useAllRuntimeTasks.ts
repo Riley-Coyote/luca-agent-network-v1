@@ -11,6 +11,10 @@ import {
   type RuntimeTaskProposal,
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
+import {
+  type StandingList,
+  useQueryListStanding,
+} from "@/shared/lib/listStanding";
 
 /**
  * Every conversation's runtime tasks and open runtime-task proposals, kept
@@ -73,7 +77,9 @@ export function useAllRuntimeTasks(): RuntimeTaskProjection[] {
   return query.data ?? EMPTY_TASKS;
 }
 
-export function useAllRuntimeTaskProposals(): RuntimeTaskProposal[] {
+/** The shared list of open runtime-task proposals, read once listening has
+ *  begun and kept live by its events. */
+function useProposalsQuery() {
   const queryClient = useQueryClient();
   const [listening, setListening] = React.useState(false);
   const resolved = React.useRef(new Set<string>());
@@ -145,7 +151,25 @@ export function useAllRuntimeTaskProposals(): RuntimeTaskProposal[] {
       for (const stop of stops) stop();
     };
   }, [queryClient, refetch]);
-  return query.data ?? EMPTY_PROPOSALS;
+  return query;
+}
+
+export function useAllRuntimeTaskProposals(): RuntimeTaskProposal[] {
+  return useProposalsQuery().data ?? EMPTY_PROPOSALS;
+}
+
+/** Every open runtime-task proposal with where the list stands, and a way to
+ *  read it again (WP-68). */
+export function useAllRuntimeTaskProposalsStanding(): StandingList<RuntimeTaskProposal> {
+  const query = useProposalsQuery();
+  const standing = useQueryListStanding(ALL_PROPOSALS_KEY);
+  const rows = query.data ?? EMPTY_PROPOSALS;
+  const refetch = query.refetch;
+  const retry = React.useCallback(() => void refetch(), [refetch]);
+  return React.useMemo(
+    () => ({ retry, rows, standing }),
+    [retry, rows, standing],
+  );
 }
 
 /** The residents running a runtime task right now (lowercase): they count as

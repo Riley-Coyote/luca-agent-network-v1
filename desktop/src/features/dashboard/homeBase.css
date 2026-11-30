@@ -1,0 +1,509 @@
+/* ── Home as the home base (WP-64) ───────────────────────────────────
+ * A design study, drawn only under the `home-base` preview override. One
+ * column at today's headline's left edge, 45rem at most. Its voices: the
+ * person's own Now, the headline (WP-67); a row's first words in the ink;
+ * everything else, the standfirst among it, in the second and faint inks.
+ * The ink is Home's own (its headline's and its tabs'); the second and faint
+ * are the theme's ladder, the faint the rail's labels'. The blue only on what
+ * waits on you.
+ * Nothing moves but what the page's buttons already do (dashboard.css: their
+ * hover plate and colour). Text keeps the column's two edges; what has a
+ * surface (a hover plate, an answer's plate inside a row) hangs into the
+ * margin, never past an edge's words. */
+.pf-home-base {
+  --home-base-ink: var(--pf-home-ink);
+  --home-base-second: hsl(var(--mn-ink-muted));
+  --home-base-faint: hsl(var(--mn-ink-faint));
+  /* A sheet's one shadow: the soft fall under the theme's cards
+   * (conversation-shell.css, --mn-card-edge), cast in each mode's own way. */
+  --home-base-sheet-shadow: 0 12px 32px -8px hsl(var(--mn-ink) / 0.12);
+  max-width: 45rem;
+  padding-bottom: 12px;
+}
+
+.dark .pf-home-base {
+  --home-base-sheet-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+
+/* The day: Home's own date line (.pf-home-eyebrow, its dot and spacing), in
+ * the faint ink. */
+.pf-home-base .pf-home-base-day {
+  color: var(--home-base-faint);
+  line-height: 1.5;
+}
+
+/* ── The top (WP-67): your own words are the headline ─────────────────
+ * The day; the small label NOW; the person's own Now in the style and size
+ * today's headline has (dashboard.css, .pf-home-page-heading h1), the largest
+ * type on the page; then the standfirst. An empty Now keeps the label's line,
+ * so the headline never moves when Now is kept or cleared. */
+.pf-home-base-now-label {
+  color: var(--home-base-faint);
+  margin-top: 20px;
+}
+
+.pf-home-base-now-label[data-empty] {
+  visibility: hidden;
+}
+
+/* The headline and its quiet Change, on the headline's first baseline; the
+ * word Change ends on the column's edge, its plate hanging into the margin.
+ * While Now is a field, Change keeps its place unseen, so the field is as
+ * wide as the words were. */
+.pf-home-base-headline {
+  align-items: baseline;
+  display: flex;
+  gap: 14px;
+  margin: 2px 0 8px;
+}
+
+.pf-home-base-headline > h1 {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+}
+
+.pf-home-base-headline > .pf-home-base-quiet {
+  flex: none;
+  margin-right: -8px;
+}
+
+.pf-home-base-headline[data-editing] > .pf-home-base-quiet {
+  visibility: hidden;
+}
+
+/* The headline as a button and as its field: the same type in the same
+ * place, so the words do not jump; it reads as words, not as a control. */
+.pf-dashboard .pf-home-base .pf-home-base-now {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--home-base-ink);
+  cursor: text;
+  display: block;
+  flex: 1;
+  font-family: inherit;
+  font-size: var(--type-heading-size);
+  font-weight: 400;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0;
+  text-align: left;
+  white-space: pre-wrap;
+  width: 100%;
+}
+
+.pf-dashboard .pf-home-base button.pf-home-base-now:hover {
+  background: none;
+}
+
+textarea.pf-home-base-now {
+  overflow: hidden;
+  resize: none;
+}
+
+/* The page's own ring (dashboard.css), which names buttons, inputs and
+ * selects but not a text area. */
+textarea.pf-home-base-now:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+/* Two lines at most; beyond them, an ellipsis (the whole of it is in the
+ * button's name). */
+.pf-home-base-now > span {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  overflow: hidden;
+}
+
+/* An empty Now: the question, in the faint ink, at the headline's size. */
+.pf-dashboard .pf-home-base .pf-home-base-now[data-empty],
+.pf-home-base-now::placeholder {
+  color: var(--home-base-faint);
+  opacity: 1;
+}
+
+/* Over about 48 characters, one size down the app's ramp. */
+.pf-dashboard .pf-home-base [data-long] > * > .pf-home-base-now,
+.pf-dashboard .pf-home-base [data-long] > .pf-home-base-now {
+  font-size: var(--type-title-size);
+  letter-spacing: var(--type-title-tracking);
+  line-height: var(--type-title-leading);
+}
+
+/* The standfirst: the greeting and the sentence, one paragraph in the
+ * second voice. */
+.pf-home-base-read {
+  color: var(--home-base-second);
+  font-size: var(--type-ui-size);
+  line-height: 1.5;
+}
+
+/* ── A calm day's drawing (WP-67) ────────────────────────────────────
+ * A sheet laid on the ground: its own paper, the app's smallest corners, one
+ * soft shadow from above, no border and no card; its left edge on the
+ * column's. Its height is the most it can take while, at 1280 by 800, "Where
+ * you left off" and its first row stay whole above the bar; in a narrower
+ * column it keeps its proportions. Under it, one line in the second ink, and
+ * a quiet Open where the times sit. */
+.pf-home-base-drawing {
+  --home-base-sheet-height: 18.5rem;
+  margin: 26px 0 0;
+}
+
+.pf-home-base-drawing > img {
+  aspect-ratio: var(--home-base-sheet-ratio);
+  border-radius: calc(var(--radius) - 4px);
+  box-shadow: var(--home-base-sheet-shadow);
+  display: block;
+  height: auto;
+  width: min(
+    100%,
+    calc(var(--home-base-sheet-height) * var(--home-base-sheet-ratio))
+  );
+}
+
+.pf-home-base-drawing > figcaption {
+  align-items: baseline;
+  color: var(--home-base-second);
+  display: flex;
+  font-size: var(--type-ui-size);
+  gap: 14px;
+  justify-content: space-between;
+  line-height: var(--type-ui-leading);
+  margin-top: 8px;
+}
+
+.pf-home-base-drawing > figcaption > .pf-home-base-quiet {
+  flex: none;
+  margin-right: -8px;
+}
+
+/* A section: its label in the rail's own style (CHATS, PROJECTS), then its
+ * rows. More space between sections than between rows. */
+.pf-home-base-section {
+  margin-top: 30px;
+}
+
+.pf-home-base-label {
+  color: var(--home-base-faint);
+  margin-bottom: 8px;
+}
+
+/* Beside a label, in its own case: "since 2:10 pm". */
+.pf-home-base-label > span {
+  font-size: var(--type-label-size);
+  font-weight: 400;
+  letter-spacing: var(--type-label-tracking);
+  margin-left: 6px;
+  text-transform: none;
+}
+
+.pf-home-base-section > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A row is a line, not a card: its face in the rail's 18 column, 10 to its
+ * words. The page's own hover plate reaches 8 into the margin. Everything
+ * that reads in a row (words, times, answers) sits on one baseline. */
+.pf-home-base-row {
+  align-items: baseline;
+  display: flex;
+  gap: 6px;
+  margin: 0 -8px;
+}
+
+.pf-dashboard .pf-home-base .pf-home-base-open {
+  align-items: baseline;
+  color: var(--home-base-second);
+  flex: 1;
+  font-size: var(--type-ui-size);
+  gap: 10px;
+  justify-content: start;
+  line-height: var(--type-ui-leading);
+  min-width: 0;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+/* An ask holds answers with plates: two more each side, so one ask's plate
+ * never meets the next one's. */
+.pf-dashboard .pf-home-base .pf-home-base-row[data-ask] > .pf-home-base-open {
+  padding-block: 8px;
+}
+
+/* The face is one line tall and keeps to the first line, however many the
+ * words take. */
+.pf-home-base-face {
+  align-items: center;
+  align-self: flex-start;
+  color: var(--home-base-second);
+  display: flex;
+  flex: none;
+  height: calc(var(--type-ui-size) * var(--type-ui-leading));
+  justify-content: center;
+  width: 18px;
+}
+
+.pf-home-base-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An ask, or what happened while you were away, is read whole: it wraps. */
+.pf-home-base-row[data-wrap] .pf-home-base-words {
+  white-space: normal;
+}
+
+.pf-home-base-lead {
+  color: var(--home-base-ink);
+}
+
+/* Fields (who and what they ask, a place and what it was) part by the
+ * face's own gap; a sentence by its own space. */
+.pf-home-base-row:not([data-sentence]) .pf-home-base-rest {
+  margin-left: 10px;
+}
+
+/* What happened while you were away: the sentence read whole, and under it
+ * one line of what it was about, cut short (WP-69), in the small second line
+ * Waiting on you uses under an ask (`.luca-ask-extra`, round 2): one style of
+ * second line on the page. */
+.pf-home-base-row[data-away] .pf-home-base-rest {
+  color: var(--home-base-faint);
+  display: block;
+  font-size: var(--type-label-size);
+  line-height: 1.5;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What was said while he was away: one quiet line, the section's last, in
+ * the same small second line, on the rows' words' edge. Each conversation's
+ * name opens it, and is Waiting on you's `Change…` (`.luca-ask-link`): its
+ * ink at rest, its hover, its focus ring (round 3). */
+.pf-home-base-talk {
+  color: var(--home-base-faint);
+  font-size: var(--type-label-size);
+  margin: 8px 0 0 28px;
+}
+
+/* Inside the sentence a name's plate hugs the word: no padding, so the line
+ * never moves when a name is hovered or focused (round 4). There is no room
+ * for a ring between words, so keyboard focus is the hover plate with a 2px
+ * line along its bottom edge, inside it, in the ring's colour: nothing is
+ * drawn outside the word. The outline stays, transparent, for forced colours
+ * (round 5). */
+.pf-home-base-talk .luca-ask-link {
+  padding: 0;
+}
+
+.pf-home-base-talk .luca-ask-link:focus-visible {
+  background-color: var(--pf-home-line);
+  box-shadow: inset 0 -2px 0 currentColor;
+  outline: 2px solid transparent;
+  outline-offset: 0;
+}
+
+/* Times: the faint ink, right-aligned at the row's end, tabular. */
+.pf-home-base-time {
+  color: var(--home-base-faint);
+  flex: none;
+  font-size: var(--type-label-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pf-home-base-row[data-away] .pf-home-base-time {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+/* "Pick up" holds its place and shows on hover and on focus. */
+.pf-home-base-pickup {
+  color: var(--home-base-second);
+  flex: none;
+  font-size: var(--type-label-size);
+  visibility: hidden;
+}
+
+.pf-home-base-open:is(:hover, :focus-visible) > .pf-home-base-pickup {
+  visibility: visible;
+}
+
+.pf-home-base-actions {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+/* An answer with a plate, last in its row: the plate's edge is the
+ * column's edge. */
+.pf-home-base-actions > .pf-home-action-button:last-child {
+  margin-right: 8px;
+}
+
+.pf-dashboard .pf-home-base :is(.pf-home-base-quiet, .pf-home-base-act) {
+  font-size: var(--type-label-size);
+  padding: 6px 8px;
+}
+
+.pf-dashboard .pf-home-base .pf-home-base-quiet {
+  color: var(--home-base-second);
+}
+
+/* The quieter of an ask's two answers: the blue, without its plate. */
+.pf-dashboard .pf-home-base .pf-home-base-act {
+  color: var(--pf-home-blue);
+}
+
+/* Earlier, and how many more and where: on the words' edge. */
+.pf-dashboard .pf-home-base .pf-home-base-more {
+  margin: 2px 0 0 20px;
+}
+
+.pf-home-base-mac {
+  color: var(--home-base-faint);
+  font-size: var(--type-label-size);
+  line-height: 1.5;
+  margin-top: 30px;
+}
+
+/* The second faint line: who needs a sign-in. */
+.pf-home-base-mac + .pf-home-base-mac {
+  margin-top: 2px;
+}
+
+/* A line drawing (a project, a room) is quiet, as the rail's are. */
+.pf-home-base-face[data-face="icon"] {
+  color: var(--home-base-faint);
+}
+
+/* ── The real page (WP-66) ───────────────────────────────────────────
+ * Waiting on you draws Needs you's own rows (PlaceAskRow.tsx), so every ask
+ * answers here exactly as there; laid out as the study's row: the asker's
+ * mark, its name in the ink, the ask in the second ink on one line (cut, the
+ * whole of it in the row's spoken name and its title), the answers at the
+ * end; the mark, the words and the answers' plates on one middle line. A
+ * kind's faint line (Details, a proposal's defaults and Change…) and its long
+ * form sit under, on the words' edge.
+ *
+ * Long words (WP-66 round 2, decision 1): the answers never shrink and
+ * nothing is drawn over them. The name gives way first, cut at twenty
+ * characters at most; the ask keeps sixteen. When the row's own column
+ * cannot hold the mark, the name, sixteen characters of ask and the
+ * answers on one line, the answers move under the ask, on the words' edge:
+ * the row's padding is that edge, and the mark sits in it. */
+.pf-home-base-asks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-row {
+  align-items: center;
+  column-gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 -8px;
+  padding: 8px 8px 8px 36px;
+  row-gap: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-row:hover {
+  background: var(--pf-home-line);
+}
+
+/* The mark in the padding: 18 wide, 10 to the words, 28 before them. */
+.pf-dashboard .pf-home-base-asks .luca-place-row-face {
+  height: auto;
+  margin-left: -28px;
+  width: 18px;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-open {
+  align-items: baseline;
+  display: flex;
+  flex: 1 1 auto;
+  gap: 10px;
+  justify-content: flex-start;
+  line-height: var(--type-ui-leading);
+  min-width: 0;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-open:hover:not(:disabled) {
+  background: none;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-place-row-summary {
+  color: var(--home-base-ink);
+  flex: 0 1 auto;
+  font-size: var(--type-ui-size);
+  max-width: 20ch;
+  min-width: 0;
+  order: -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sixteen characters is what the ask brings to the row's measure, and the
+ * least it is ever given; it takes whatever else the line has. */
+.pf-dashboard .pf-home-base-asks .luca-place-row-title {
+  color: var(--home-base-second);
+  flex: 1 0 auto;
+  font-size: var(--type-ui-size);
+  min-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 16ch;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-answers {
+  flex: none;
+  flex-wrap: nowrap;
+  order: 1;
+}
+
+.pf-dashboard .pf-home-base-asks .luca-ask-extra {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  order: 2;
+}
+
+.pf-home-base-asks .luca-ask-panel {
+  padding: 2px 0 14px 28px;
+}
+
+/* A project made here: Needs you's own line in its row's place, its words on
+ * the rows' words' edge (WP-66 round 2, decision 7). */
+.pf-dashboard .pf-home-base-asks > .pf-home-base-settled {
+  margin: 0 -8px;
+  padding: 8px 8px 8px 36px;
+}
+
+/* A part that could not be loaded: one faint line on the words' edge, its
+ * Try again beside it. */
+.pf-home-base-failed {
+  color: var(--home-base-faint);
+  font-size: var(--type-label-size);
+  line-height: 1.5;
+  margin: 4px 0 0 28px;
+}
+
+.pf-home-base > .pf-home-base-failed {
+  margin: 30px 0 0;
+}

@@ -1475,8 +1475,8 @@ mod tests {
     fn frame_for(line: Option<String>) -> serde_json::Value {
         serde_json::to_value(ManagedSessionContextResultV1 {
             protocol: SESSION_CONTEXT_RESULT_PROTOCOL.to_owned(),
-            request_id: OpaqueId::parse("request-1").unwrap(),
-            resident_pubkey: Hex64::parse("52".repeat(32)).unwrap(),
+            request_id: OpaqueId::parse("session-context-request-1").unwrap(),
+            resident_pubkey: Hex64::parse("3".repeat(64)).unwrap(),
             status: ManagedSessionContextStatusV1::Empty,
             snapshot_ref: None,
             revision: SafeU53::new(0).unwrap(),
@@ -1493,6 +1493,31 @@ mod tests {
             clean_conversation_reply_ids: Vec::new(),
         })
         .unwrap()
+    }
+
+    /// The frames the runtime's own test reads are exactly the ones this
+    /// host builds: a change on either side fails one of the two tests.
+    #[test]
+    fn the_runtimes_fixtures_are_the_frames_this_host_builds() {
+        let fixture = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(
+            frame_for(linked_memory_line(false)),
+            fixture(include_str!(
+                "../../../../crates/buzz-acp/tests/fixtures/linked-memory-frames/linked-unreachable.json"
+            ))
+        );
+        assert_eq!(
+            frame_for(linked_memory_line(true)),
+            fixture(include_str!(
+                "../../../../crates/buzz-acp/tests/fixtures/linked-memory-frames/linked-reachable.json"
+            ))
+        );
+        assert_eq!(
+            frame_for(None),
+            fixture(include_str!(
+                "../../../../crates/buzz-acp/tests/fixtures/linked-memory-frames/no-line.json"
+            ))
+        );
     }
 
     /// (f) Linked and unreachable, with no owner brain: no layer is ready, so

@@ -30,6 +30,10 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
   (under "Found in Riley's own use" below). Built by one Opus agent and checked, twice, by a
   second independent one. Checked at ab39c35df: desktop Rust library
   3,195 passed, 0 failed, 18 ignored; all of `buzz-acp` 1,094 passed, 0 failed, 4 ignored.
+  **Two tests were added on November 29** (e6ef8bf2e: tests and three sample frames, no app
+  code), keeping the memory line's last step in the suite. Each was run by name at that
+  commit and passes; `buzz-acp`'s unit tests there: 1,078 passed, 0 failed, 4 ignored. The
+  whole Rust suites were not repeated.
   Checked at 4cc09b65f (the first of its two commits; the second changed only Rust): types,
   `pnpm run check`, 4,765 of 4,765 units, and in the browser 148 passed of 152 near it, with
   1 skipped, 2 not run and 1 failed, the failure being one already on the left-out list
@@ -201,7 +205,8 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
       unopened thread reply, as a newer plain message always did.
 - **Found in Riley's own use (November 28, 5:03 pm): a linked Mnemos memory is dropped
   after the Mac restarts, and nothing says so. New in beta.14 (the link is new). Fixed at
-  6:32 pm (ab39c35df; Riley: "yes fix that"). Not yet seen in the real app.**
+  6:32 pm (ab39c35df; Riley: "yes fix that"). In the real app: the old link seen carried
+  over (7:10 pm); Luca answering with its memory not yet seen.**
   Riley said hello to Luca in the rebuilt test app after a week away. Luca answered that it
   does not keep going between conversations and has no news. (Its first line, "Right now is
   where I live too", answered his typo, "its right now" for "its riley now".)
@@ -248,7 +253,12 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
     unreachable the sentences are in the turn, as their own block between the context
     lines and the message; reachable, the frame is byte for byte what it was before the
     fix. Two one-line steps in `buzz-acp`'s `pool.rs` could not be called from a test and
-    were copied into it; a permanent test of that last step is not in the suite yet.
+    were copied into it. Since November 29 that last step is kept in the suite (e6ef8bf2e):
+    three committed frames, a desktop test that builds each one from the real line and the
+    real frame type, and a runtime test that reads the same frames through the real reader
+    and the real builder of the turn text. With the line undone on the desktop's side, and
+    the frame as that desktop sends it, the runtime test fails. The `pool.rs` steps are
+    still copied into the test, with their line numbers, and a copy can drift.
     Suites are under Source.
   - **Read, not run.** The sentences arrive on every turn while the memory can't be
     reached, including a session that was already open.
@@ -257,7 +267,10 @@ as a record. Mnemos is in scope: Riley, November 20, "i want to just get it all 
     The continuity panel still says "Off while this agent remembers with its Mnemos memory"
     when the memory can't be reached. `just desktop-tauri-clippy` and the format check fail
     the same way before and after (160 lines and 578 diffs on both); neither is new.
-  - **In the real app.** Not yet. The test app open since 4:51 pm is from before the fix.
+  - **In the real app.** The test app was rebuilt with the fix (a708cb796) and has been
+    open since 6:54 pm. At 7:10 pm it found the link made before the fix, took it as the same
+    memory despite the restart, and carried the record over. Not yet seen: Luca answering
+    with its memory.
 - **Found in the hands-on pass, both new since beta.13, and fixed the same night (Riley:
   "fix both"). In the real app since: the second is seen fixed (November 28, "The second
   look"); the first needs a live reply and is for Riley's walkthrough.**

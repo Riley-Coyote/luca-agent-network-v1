@@ -2,8 +2,6 @@ import * as React from "react";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { WorkPlan } from "@/shared/ui/WorkPlan";
 import { ChevronDown, ChevronUp, RotateCcw, Square, X } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 
 import type { AgentActivity } from "@/features/agents/lib/activityPhase";
 import type { BotActivityAgent } from "@/features/channels/ui/BotActivityBar";
@@ -25,16 +23,15 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import {
-  cancelRuntimeTask,
   retryRuntimeTask,
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
 import {
   runtimeTaskAction,
   runtimeTaskVisible,
-  mergeRuntimeTasks,
 } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { runtimeTasksKey } from "@/features/capabilities/useRuntimeTasks";
+import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import {
   EMPTY_ACTIVITY_SHELF_SLOTS,
@@ -678,6 +675,10 @@ function normalizedStateMap(
   );
 }
 
+/** Where a stopped task's receipt is kept: its conversation's own list. */
+const conversationTasks = (task: RuntimeTaskProjection) =>
+  runtimeTasksKey(task.conversationId);
+
 export function ConversationAgentActivityStrip({
   agents,
   channelId,
@@ -695,47 +696,8 @@ export function ConversationAgentActivityStrip({
   quietRuntimeTasks = false,
   privateConversation = false,
 }: ConversationAgentActivityStripProps) {
-  const queryClient = useQueryClient();
-  const stoppingTasks = React.useRef(new Set<string>());
-  const [stoppingTaskIds, setStoppingTaskIds] = React.useState(
-    () => new Set<string>(),
-  );
-  const stopRuntimeTask = React.useCallback(
-    (task: RuntimeTaskProjection) => {
-      if (stoppingTasks.current.has(task.taskId)) return;
-      stoppingTasks.current.add(task.taskId);
-      setStoppingTaskIds(new Set(stoppingTasks.current));
-      void cancelRuntimeTask(task.taskId)
-        .then((updated) => {
-          if (
-            updated.taskId !== task.taskId ||
-            updated.conversationId !== task.conversationId
-          ) {
-            throw new Error("The task stop receipt could not be verified.");
-          }
-          // The exact command receipt still updates this task when its event
-          // is missed; a newer subscribed terminal receipt continues to win.
-          queryClient.setQueryData<RuntimeTaskProjection[]>(
-            runtimeTasksKey(task.conversationId),
-            (current = []) => mergeRuntimeTasks(current, [updated]),
-          );
-        })
-        .catch((cause: unknown) => {
-          toast.error(
-            cause instanceof Error
-              ? cause.message
-              : typeof cause === "string"
-                ? cause
-                : "The task could not be stopped. Its outcome is unchanged.",
-          );
-        })
-        .finally(() => {
-          stoppingTasks.current.delete(task.taskId);
-          setStoppingTaskIds(new Set(stoppingTasks.current));
-        });
-    },
-    [queryClient],
-  );
+  const { stop: stopRuntimeTask, stopping: stoppingTaskIds } =
+    useStopRuntimeTask(conversationTasks);
   const slotState = React.useRef(EMPTY_ACTIVITY_SHELF_SLOTS);
   const announcedChannelId = React.useRef(channelId);
   const announcedItems = React.useRef(
