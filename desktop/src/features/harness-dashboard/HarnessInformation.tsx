@@ -6,7 +6,11 @@ import type {
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
-import { formatHarnessDuration, harnessTaskUsage } from "./model";
+import {
+  formatHarnessDuration,
+  harnessConnectionReason,
+  harnessTaskUsage,
+} from "./model";
 
 export function HarnessUsage({
   tasks,
@@ -166,7 +170,9 @@ export function HarnessConnection({
                       : "Not ready"}
                 {runtime.version ? ` · ${runtime.version}` : ""}
               </p>
-              {runtime.reason ? <p>{runtime.reason}</p> : null}
+              {harnessConnectionReason(runtime) ? (
+                <p>{harnessConnectionReason(runtime)}</p>
+              ) : null}
             </div>
             {runtime.readiness === "ready" &&
             runtime.authentication === "ready" ? (
@@ -185,7 +191,7 @@ export function HarnessConnection({
             <p>
               {loading
                 ? "Checking connection…"
-                : "Runtime status is unavailable."}
+                : "Couldn’t check this connection. Refresh to try again."}
             </p>
           </div>
         </div>

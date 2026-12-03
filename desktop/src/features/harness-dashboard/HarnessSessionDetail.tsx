@@ -33,6 +33,7 @@ import {
   canStopHarnessTask,
   harnessComposerAudience,
   harnessDraftKey,
+  harnessFinishedLabel,
   type HarnessRow,
 } from "./model";
 import { useHarnessSnapshot } from "./hooks";
@@ -51,6 +52,7 @@ function keyedItems<T>(items: readonly T[], identity: (item: T) => string) {
 export function HarnessSessionDetail({
   runtimeFamily,
   row,
+  goneRow = null,
   sourceId,
   newTask,
   folder,
@@ -59,7 +61,6 @@ export function HarnessSessionDetail({
   residentPubkey,
   ownerScope,
   transcript,
-  visible,
   revision,
   canStart,
   targetFresh,
@@ -76,6 +77,8 @@ export function HarnessSessionDetail({
 }: {
   runtimeFamily: HarnessRuntimeFamily;
   row: HarnessRow | null;
+  /** The selected row after it left the list: it keeps its place and says so. */
+  goneRow?: HarnessRow | null;
   sourceId: string | null;
   newTask: boolean;
   folder: string;
@@ -84,7 +87,6 @@ export function HarnessSessionDetail({
   residentPubkey: string | null;
   ownerScope: string;
   transcript: HarnessSnapshot<HarnessSessionDetailData>;
-  visible: boolean;
   revision: number;
   canStart: boolean;
   targetFresh: boolean;
@@ -116,16 +118,16 @@ export function HarnessSessionDetail({
         : Promise.reject(new Error("No task selected.")),
     [taskId],
   );
+  // A finished task's record needs no native session, connection or visible
+  // window: it is read when opened, when the task changes, and on refresh.
   const taskResult = useHarnessSnapshot({
-    enabled:
-      visible &&
-      Boolean(
-        taskId &&
-          row?.task &&
-          ["succeeded", "stopped", "failed", "interrupted"].includes(
-            row.task.state,
-          ),
-      ),
+    enabled: Boolean(
+      taskId &&
+        row?.task &&
+        ["succeeded", "stopped", "failed", "interrupted"].includes(
+          row.task.state,
+        ),
+    ),
     load: loadResult,
     key: `task-result:${taskId ?? "none"}`,
     revision: `${revision}:${row?.task?.updatedAt ?? ""}`,
@@ -151,6 +153,7 @@ export function HarnessSessionDetail({
   }, [menu]);
 
   const exactSession = row?.session ?? null;
+  const finishedLabel = harnessFinishedLabel(row?.task ?? null);
   const canSend =
     !newTask &&
     Boolean(
@@ -304,6 +307,33 @@ export function HarnessSessionDetail({
       sessionId: details.sessionId,
     });
   };
+  if (!row && !newTask && goneRow)
+    return (
+      <>
+        <header className="hws-detail-head">
+          <button
+            className="hws-back"
+            type="button"
+            onClick={onBack}
+            aria-label="Back to sessions"
+          >
+            <ArrowLeft size={16} aria-hidden />
+          </button>
+          <div>
+            <h2>{goneRow.title}</h2>
+            <p>
+              <Folder size={12} aria-hidden />
+              {goneRow.workingFolder || "Working folder unavailable"}
+            </p>
+          </div>
+        </header>
+        <section className="hws-transcript" aria-label="Session messages">
+          <p className="hws-inline-status" role="status">
+            This session is no longer in {name}’s list.
+          </p>
+        </section>
+      </>
+    );
   if (!row && !newTask)
     return (
       <div className="hws-no-detail">
@@ -520,6 +550,7 @@ export function HarnessSessionDetail({
                 <span className="hws-running" />
               ) : null}
               {row.activity}
+              {finishedLabel ? ` · finished ${finishedLabel}` : null}
               {canStopHarnessTask(row.task) ? (
                 <button type="button" onClick={onStop} disabled={sending}>
                   <Square size={10} aria-hidden />

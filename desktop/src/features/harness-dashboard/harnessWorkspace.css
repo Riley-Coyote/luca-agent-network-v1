@@ -272,6 +272,13 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* Decoration only: the view is already on the page when this starts. */
+  animation: hws-detail-in 120ms ease-out;
+}
+@keyframes hws-detail-in {
+  from {
+    opacity: 0;
+  }
 }
 .hws-detail-head {
   display: flex;

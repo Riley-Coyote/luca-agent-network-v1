@@ -109,26 +109,31 @@ export function useHarnessSnapshot<T>({
   return enabled ? scoped : { ...scoped, loading: false };
 }
 
-/** Native events while hidden do not trigger transcript or filesystem reads. */
+/**
+ * Native events while hidden do not trigger transcript or filesystem reads.
+ * The person's own refresh always reads: a click is never ignored because the
+ * window reports itself hidden.
+ */
 function useHarnessRefresh(runtimeFamily: HarnessRuntimeFamily) {
   const [visible, setVisible] = React.useState(
     () => typeof document === "undefined" || !document.hidden,
   );
   const [revision, bump] = React.useReducer((value: number) => value + 1, 0);
-  const refresh = React.useCallback(() => {
-    if (!document.hidden) bump();
-  }, []);
+  const refresh = React.useCallback(() => bump(), []);
   React.useEffect(() => {
-    const visibility = () => {
-      setVisible(!document.hidden);
+    const automatic = () => {
       if (!document.hidden) bump();
     };
+    const visibility = () => {
+      setVisible(!document.hidden);
+      automatic();
+    };
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", automatic);
     let active = true;
     let stop: (() => void) | undefined;
     void listenRuntimeTasks((task) => {
-      if (task.runtimeFamily === runtimeFamily) refresh();
+      if (task.runtimeFamily === runtimeFamily) automatic();
     })
       .then((unlisten) => {
         if (active) stop = unlisten;
@@ -141,9 +146,9 @@ function useHarnessRefresh(runtimeFamily: HarnessRuntimeFamily) {
       active = false;
       stop?.();
       document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", automatic);
     };
-  }, [refresh, runtimeFamily]);
+  }, [runtimeFamily]);
   return { visible, revision, refresh };
 }
 
@@ -176,8 +181,11 @@ export function useHarnessWorkspaceData({
           ),
     [runtimeFamily, conversationId, residentPubkey],
   );
+  const hasScope = Boolean(conversationId && residentPubkey);
+  // The page's first read happens even in a window that reports itself hidden
+  // (a page opened or rebuilt in the background); only repeats wait for it.
   const catalogueQuery = useQuery<HarnessSessionList>({
-    enabled: refreshState.visible && Boolean(conversationId && residentPubkey),
+    enabled: hasScope,
     queryFn: loadSessions,
     queryKey: [
       "harness-sessions",
@@ -191,27 +199,17 @@ export function useHarnessWorkspaceData({
     refetchOnWindowFocus: false,
     refetchInterval: harnessCatalogueRefreshInterval(
       refreshState.visible,
-      Boolean(conversationId && residentPubkey),
+      hasScope,
     ),
     refetchIntervalInBackground: false,
   });
   const refetchCatalogue = catalogueQuery.refetch;
+  // Automatic revisions only happen while visible; the person's refresh always.
   React.useEffect(() => {
-    if (
-      refreshState.revision &&
-      refreshState.visible &&
-      conversationId &&
-      residentPubkey
-    ) {
+    if (refreshState.revision && hasScope) {
       void refetchCatalogue({ cancelRefetch: false });
     }
-  }, [
-    refreshState.revision,
-    refreshState.visible,
-    conversationId,
-    residentPubkey,
-    refetchCatalogue,
-  ]);
+  }, [refreshState.revision, hasScope, refetchCatalogue]);
   const catalogue: HarnessSnapshot<HarnessSessionList> = {
     key: `catalogue:${scopeKey}`,
     value: catalogueQuery.data ?? null,
@@ -219,7 +217,7 @@ export function useHarnessWorkspaceData({
     error: catalogueQuery.error ? errorMessage(catalogueQuery.error) : null,
   };
   const connections = useHarnessSnapshot({
-    enabled: refreshState.visible,
+    enabled: true,
     load: listRuntimeConnectionStatus,
     key: `harness-runtime-connections:${ownerScope}`,
     revision: refreshState.revision,
@@ -229,7 +227,7 @@ export function useHarnessWorkspaceData({
     [],
   );
   const api = useHarnessSnapshot({
-    enabled: refreshState.visible && runtimeFamily === "claude_code",
+    enabled: runtimeFamily === "claude_code",
     load: loadApi,
     key: `harness-claude-api-status:${ownerScope}`,
     revision: refreshState.revision,

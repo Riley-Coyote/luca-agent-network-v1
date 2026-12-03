@@ -20,23 +20,28 @@ function updatedLabel(value: string | null): string {
 }
 
 export function HarnessSessions({
+  name,
   rows,
   selectedId,
   loading,
   error,
   truncated,
   notice,
+  unread,
   canStart,
   onSelect,
   onStart,
   onRefresh,
 }: {
+  name: string;
   rows: readonly HarnessRow[];
   selectedId: string | null;
   loading: boolean;
   error: string | null;
   truncated: boolean;
   notice: string | null;
+  /** The native list was not read (failed or never answered): say so. */
+  unread: boolean;
   canStart: boolean;
   onSelect: (id: string) => void;
   onStart: () => void;
@@ -89,7 +94,7 @@ export function HarnessSessions({
         </button>
       </div>
       <div className="hws-session-groups">
-        {error ? (
+        {error && !rows.length ? (
           <div className="hws-empty-list" role="alert">
             <h2>Sessions couldn’t be refreshed</h2>
             <p>{error}</p>
@@ -182,10 +187,17 @@ export function HarnessSessions({
       </div>
       <div className="hws-catalogue-foot">
         <span>
-          {rows.length} sessions & task receipts · On this Mac
+          {rows.length === 1
+            ? "1 session or task receipt"
+            : `${rows.length} sessions & task receipts`}{" "}
+          · On this Mac
           {truncated ? " · Limited list" : ""}
         </span>
-        {notice ? <p>{notice}</p> : null}
+        {unread ? (
+          <p role="status">Couldn’t read {name}’s sessions.</p>
+        ) : notice ? (
+          <p>{notice}</p>
+        ) : null}
       </div>
     </aside>
   );

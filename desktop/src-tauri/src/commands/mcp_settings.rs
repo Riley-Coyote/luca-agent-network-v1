@@ -380,9 +380,20 @@ pub async fn test_luca_mcp_connection(
 #[tauri::command]
 pub async fn list_runtime_connection_status(app: AppHandle) -> Result<Vec<RuntimeConnectionStatusV1>, String> {
     tokio::task::spawn_blocking(move || {
-        let api_connected = crate::managed_agents::anthropic_auth::owner(&app)
-            .and_then(|owner| crate::managed_agents::anthropic_auth::connection(&app, &owner))?
-            .is_some();
+        // One failing lookup must not blank the whole answer: the runtimes still
+        // report, and the billing line alone says it could not be verified.
+        let api_connected = match crate::managed_agents::anthropic_auth::owner(&app)
+            .and_then(|owner| crate::managed_agents::anthropic_auth::connection(&app, &owner))
+        {
+            Ok(connection) => connection.is_some(),
+            Err(_) => {
+                luca_log!(
+                    warn,
+                    "[runtime-status] Claude API connection lookup failed; runtimes report without it"
+                );
+                false
+            }
+        };
         crate::managed_agents::clear_resolve_cache();
         crate::managed_agents::refresh_login_shell_path();
         let verified_at = Utc::now().to_rfc3339();

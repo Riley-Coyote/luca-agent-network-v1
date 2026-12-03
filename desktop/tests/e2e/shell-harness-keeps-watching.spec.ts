@@ -490,6 +490,9 @@ test("a page opened while the window is hidden still reads its sessions and stat
     fixture.tasks = [finishedTask(fixture)];
     fixture.results = { [FINISHED]: FINISHED_RESULT };
     fixture.lists.claude_code.sessions = [];
+    // Every answer of the real list carries this note.
+    fixture.lists.claude_code.notice =
+      "Current-profile metadata only; recent saved files do not prove live work.";
     fixture.connections = [READY_CLAUDE];
   });
   await page.evaluate(() => {
@@ -513,6 +516,10 @@ test("a page opened while the window is hidden still reads its sessions and stat
   await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
     "1 session or task receipt",
   );
+  expect(await commandCount(page, "list_harness_sessions")).toBeGreaterThan(0);
+  expect(await commandCount(page, "get_claude_api_connection")).toBeGreaterThan(
+    0,
+  );
   await row(page, FINISHED_TITLE).click();
   await expect(workspace.locator(".hws-transcript")).toContainText(
     FINISHED_RESULT,
@@ -529,4 +536,9 @@ test("a sessions read that fails says so in the footer", async ({ page }) => {
   const foot = workspace.locator(".hws-catalogue-foot");
   await expect(foot).toContainText("Couldn’t read Claude Code’s sessions.");
   await expect(foot).not.toContainText("1 sessions");
+  // The task's record does not depend on the native list.
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
 });

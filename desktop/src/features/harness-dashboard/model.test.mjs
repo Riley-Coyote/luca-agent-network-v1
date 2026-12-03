@@ -5,6 +5,9 @@ import {
   findInitialHarnessRow,
   harnessDraftKey,
   harnessComposerAudience,
+  harnessConnectionReason,
+  harnessConnectionView,
+  harnessFinishedLabel,
   harnessTaskUsage,
   isHarnessRowOpen,
   projectHarnessRows,
@@ -213,6 +216,101 @@ describe("harness workspace projection", () => {
       null,
     );
     assert.equal(reconcileHarnessSelection(refreshed, null, initial[0]), null);
+  });
+
+  it("keeps a selected session's task when the session leaves the list (WP-72)", () => {
+    const joined = projectHarnessRows(
+      "claude_code",
+      catalogue([session({ latestTaskId: "task-a" })]),
+      [task()],
+    );
+    assert.equal(joined[0].id, "session:stable-native-a");
+    // The session row alone held the link to its task.
+    const sessionOnly = { ...joined[0], task: null };
+    const finished = projectHarnessRows("claude_code", catalogue([]), [
+      task({ state: "succeeded", completedAt: "2026-11-07T10:05:00Z" }),
+    ]);
+    assert.equal(
+      reconcileHarnessSelection(finished, sessionOnly.id, sessionOnly)?.id,
+      "task:task-a",
+    );
+    // A session with no task that leaves the list is gone, not replaced.
+    const unrelated = projectHarnessRows(
+      "claude_code",
+      catalogue([session()]),
+      [],
+    )[0];
+    assert.equal(
+      reconcileHarnessSelection(finished, unrelated.id, unrelated),
+      null,
+    );
+  });
+
+  it("says when a finished task finished, and nothing while it runs (WP-72)", () => {
+    assert.equal(harnessFinishedLabel(task()), null);
+    assert.equal(harnessFinishedLabel(null), null);
+    assert.equal(
+      typeof harnessFinishedLabel(
+        task({ state: "succeeded", completedAt: "2026-11-07T10:05:00Z" }),
+      ),
+      "string",
+    );
+    assert.equal(
+      harnessFinishedLabel(task({ state: "succeeded", completedAt: "never" })),
+      null,
+    );
+  });
+
+  it("separates an unchecked connection from one that needs attention (WP-72)", () => {
+    const claude = {
+      statusId: "claude",
+      runtimeId: "claude_code",
+      label: "Claude Code",
+      executable: null,
+      version: null,
+      readiness: "ready",
+      authentication: "ready",
+      lastVerifiedAt: null,
+      reason: null,
+    };
+    assert.equal(
+      harnessConnectionView("claude_code", null, true).state,
+      "checking",
+    );
+    assert.equal(
+      harnessConnectionView("claude_code", [], false).state,
+      "unchecked",
+    );
+    assert.equal(
+      harnessConnectionView(
+        "claude_code",
+        [{ ...claude, runtimeId: "codex" }],
+        false,
+      ).state,
+      "unchecked",
+    );
+    assert.equal(
+      harnessConnectionView("claude_code", [claude], false).state,
+      "ready",
+    );
+    const signedOut = { ...claude, authentication: "required" };
+    assert.equal(
+      harnessConnectionView("claude_code", [signedOut], true).state,
+      "attention",
+    );
+    assert.equal(harnessConnectionReason(claude), null);
+    assert.equal(
+      harnessConnectionReason(signedOut),
+      "Sign in to Claude Code on this Mac.",
+    );
+    assert.equal(
+      harnessConnectionReason({ ...signedOut, reason: "Signed out." }),
+      "Signed out.",
+    );
+    assert.match(
+      harnessConnectionReason({ ...claude, authentication: "unknown" }) ?? "",
+      /sign-in check/,
+    );
   });
 
   it("does not represent native queue acceptance as completion or local stop control", () => {
