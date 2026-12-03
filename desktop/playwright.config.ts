@@ -75,6 +75,7 @@ export default defineConfig({
         "**/shell-project-proposal.spec.ts",
         "**/shell-app-task.spec.ts",
         "**/shell-harness-dashboard.spec.ts",
+        "**/shell-harness-keeps-watching.spec.ts",
         "**/shell-walkthrough.spec.ts",
         "**/luca/shell-status.spec.ts",
         "**/onboarding-docked-cta-screenshots.spec.ts",
