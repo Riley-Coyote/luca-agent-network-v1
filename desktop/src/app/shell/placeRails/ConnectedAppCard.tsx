@@ -89,6 +89,16 @@ function HarnessAppPage({
         ownerScope={companion.scope}
         initialTaskId={initialTaskId}
         initialSessionId={initialSessionId}
+        onSelectionChange={(selection) =>
+          void navigate({
+            to: "/apps/$appId",
+            params: {
+              appId: runtimeFamily === "claude_code" ? "claude" : "codex",
+            },
+            search: selection,
+            replace: true,
+          })
+        }
         onAskLuca={(context) =>
           void navigate({
             to: "/dashboard",

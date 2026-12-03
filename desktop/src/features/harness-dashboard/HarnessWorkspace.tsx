@@ -47,6 +47,9 @@ export type HarnessWorkspaceContext = {
   taskId?: string;
 };
 
+/** What is open, as the page's address carries it: a task, else a session. */
+export type HarnessWorkspaceSelection = { task?: string; session?: string };
+
 export type HarnessWorkspaceProps = {
   runtimeFamily: HarnessRuntimeFamily;
   conversationId: string | null;
@@ -55,6 +58,11 @@ export type HarnessWorkspaceProps = {
   initialTaskId?: string;
   initialSessionId?: string;
   onAskLuca?: (context: HarnessWorkspaceContext) => void;
+  /**
+   * Told what is open, so the page's address can carry it: leaving the page
+   * and coming back (back and forward) opens the same record.
+   */
+  onSelectionChange?: (selection: HarnessWorkspaceSelection) => void;
 };
 
 /** The approved harness workspace, backed only by native sessions and real tasks. */
@@ -81,6 +89,7 @@ function HarnessWorkspaceScope({
   initialTaskId,
   initialSessionId,
   onAskLuca,
+  onSelectionChange,
 }: HarnessWorkspaceProps) {
   const name = runtimeFamily === "codex" ? "Codex" : "Claude Code";
   const queryClient = useQueryClient();
@@ -225,6 +234,17 @@ function HarnessWorkspaceScope({
     if (!newTask && current && current.id !== selectedId)
       setSelectedId(current.id);
   }, [current, newTask, selectedId]);
+  // The address carries what is open; a task outlives its session row.
+  const openTask = newTask ? undefined : current?.task?.taskId;
+  const openSession =
+    newTask || openTask ? undefined : current?.session?.selectionKey;
+  React.useEffect(() => {
+    if (!onSelectionChange || (!openTask && !openSession)) return;
+    const link = JSON.stringify([openTask, openSession]);
+    if (link === deepLink || link === appliedDeepLink.current) return;
+    appliedDeepLink.current = link;
+    onSelectionChange(openTask ? { task: openTask } : { session: openSession });
+  }, [deepLink, onSelectionChange, openSession, openTask]);
 
   const selectSession = (id: string) => {
     selectionRef.current = id;

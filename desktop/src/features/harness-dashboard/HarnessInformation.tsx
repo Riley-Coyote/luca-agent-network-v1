@@ -146,11 +146,6 @@ export function HarnessConnection({
           </p>
         </div>
       </div>
-      {error ? (
-        <p className="hws-inline-status" role="alert">
-          {error}
-        </p>
-      ) : null}
       {runtimes.length ? (
         runtimes.map((runtime) => (
           <div
@@ -191,9 +186,16 @@ export function HarnessConnection({
             <p>
               {loading
                 ? "Checking connection…"
-                : "Couldn’t check this connection. Refresh to try again."}
+                : "Couldn’t check this connection."}
             </p>
+            {!loading && error ? <p>{error}</p> : null}
           </div>
+          {loading ? null : (
+            <button type="button" onClick={onRefresh}>
+              <RefreshCw size={13} aria-hidden />
+              Try again
+            </button>
+          )}
         </div>
       )}
       <div className="hws-settings-row">

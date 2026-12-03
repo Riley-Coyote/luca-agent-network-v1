@@ -111,6 +111,12 @@ export function HarnessSessionDetail({
     React.useState<RuntimeTaskDraft | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const taskId = row?.task?.taskId ?? null;
+  const taskFinished = Boolean(
+    row?.task &&
+      ["succeeded", "stopped", "failed", "interrupted"].includes(
+        row.task.state,
+      ),
+  );
   const loadResult = React.useCallback(
     () =>
       taskId
@@ -121,13 +127,7 @@ export function HarnessSessionDetail({
   // A finished task's record needs no native session, connection or visible
   // window: it is read when opened, when the task changes, and on refresh.
   const taskResult = useHarnessSnapshot({
-    enabled: Boolean(
-      taskId &&
-        row?.task &&
-        ["succeeded", "stopped", "failed", "interrupted"].includes(
-          row.task.state,
-        ),
-    ),
+    enabled: Boolean(taskId && taskFinished),
     load: loadResult,
     key: `task-result:${taskId ?? "none"}`,
     revision: `${revision}:${row?.task?.updatedAt ?? ""}`,
@@ -651,7 +651,9 @@ export function HarnessSessionDetail({
           {exactSession?.reason ??
             (ownedWorking
               ? "Follow progress here. This task is still running."
-              : "Sending is unavailable for this selection. Choose its exact native session in the catalogue when available.")}
+              : !exactSession && taskFinished
+                ? `This record has no session to send to. Open it in ${name} to continue.`
+                : "Sending is unavailable for this selection. Choose its exact native session in the catalogue when available.")}
         </p>
       ) : null}
     </>

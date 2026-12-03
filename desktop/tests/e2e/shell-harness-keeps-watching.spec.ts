@@ -9,6 +9,7 @@ import {
   HARNESS_FIXTURE_LUCA,
   type HarnessDashboardFixture,
 } from "../../src/testing/harnessDashboardFixture";
+import { HARNESS_FIXTURE_LONG_RESULT } from "../../src/testing/harnessLongResult";
 
 /**
  * WP-72: the Claude Code page keeps what you were watching. The state seen in
@@ -207,11 +208,27 @@ async function finishTask(
   );
 }
 
+/** Console warnings and errors, kept verbatim for the report. */
+function watchConsole(page: Page, label: string) {
+  const lines: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning" || message.type() === "error")
+      lines.push(`${message.type()}: ${message.text()}`);
+  });
+  page.on("pageerror", (error) => lines.push(`pageerror: ${error.message}`));
+  return () => {
+    for (const line of lines) console.log(`CONSOLE [${label}] ${line}`);
+    console.log(`CONSOLE [${label}] ${lines.length} warnings and errors`);
+    return lines;
+  };
+}
+
 test("the seen state: a finished task with no native row opens its record", async ({
   page,
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const consoleLines = watchConsole(page, "seen state");
   await boot(page, seenState);
   const workspace = await openClaudePage(page);
   await expect(row(page, FINISHED_TITLE)).toBeVisible();
@@ -239,6 +256,7 @@ test("the seen state: a finished task with no native row opens its record", asyn
   await page.screenshot({
     path: test.info().outputPath("wp72-finished-task-open.png"),
   });
+  consoleLines();
   expect(errors).toEqual([]);
 });
 
@@ -461,12 +479,6 @@ for (const failure of ["empty", "failed"] as const) {
       .getByRole("button", { name: "Connection", exact: true })
       .click();
     await expect(heading).toContainText("Connection not checked");
-    if (failure === "failed") {
-      await waitForAnimations(page);
-      await page.screenshot({
-        path: test.info().outputPath("wp72-connection-not-checked.png"),
-      });
-    }
     const before = await commandCount(page, "list_runtime_connection_status");
     await page.evaluate((ready) => {
       const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
@@ -540,5 +552,221 @@ test("a sessions read that fails says so in the footer", async ({ page }) => {
   await row(page, FINISHED_TITLE).click();
   await expect(workspace.locator(".hws-transcript")).toContainText(
     FINISHED_RESULT,
+  );
+});
+
+/** Leave the page for a chat, the way a person does, then come back. */
+async function goToChat(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = "/channels/9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
+  });
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+}
+
+test("a finished record is still open after leaving for a chat and coming back", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await goToChat(page);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  await expect(row(page, FINISHED_TITLE)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+test("a task that finishes while you are in a chat is open, finished, when you come back", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Check workspace keyboard access";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Reading the focused fixture",
+  );
+  await goToChat(page);
+  await finishTask(page, "fixture-claude-working", {
+    result: "Finished while you were reading the chat.",
+  });
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Finished while you were reading the chat.",
+  );
+});
+
+test("back and forward keep the open record", async ({ page }) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await goToChat(page);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await page.goForward();
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  // A fresh app start opens with nothing selected unless a link names one.
+  await page.evaluate(() => {
+    window.location.hash = "/dashboard";
+  });
+  await page.reload();
+  await expect(page.getByTestId("home-dashboard")).toBeVisible();
+  await page.evaluate(() => {
+    window.location.hash = "/apps/claude";
+  });
+  await expect(workspace).toBeVisible();
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toBeVisible();
+});
+
+test("a real-sized result reads like a message and scrolls inside the pane", async ({
+  page,
+}) => {
+  const consoleLines = watchConsole(page, "long result");
+  await boot(page, (fixture) => {
+    seenState(fixture);
+    fixture.results = { [FINISHED]: HARNESS_FIXTURE_LONG_RESULT };
+  });
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  const transcript = workspace.locator(".hws-transcript");
+  await expect(transcript).toContainText("What was wrong");
+  // Rendered as markdown, the way a message is: no raw markers on the page.
+  await expect(
+    transcript.locator("h2", { hasText: "What was wrong" }),
+  ).toHaveCount(1);
+  await expect(transcript.locator("strong").first()).toContainText(
+    "Quiet hours now hold",
+  );
+  await expect(transcript.locator("pre code")).toContainText("isQuiet");
+  await expect(transcript.locator("ol").last()).toContainText(
+    "should the default choice",
+  );
+  expect(await transcript.innerText()).not.toContain("## ");
+  expect(await transcript.innerText()).not.toContain("**");
+  // It scrolls inside the pane; the page itself does not grow.
+  const sizes = await transcript.evaluate((element) => ({
+    scroll: element.scrollHeight,
+    client: element.clientHeight,
+    overflow: getComputedStyle(element).overflowY,
+    pageScroll: document.documentElement.scrollHeight,
+    pageHeight: window.innerHeight,
+  }));
+  expect(sizes.scroll).toBeGreaterThan(sizes.client);
+  expect(sizes.overflow).toBe("auto");
+  expect(sizes.pageScroll).toBeLessThanOrEqual(sizes.pageHeight);
+  // Nothing is clipped sideways.
+  const clipped = await transcript.evaluate(
+    (element) =>
+      [...element.querySelectorAll<HTMLElement>("p, li, pre, h2, h3")].filter(
+        (each) =>
+          each.getBoundingClientRect().right >
+          element.getBoundingClientRect().right + 1,
+      ).length,
+  );
+  expect(clipped).toBe(0);
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-long-result-top.png"),
+  });
+  await transcript.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const finishedLine = workspace.locator(".hws-work-line");
+  await expect(finishedLine).toBeInViewport();
+  await expect(finishedLine).toContainText(/Task completed · finished /);
+  await expect(
+    transcript.locator("li", { hasText: "keep the saved place" }),
+  ).toBeInViewport();
+  const bottom = workspace.locator(
+    ".hws-session-detail > .hws-detail-inner > .hws-inline-status",
+  );
+  await expect(bottom).toBeInViewport();
+  await page.screenshot({
+    path: test.info().outputPath("wp72-long-result-end.png"),
+  });
+  consoleLines();
+});
+
+test("a finished record with no session says where to continue", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(
+    workspace.getByText(
+      "This record has no session to send to. Open it in Claude Code to continue.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(workspace).not.toContainText(
+    "Sending is unavailable for this selection",
+  );
+});
+
+test("the Connection tab says a failed check in its own row, with Try again", async ({
+  page,
+}) => {
+  await boot(page, (fixture) => {
+    seenState(fixture);
+    fixture.connections = { error: "runtime discovery failed" };
+  });
+  const workspace = await openClaudePage(page);
+  await workspace
+    .getByRole("button", { name: "Connection", exact: true })
+    .click();
+  const information = workspace.locator(".hws-information");
+  // No orphan line floating above the rows.
+  await expect(information.locator(":scope > .hws-inline-status")).toHaveCount(
+    0,
+  );
+  const claudeRow = information
+    .locator(".hws-settings-row")
+    .filter({ hasText: "Claude Code on this Mac" });
+  await expect(claudeRow).toContainText("Couldn’t check this connection.");
+  await expect(claudeRow).toContainText("runtime discovery failed");
+  await expect(claudeRow).not.toContainText("Refresh to try again");
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-connection-not-checked.png"),
+  });
+  const before = await commandCount(page, "list_runtime_connection_status");
+  await page.evaluate((ready) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.connections = [ready];
+  }, READY_CLAUDE);
+  await claudeRow
+    .getByRole("button", { name: "Try again", exact: true })
+    .click();
+  await expect
+    .poll(() => commandCount(page, "list_runtime_connection_status"))
+    .toBeGreaterThan(before);
+  await expect(workspace.locator(".hws-heading")).toContainText(
+    "Ready for new tasks",
   );
 });
