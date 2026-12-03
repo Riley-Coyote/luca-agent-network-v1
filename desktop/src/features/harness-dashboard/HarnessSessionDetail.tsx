@@ -64,6 +64,7 @@ export function HarnessSessionDetail({
   revision,
   canStart,
   targetFresh,
+  listUnread = false,
   sending,
   pending,
   onPickFolder,
@@ -90,6 +91,8 @@ export function HarnessSessionDetail({
   revision: number;
   canStart: boolean;
   targetFresh: boolean;
+  /** The session list couldn't be read: the composer says why it waits. */
+  listUnread?: boolean;
   sending: boolean;
   pending: readonly PendingManagedPermission[];
   onPickFolder: () => void;
@@ -632,8 +635,13 @@ export function HarnessSessionDetail({
             draftKey={draftKey}
             fixedAudiencePubkeys={fixedAudience}
             placeholder={
-              newTask ? "Describe your task…" : "Message this session…"
+              newTask
+                ? "Describe your task…"
+                : listUnread
+                  ? `Can’t send until ${name}’s sessions are read again.`
+                  : "Message this session…"
             }
+            placeholderWhenDisabled={!newTask && listUnread}
             disabled={newTask ? !canStart || !folder : !canSend}
             isSending={sending}
             showTopBorder={false}

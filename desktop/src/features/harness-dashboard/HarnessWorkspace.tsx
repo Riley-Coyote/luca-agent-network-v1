@@ -24,6 +24,11 @@ import {
 import { HarnessConnection, HarnessUsage } from "./HarnessInformation";
 import { HarnessSessions } from "./HarnessSessions";
 import { HarnessSessionDetail } from "./HarnessSessionDetail";
+import {
+  forgetHarnessOpen,
+  readHarnessOpen,
+  rememberHarnessOpen,
+} from "./lastOpen";
 import { useHarnessTranscript, useHarnessWorkspaceData } from "./hooks";
 import {
   findInitialHarnessRow,
@@ -130,6 +135,10 @@ function HarnessWorkspaceScope({
   >(null);
   const deepLink = JSON.stringify([initialTaskId, initialSessionId]);
   const appliedDeepLink = React.useRef<string | null>(null);
+  // An address that names nothing reopens what was last open on this page.
+  const restoring = React.useRef(
+    initialTaskId || initialSessionId ? null : readHarnessOpen(runtimeFamily),
+  );
   const rows = React.useMemo(
     () => projectHarnessRows(runtimeFamily, data.catalogue.value, tasks),
     [runtimeFamily, data.catalogue.value, tasks],
@@ -245,8 +254,40 @@ function HarnessWorkspaceScope({
     appliedDeepLink.current = link;
     onSelectionChange(openTask ? { task: openTask } : { session: openSession });
   }, [deepLink, onSelectionChange, openSession, openTask]);
+  React.useEffect(() => {
+    if (openTask || openSession)
+      rememberHarnessOpen(
+        runtimeFamily,
+        openTask ? { task: openTask } : { session: openSession },
+      );
+  }, [openSession, openTask, runtimeFamily]);
+  const listSettled =
+    homeReady &&
+    !data.catalogue.loading &&
+    Boolean(data.catalogue.value || data.catalogue.error) &&
+    !taskSnapshot.isPending;
+  React.useEffect(() => {
+    const wanted = restoring.current;
+    if (!wanted) return;
+    const found = findInitialHarnessRow(rows, wanted.task, wanted.session);
+    if (found) {
+      restoring.current = null;
+      selectionRef.current = found.id;
+      previousSelection.current = found;
+      setSelectedId(found.id);
+      setNewTask(false);
+      setMobileDetail(true);
+      return;
+    }
+    // Gone: open on the welcome text and forget it, never "no longer listed".
+    if (listSettled) {
+      restoring.current = null;
+      forgetHarnessOpen(runtimeFamily);
+    }
+  }, [listSettled, rows, runtimeFamily]);
 
   const selectSession = (id: string) => {
+    restoring.current = null;
     selectionRef.current = id;
     previousSelection.current = rows.find((row) => row.id === id) ?? null;
     setSelectedId(id);
@@ -254,6 +295,7 @@ function HarnessWorkspaceScope({
     setMobileDetail(true);
   };
   const startNew = () => {
+    restoring.current = null;
     selectionRef.current = "new";
     setView("Sessions");
     setNewTask(true);
@@ -523,6 +565,7 @@ function HarnessWorkspaceScope({
                 revision={data.revision}
                 canStart={canStart}
                 targetFresh={targetFresh}
+                listUnread={catalogueUnread}
                 sending={sendingKeys.has(currentSelection)}
                 pending={pending}
                 onPickFolder={() => void chooseFolder()}

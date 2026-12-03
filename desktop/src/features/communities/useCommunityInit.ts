@@ -36,6 +36,7 @@ import { resetFailedSendRetryState } from "@/features/messages/lib/failedSendRet
 import { resetRuntimeSessionContextHandoff } from "@/features/runtime-sessions/runtimeSessionHandoff";
 import { resetShellStatus } from "@/app/shell/shellStatus";
 import { resetMnemosPlace } from "@/features/mnemos/placeStore";
+import { resetHarnessOpen } from "@/features/harness-dashboard/lastOpen";
 
 import {
   initFirstCommunity,
@@ -77,6 +78,7 @@ function resetCommunityState(): void {
   resetMindVisits();
   resetMindPageTitle();
   resetMnemosPlace();
+  resetHarnessOpen();
 }
 
 type CommunityInitResult =

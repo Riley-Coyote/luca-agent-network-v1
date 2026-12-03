@@ -212,7 +212,11 @@ async function finishOwnerTask(page: Page, how: OwnerFinish) {
   );
 }
 
-async function boot(page: Page, shape?: Shape) {
+async function boot(
+  page: Page,
+  shape?: Shape,
+  afterBridge?: (page: Page) => Promise<void>,
+) {
   const fixture = createHarnessDashboardFixture();
   shape?.(fixture);
   await page.addInitScript(
@@ -244,6 +248,7 @@ async function boot(page: Page, shape?: Shape) {
       },
     ],
   });
+  await afterBridge?.(page);
   await page.goto("/#/dashboard");
   await expect(page.getByTestId("home-dashboard")).toBeVisible();
   await page.evaluate(async (pubkey) => {
@@ -959,10 +964,37 @@ test("the owner's screen: when the list read fails at the finish, the session he
   await expect(
     workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
   ).toHaveCount(0);
+  // The waiting composer says why it waits.
+  const placeholder = detail.locator(".hws-composer [data-placeholder]");
+  await expect(placeholder).toHaveAttribute(
+    "data-placeholder",
+    "Can’t send until Claude Code’s sessions are read again.",
+  );
   await waitForAnimations(page);
   await page.screenshot({
     path: test.info().outputPath("wp72-owner-pane-after-finish.png"),
   });
+  // The next good read brings it back by itself.
+  await page.evaluate((session) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (!fixture) throw new Error("Fixture is missing.");
+    fixture.catalogueError = undefined;
+    const owner = fixture.lists.claude_code.sessions.find(
+      (each) => each.sessionId === session,
+    );
+    if (owner)
+      Object.assign(owner, {
+        liveState: "live",
+        routing: "claude_live",
+        canSend: true,
+        canContinue: false,
+      });
+  }, OWNER_SESSION);
+  await workspace.getByRole("button", { name: "Refresh sessions" }).click();
+  await expect(placeholder).toHaveAttribute(
+    "data-placeholder",
+    "Message this session…",
+  );
 });
 
 for (const how of ["saved", "renewed", "dropped"] as const) {
@@ -994,3 +1026,147 @@ for (const how of ["saved", "renewed", "dropped"] as const) {
     ).toHaveCount(0);
   });
 }
+
+/** Leave for a chat and come back, both through the rail. */
+async function awayThroughTheRail(page: Page, whileAway?: () => Promise<void>) {
+  await page.getByTestId("rail-message-luca").click();
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+  await whileAway?.();
+  await page
+    .getByTestId("rail-home-app:claude")
+    .getByRole("button", { name: /^Claude Code/ })
+    .click();
+  await expect(page.getByTestId("harness-workspace")).toBeVisible();
+}
+
+test("through the rail: a finished record is open again when you come back", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  await awayThroughTheRail(page);
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  // The address names it again.
+  await expect.poll(() => page.url()).toContain(`task=${FINISHED}`);
+});
+
+test("through the rail: a task that finished while you were away is open, finished", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Check workspace keyboard access";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Reading the focused fixture",
+  );
+  await awayThroughTheRail(page, () =>
+    finishTask(page, "fixture-claude-working", {
+      result: "Finished while you were in Luca’s chat.",
+    }),
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Finished while you were in Luca’s chat.",
+  );
+});
+
+test("through the rail: after a community switch nothing is restored", async ({
+  page,
+}) => {
+  // A second community beside the mock's own, added after the bridge's seed
+  // (which writes the list), with every write of the active one recorded.
+  await boot(page, seenState, (target) =>
+    target.addInitScript(() => {
+      const list = JSON.parse(
+        localStorage.getItem("buzz-communities") ?? "[]",
+      ) as Array<{ id: string; pubkey?: string }>;
+      if (!list.some((each) => each.id === "wp72-other"))
+        list.push({
+          id: "wp72-other",
+          name: "Other",
+          relayUrl: "ws://localhost:3001",
+          addedAt: "2026-12-03T00:00:00.000Z",
+          pubkey: list[0]?.pubkey,
+        } as { id: string; pubkey?: string });
+      localStorage.setItem("buzz-communities", JSON.stringify(list));
+      const writes: string[] = [];
+      Object.assign(window, { __WP72_ACTIVE_WRITES__: writes });
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === "buzz-active-community-id") writes.push(value);
+        return setItem.call(this, key, value);
+      };
+      // Luca's personal-home gate sends the app straight back home after any
+      // switch. The home follows the active community here (the same seam as
+      // the avatar spec), so the switch lands and the community remounts.
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key: string) {
+        return getItem.call(
+          this,
+          key === "luca-personal-home-tenancy.v1"
+            ? "buzz-active-community-id"
+            : key,
+        );
+      };
+    }),
+  );
+  const home = await page.evaluate(() =>
+    localStorage.getItem("buzz-active-community-id"),
+  );
+  if (!home) throw new Error("The seeded community is missing.");
+  const active = () =>
+    page.evaluate(() => localStorage.getItem("buzz-active-community-id"));
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  // Switch away through the avatar's menu, let it land, then switch back.
+  const gate = page.getByTestId("community-switch-gate");
+  await page.getByTestId("shell-profile-avatar-button").click();
+  await page.getByTestId("shell-community-switch-wp72-other").click();
+  await expect.poll(active).toBe("wp72-other");
+  await expect(gate).toHaveCount(0, { timeout: 15_000 });
+  await page.getByTestId("shell-profile-avatar-button").click();
+  await page.getByTestId(`shell-community-switch-${home}`).click();
+  await expect.poll(active).toBe(home);
+  await expect(gate).toHaveCount(0, { timeout: 15_000 });
+  expect(
+    await page.evaluate(
+      () =>
+        (window as typeof window & { __WP72_ACTIVE_WRITES__?: string[] })
+          .__WP72_ACTIVE_WRITES__,
+    ),
+  ).toEqual(["wp72-other", home]);
+  // Back home, away from the page, then in through the rail.
+  await page.evaluate(() => {
+    window.location.hash = "/dashboard";
+  });
+  await expect(workspace).toHaveCount(0);
+  await page
+    .getByTestId("rail-home-app:claude")
+    .getByRole("button", { name: /^Claude Code/ })
+    .click();
+  await expect(workspace).toBeVisible();
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toBeVisible();
+  await expect(page).not.toHaveURL(/task=/);
+  await expect(row(page, FINISHED_TITLE)).not.toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
