@@ -67,6 +67,151 @@ const seenState: Shape = (fixture) => {
   fixture.connections = [];
 };
 
+/**
+ * The owner's screen on Dec 3 (WP-72 item 6): a native Claude Code session
+ * open now, whose provider session is a running Polyphonic task's, drawn with
+ * the task's step and Stop; six other open sessions; a capped list of 48.
+ */
+const OWNER_TASK = "fixture-owner-task";
+const OWNER_SESSION = "fixture-session-owner-live";
+const OWNER_TITLE = "Claude Code session 60455e83";
+const OWNER_LIVE_MESSAGE =
+  "Root cause holds up in the engine’s own code. Now checking what writes into a job, and the other places that read the environment.";
+const OWNER_FINAL_MESSAGE =
+  "Done. The design note is written, with the two open questions at the end.";
+const ownerScreen: Shape = (fixture) => {
+  const at = "2026-12-03T22:10:00.000Z";
+  const base = fixture.lists.claude_code.sessions[0];
+  if (!base) throw new Error("Fixture session is missing.");
+  const live = (index: number) => ({
+    ...base,
+    selectionKey: `stable-owner-live-${index}`,
+    sessionId: `fixture-session-owner-other-${index}`,
+    title: `Claude Code session other${index}`,
+    workspace: "prompt-ghost",
+    latestTaskId: null,
+    updatedAt: at,
+  });
+  const saved = (index: number) => ({
+    ...base,
+    selectionKey: `stable-owner-saved-${index}`,
+    sessionId: `fixture-session-owner-saved-${index}`,
+    title: `Claude Code session saved${index}`,
+    routing: "saved_claude" as const,
+    liveState: "saved" as const,
+    canSend: false,
+    canContinue: true,
+    latestTaskId: null,
+    updatedAt: `2026-11-${String(10 + (index % 18)).padStart(2, "0")}T10:00:00.000Z`,
+  });
+  fixture.lists.claude_code = {
+    ...fixture.lists.claude_code,
+    truncated: true,
+    notice:
+      "Current-profile metadata only; recent saved files do not prove live work. Selections expire after five minutes.",
+    sessions: [
+      {
+        ...base,
+        selectionKey: "stable-owner-session",
+        sessionId: OWNER_SESSION,
+        title: OWNER_TITLE,
+        workspace: "luca-agent-network-v1",
+        workingFolder: "/synthetic/harness/luca-agent-network-v1",
+        latestTaskId: OWNER_TASK,
+        updatedAt: at,
+      },
+      ...[1, 2, 3, 4, 5, 6].map(live),
+      ...Array.from({ length: 40 }, (_, index) => saved(index + 1)),
+    ],
+  };
+  fixture.transcripts[OWNER_SESSION] = {
+    sessionId: OWNER_SESSION,
+    title: OWNER_TITLE,
+    messages: [{ role: "assistant", text: OWNER_LIVE_MESSAGE }],
+    truncated: true,
+    usage: null,
+  };
+  fixture.tasks = [
+    {
+      ...fixture.tasks[0],
+      taskId: OWNER_TASK,
+      summary: "Fable: long-term design for the Mnemos quiet-hours bug",
+      workingFolder: "/synthetic/harness/luca-agent-network-v1",
+      providerSessionId: "60455e83-provider-session",
+      currentStep: "Editing files",
+      startedAt: "2026-12-03T21:40:00.000Z",
+      updatedAt: at,
+    },
+    {
+      ...finishedTask(fixture),
+      taskId: "fixture-owner-earlier",
+      summary: "An earlier finished task",
+    },
+  ];
+  fixture.results = {
+    [OWNER_TASK]:
+      "The design note is written, with the two open questions at the end.",
+  };
+  fixture.connections = [];
+};
+
+/**
+ * How the owner's session can look at the finish, from the code:
+ * "saved": it stays and turns saved; "dropped": the capped walk or a file
+ * being rewritten leaves it out (targets.rs); "failed": the list read fails
+ * because a file changed while listing; "renewed": its short-lived id is
+ * reissued after the five-minute lease.
+ */
+type OwnerFinish = "saved" | "dropped" | "failed" | "renewed";
+async function finishOwnerTask(page: Page, how: OwnerFinish) {
+  await page.evaluate(
+    ({ how, task, session, final }) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      const record = fixture?.tasks.find((each) => each.taskId === task);
+      if (!fixture || !record) throw new Error("Owner fixture is missing.");
+      const list = fixture.lists.claude_code;
+      const owner = list.sessions.find((each) => each.sessionId === session);
+      const transcript = fixture.transcripts[session];
+      if (transcript)
+        transcript.messages.push({ role: "assistant", text: final });
+      if (owner) {
+        owner.liveState = "saved";
+        owner.routing = "saved_claude";
+        owner.canSend = false;
+        owner.canContinue = true;
+      }
+      if (how === "dropped")
+        list.sessions = list.sessions.filter((each) => each !== owner);
+      if (how === "failed")
+        fixture.catalogueError =
+          "The connected session catalogue changed while listing.";
+      if (how === "renewed" && owner && transcript) {
+        const renewed = `${session}-renewed`;
+        owner.sessionId = renewed;
+        fixture.transcripts[renewed] = { ...transcript, sessionId: renewed };
+        delete fixture.transcripts[session];
+      }
+      const at = new Date(Date.parse(record.updatedAt) + 60_000).toISOString();
+      Object.assign(record, {
+        state: "succeeded",
+        currentStep: null,
+        updatedAt: at,
+        completedAt: at,
+      });
+      window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+        "luca://runtime-task",
+        structuredClone(record),
+      );
+    },
+    {
+      how,
+      task: OWNER_TASK,
+      session: OWNER_SESSION,
+      final: OWNER_FINAL_MESSAGE,
+    },
+  );
+}
+
 async function boot(page: Page, shape?: Shape) {
   const fixture = createHarnessDashboardFixture();
   shape?.(fixture);
@@ -770,3 +915,82 @@ test("the Connection tab says a failed check in its own row, with Try again", as
     "Ready for new tasks",
   );
 });
+
+async function openOwnerScreen(page: Page) {
+  await boot(page, ownerScreen);
+  const workspace = await openClaudePage(page);
+  await row(page, OWNER_TITLE).click();
+  const detail = workspace.locator(".hws-session-detail");
+  // As on the owner's screen: the live excerpt, the task's step with Stop,
+  // and the composer for this exact session.
+  await expect(detail.locator(".hws-detail-head h2")).toHaveText(OWNER_TITLE);
+  await expect(detail).toContainText(OWNER_LIVE_MESSAGE);
+  await expect(detail).toContainText("This is a bounded excerpt");
+  await expect(detail.locator(".hws-work-line")).toContainText("Editing files");
+  await expect(
+    detail.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeVisible();
+  await expect(detail).toContainText("To this exact session");
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "48 sessions & task receipts · On this Mac · Limited list",
+  );
+  return { workspace, detail };
+}
+
+test("the owner's screen: when the list read fails at the finish, the session he watched stays, in the list and the pane", async ({
+  page,
+}) => {
+  const { workspace, detail } = await openOwnerScreen(page);
+  await finishOwnerTask(page, "failed");
+  await expect(detail.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  // The row he had open is still in the list, still selected.
+  await expect(row(page, OWNER_TITLE)).toHaveAttribute("aria-current", "true");
+  await expect(
+    workspace.locator(".hws-catalogue .hws-session-row"),
+  ).toHaveCount(48);
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "Couldn’t read Claude Code’s sessions.",
+  );
+  // The pane is still that session, now with its final message.
+  await expect(detail.locator(".hws-detail-head h2")).toHaveText(OWNER_TITLE);
+  await expect(detail).toContainText(OWNER_FINAL_MESSAGE);
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-owner-pane-after-finish.png"),
+  });
+});
+
+for (const how of ["saved", "renewed", "dropped"] as const) {
+  test(`the owner's screen: the work stays open when the session is ${how} at the finish`, async ({
+    page,
+  }) => {
+    const { workspace, detail } = await openOwnerScreen(page);
+    await finishOwnerTask(page, how);
+    await expect(detail.locator(".hws-work-line")).toContainText(
+      "Task completed",
+    );
+    if (how === "dropped") {
+      // Nothing existing can read one session outside the latest list, so
+      // the selection is handed to the task's record, with its result.
+      await expect(detail.locator(".hws-detail-head h2")).toHaveText(
+        "Fable: long-term design for the Mnemos quiet-hours bug",
+      );
+      await expect(detail).toContainText(
+        "The design note is written, with the two open questions at the end.",
+      );
+    } else {
+      await expect(detail.locator(".hws-detail-head h2")).toHaveText(
+        OWNER_TITLE,
+      );
+      await expect(detail).toContainText(OWNER_FINAL_MESSAGE);
+    }
+    await expect(
+      workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+    ).toHaveCount(0);
+  });
+}
