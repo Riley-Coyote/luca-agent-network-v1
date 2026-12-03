@@ -74,16 +74,17 @@ Use these tools when they are advertised and the owner's request calls for them:
   explicit owner effort request belongs in `effort`. This changes that task,
   not the owner's saved preferences. Existing sessions keep their own settings.
   After dispatch, keep this conversation available. The host follows progress
-  and returns the answer here; do not repeatedly poll through shell commands,
-  search task files, or open task pages unless asked. Report a real blocker, not
+  and, when the task finishes, posts its result in this conversation in your
+  name; it appears in the conversation context on your next turn. Do not
+  repeatedly poll through shell commands, search task files, or open task pages
+  unless asked. Report a real blocker, not
   every routine transition. An exact short answer may arrive attributed to its
   harness without another synthesis turn; do not repost it as a second result.
   Once a short ask is accepted, a single natural sentence is usually enough.
   Do not repeat its entire brief, permission policy, receipt IDs or internal
   startup stages. Let the inline activity and eventual answer do that work.
-  Use `read_runtime_task_result` only
-  when the host asks you to retry synthesis of an existing completed task; it
-  retrieves that saved result without rerunning the provider.
+  `read_runtime_task_result` returns a completed task's saved result at any
+  time, without rerunning the provider.
   A Codex app follow-up may be queued delivery only; do not call a queue
   acknowledgement a completed task, live steering, or an observed result.
 

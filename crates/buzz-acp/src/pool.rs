@@ -2314,6 +2314,7 @@ async fn handoff_managed_final_after_end_turn(
     ctx: &PromptContext,
     batch: Option<&FlushBatch>,
     turn_id: &str,
+    session_id: &str,
 ) {
     let Some(context) = ctx.managed_final_publisher.as_ref() else {
         return;
@@ -2395,7 +2396,18 @@ async fn handoff_managed_final_after_end_turn(
             result @ (luca_protocol::ManagedMessagePublishResultV1::Published { .. }
             | luca_protocol::ManagedMessagePublishResultV1::Replayed { .. }),
         ) => {
-            tracing::info!(target: "luca::final", "managed final publication completed: {result:?}")
+            tracing::info!(target: "luca::final", "managed final publication completed: {result:?}");
+            if let luca_protocol::ManagedMessagePublishResultV1::Published { event_id, .. }
+            | luca_protocol::ManagedMessagePublishResultV1::Replayed { event_id, .. } = &result
+            {
+                record_own_reply(
+                    &mut agent.state.session_entries,
+                    ctx.runtime_session_map.as_ref(),
+                    &batch.channel_id,
+                    session_id,
+                    event_id.as_str(),
+                );
+            }
         }
         Ok(luca_protocol::ManagedMessagePublishResultV1::Cancelled { .. }) => {
             agent.acp.observe(
@@ -2970,20 +2982,60 @@ fn filter_awareness_history(
     context
 }
 
+/// How the replay filter recognizes this session's own replies.
+#[derive(Debug, Clone, Copy)]
+enum OwnReplies<'a> {
+    /// The host publishes every reply this session makes and records the
+    /// accepted event's id in the session's delivered list
+    /// ([`record_own_reply`]). A message signed by the resident is then left
+    /// out only on that proof; anything else in its name (a task result or an
+    /// initiative return the host posted from a private session, or a message
+    /// from before this session) stays in.
+    Recorded,
+    /// The runtime publishes with its own key, so the harness never learns a
+    /// reply's id. A continuing session treats every message signed by this
+    /// key as already held, as it always has.
+    SignedBy(Option<&'a str>),
+}
+
+impl<'a> OwnReplies<'a> {
+    /// Managed residents (no key of their own, a host final publisher) have
+    /// every reply published, and so recorded, by the host. Any other
+    /// resident keeps the rule by signature.
+    fn for_resident(
+        host_publishes_replies: bool,
+        resident_pubkey: Option<&'a str>,
+    ) -> OwnReplies<'a> {
+        if host_publishes_replies {
+            OwnReplies::Recorded
+        } else {
+            OwnReplies::SignedBy(resident_pubkey)
+        }
+    }
+}
+
+/// A fetched context after the replay filter.
+#[derive(Debug)]
+struct ReplayedContext {
+    context: ConversationContext,
+    /// Something fetched was already delivered to this session (the window
+    /// overlaps what it saw before).
+    had_overlap: bool,
+    /// How many fetched messages were left out because this session already
+    /// holds them, for the header.
+    already_held: usize,
+}
+
 fn filter_replayed_context(
     context: ConversationContext,
     entry: Option<&crate::runtime_session_map::RuntimeSessionEntry>,
-    resident_pubkey: Option<&str>,
+    own_replies: OwnReplies<'_>,
     is_continuing: bool,
-) -> (ConversationContext, bool) {
-    fn filter(
-        messages: Vec<crate::queue::ContextMessage>,
-        entry: Option<&crate::runtime_session_map::RuntimeSessionEntry>,
-        resident_pubkey: Option<&str>,
-        is_continuing: bool,
-    ) -> (Vec<crate::queue::ContextMessage>, bool) {
-        let mut had_overlap = false;
-        let filtered = messages
+) -> ReplayedContext {
+    let mut had_overlap = false;
+    let mut already_held = 0;
+    let mut filter = |messages: Vec<crate::queue::ContextMessage>| {
+        messages
             .into_iter()
             .filter(|message| {
                 let already_delivered = entry.is_some_and(|entry| {
@@ -2991,62 +3043,93 @@ fn filter_replayed_context(
                 });
                 if already_delivered {
                     had_overlap = true;
+                    already_held += 1;
                     return false;
                 }
-                let is_own_message = is_continuing
-                    && resident_pubkey.is_some_and(|pk| pk.eq_ignore_ascii_case(&message.pubkey));
-                !is_own_message
+                let signed_by_resident = match own_replies {
+                    OwnReplies::Recorded => false,
+                    OwnReplies::SignedBy(resident) => {
+                        resident.is_some_and(|pk| pk.eq_ignore_ascii_case(&message.pubkey))
+                    }
+                };
+                if is_continuing && signed_by_resident {
+                    already_held += 1;
+                    return false;
+                }
+                true
             })
-            .collect();
-        (filtered, had_overlap)
-    }
-    match context {
+            .collect()
+    };
+    let context = match context {
         ConversationContext::Thread {
             messages,
             total,
             truncated,
-        } => {
-            let (messages, had_overlap) = filter(messages, entry, resident_pubkey, is_continuing);
-            (
-                ConversationContext::Thread {
-                    messages,
-                    total,
-                    truncated,
-                },
-                had_overlap,
-            )
-        }
+        } => ConversationContext::Thread {
+            messages: filter(messages),
+            total,
+            truncated,
+        },
         ConversationContext::Dm {
             messages,
             total,
             truncated,
-        } => {
-            let (messages, had_overlap) = filter(messages, entry, resident_pubkey, is_continuing);
-            (
-                ConversationContext::Dm {
-                    messages,
-                    total,
-                    truncated,
-                },
-                had_overlap,
-            )
-        }
+        } => ConversationContext::Dm {
+            messages: filter(messages),
+            total,
+            truncated,
+        },
         ConversationContext::Room {
             messages,
             total,
             truncated,
-        } => {
-            let (messages, had_overlap) = filter(messages, entry, resident_pubkey, is_continuing);
-            (
-                ConversationContext::Room {
-                    messages,
-                    total,
-                    truncated,
-                },
-                had_overlap,
-            )
-        }
+        } => ConversationContext::Room {
+            messages: filter(messages),
+            total,
+            truncated,
+        },
+    };
+    ReplayedContext {
+        context,
+        had_overlap,
+        already_held,
     }
+}
+
+/// Record that the session `session_id` of `channel_id` itself produced the
+/// accepted reply `event_id`, so a later turn of that same session leaves it
+/// out of the replayed context. Written to the in-memory entry and, when this
+/// resident keeps a session map, to the persisted entry, so a restored
+/// session still knows its own replies. Only the session that produced the
+/// reply is touched: a session that has since been replaced keeps nothing.
+/// Best-effort like [`record_delivered_content`]: a lost race costs one
+/// replay of that reply, never a lost message.
+fn record_own_reply(
+    session_entries: &mut HashMap<Uuid, crate::runtime_session_map::RuntimeSessionEntry>,
+    store: Option<&crate::runtime_session_map::RuntimeSessionMap>,
+    channel_id: &Uuid,
+    session_id: &str,
+    event_id: &str,
+) {
+    let digest = content_digest(event_id);
+    if let Some(entry) = session_entries
+        .get_mut(channel_id)
+        .filter(|entry| entry.provider_session_id == session_id)
+    {
+        entry.record_own_reply(digest.clone());
+    }
+    let Some(store) = store else {
+        return;
+    };
+    let conversation = channel_id.to_string();
+    let Ok((Some(mut entry), revision)) = store.snapshot(&conversation) else {
+        return;
+    };
+    if entry.provider_session_id != session_id {
+        return;
+    }
+    entry.record_own_reply(digest);
+    let _ = store.save_at_revision(&conversation, entry, revision);
 }
 
 /// Whether the context window fetched for a continuing session shares
@@ -5084,19 +5167,32 @@ async fn run_prompt_task_inner(
                 context
             }
         });
-        let (conversation_context, gap_marker) = match conversation_context {
+        // A managed resident's own replies are known by the ids the host
+        // recorded when it published them (`record_own_reply`), in the saved
+        // entry or, for a runtime that keeps none, the in-memory one.
+        let own_replies = OwnReplies::for_resident(
+            ctx.agent_keys.is_none() && ctx.managed_final_publisher.is_some(),
+            resident_pubkey.as_deref(),
+        );
+        let held_entry = delivered_entry
+            .as_ref()
+            .or_else(|| agent.state.session_entries.get(&b.channel_id));
+        let (conversation_context, gap_marker, context_already_held) = match conversation_context {
             Some(context) => {
-                let (filtered, had_overlap) = filter_replayed_context(
+                let replayed = filter_replayed_context(
                     context,
-                    delivered_entry.as_ref(),
-                    resident_pubkey.as_deref(),
+                    held_entry,
+                    own_replies,
                     is_continuing_session,
                 );
-                let gap =
-                    gap_marker_needed(delivered_entry.as_ref(), is_continuing_session, had_overlap);
-                (Some(filtered), gap)
+                let gap = gap_marker_needed(
+                    delivered_entry.as_ref(),
+                    is_continuing_session,
+                    replayed.had_overlap,
+                );
+                (Some(replayed.context), gap, replayed.already_held)
             }
-            None => (None, false),
+            None => (None, false, 0),
         };
 
         // Managed owner turns get at most one bounded, fail-soft read from the
@@ -5239,6 +5335,7 @@ async fn run_prompt_task_inner(
                 agent_core: agent_core.as_deref(),
                 channel_info: channel_info.as_ref(),
                 conversation_context: conversation_context.as_ref(),
+                context_already_held,
                 continuity_context: if continuity_context.is_empty() {
                     None
                 } else {
@@ -5511,6 +5608,7 @@ async fn run_prompt_task_inner(
                                 &ctx,
                                 batch.as_ref(),
                                 &turn_id,
+                                &session_id,
                             )
                             .await;
                         }
@@ -5547,8 +5645,14 @@ async fn run_prompt_task_inner(
                 && matches!(source, PromptSource::Channel(_))
             {
                 close_artifact_turn_gate(&mut artifact_gate_guard);
-                handoff_managed_final_after_end_turn(&mut agent, &ctx, batch.as_ref(), &turn_id)
-                    .await;
+                handoff_managed_final_after_end_turn(
+                    &mut agent,
+                    &ctx,
+                    batch.as_ref(),
+                    &turn_id,
+                    &session_id,
+                )
+                .await;
             }
 
             // MaxTokens no longer rotates the session — the model's response
@@ -7883,13 +7987,16 @@ mod tests {
             .map(|message| message.event_id.as_str()).collect::<Vec<_>>(),
             vec!["owner-event", clean.as_str()]);
         assert!(conversation_context_messages(&filter_awareness_history(
-            context, None, Some("resident"), &[clean])).is_empty());
+            context, None, Some("resident"), std::slice::from_ref(&clean))).is_empty());
         // Session invalidation/restart must replay the admitted reply, while
-        // warm-session deduplication still avoids sending it twice.
-        let (fresh, _) = filter_replayed_context(filtered.clone(), None, Some("resident"), false);
-        assert_eq!(conversation_context_messages(&fresh).len(), 2);
-        let (warm, _) = filter_replayed_context(filtered, None, Some("resident"), true);
-        assert_eq!(conversation_context_messages(&warm).len(), 1);
+        // warm-session deduplication still avoids sending it twice: the warm
+        // session recorded that reply as its own when the host published it.
+        let fresh = filter_replayed_context(filtered.clone(), None, OwnReplies::Recorded, false);
+        assert_eq!(conversation_context_messages(&fresh.context).len(), 2);
+        let mut produced = entry_with_delivered(&[], &[]);
+        produced.record_own_reply(content_digest(clean.as_str()));
+        let warm = filter_replayed_context(filtered, Some(&produced), OwnReplies::Recorded, true);
+        assert_eq!(conversation_context_messages(&warm.context).len(), 1);
     }
 
     #[test]
@@ -7911,27 +8018,32 @@ mod tests {
         // First turn: nothing dropped except what was already delivered —
         // the resident's own prior messages are not filtered yet, because
         // there is no live session memory to assume they duplicate.
-        let (first_turn, had_overlap) = filter_replayed_context(
+        let first_turn = filter_replayed_context(
             context.clone(),
             Some(&entry),
-            Some("resident-pubkey"),
+            OwnReplies::SignedBy(Some("resident-pubkey")),
             false,
         );
-        assert!(had_overlap);
+        assert!(first_turn.had_overlap);
         assert_eq!(
-            conversation_context_messages(&first_turn)
+            conversation_context_messages(&first_turn.context)
                 .iter()
                 .map(|m| m.event_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["event-owner", "event-resident"]
         );
 
-        // Continuing: also drops the resident's own message.
-        let (continuing, had_overlap) =
-            filter_replayed_context(context, Some(&entry), Some("resident-pubkey"), true);
-        assert!(had_overlap);
+        // Continuing: a runtime that signs its own replies also has every
+        // message under its key dropped, since their ids are never known.
+        let continuing = filter_replayed_context(
+            context,
+            Some(&entry),
+            OwnReplies::SignedBy(Some("resident-pubkey")),
+            true,
+        );
+        assert!(continuing.had_overlap);
         assert_eq!(
-            conversation_context_messages(&continuing)
+            conversation_context_messages(&continuing.context)
                 .iter()
                 .map(|m| m.event_id.as_str())
                 .collect::<Vec<_>>(),
@@ -12153,3 +12265,7 @@ read -t 5 UNEXPECTED"#;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pool_replay_tests.rs"]
+mod replay_tests;

@@ -1388,7 +1388,9 @@ fn format_context_hints(
         let is_reply = thread_tags.root_event_id.is_some();
         // DM replies use thread command because /messages excludes thread replies.
         // DM non-replies use get for recent conversation.
-        let ctx_hint = if has_conversation_context && is_reply {
+        let ctx_hint = if managed_publication {
+            managed_context_hint(has_conversation_context, is_reply)
+        } else if has_conversation_context && is_reply {
             "Thread context included below. Use `buzz messages thread --channel <UUID> --event <ID>` for full history if truncated."
         } else if has_conversation_context {
             "Conversation context included below. Use `buzz messages get --channel <UUID>` for full history if truncated."
@@ -1417,7 +1419,9 @@ fn format_context_hints(
         }
         s
     } else if let Some(ref root) = thread_tags.root_event_id {
-        let ctx_hint = if has_conversation_context {
+        let ctx_hint = if managed_publication {
+            managed_context_hint(has_conversation_context, true)
+        } else if has_conversation_context {
             "Thread context included below. Use `buzz messages thread --channel <UUID> --event <ID>` for full history if truncated."
         } else {
             "Use `buzz messages thread --channel <UUID> --event <ID>` to fetch thread context."
@@ -1439,11 +1443,16 @@ fn format_context_hints(
         }
         s
     } else {
+        let hint = if managed_publication {
+            managed_context_hint(has_conversation_context, false)
+        } else {
+            "Use `buzz messages get --channel <UUID>` for recent messages if needed."
+        };
         let mut s = format!(
             "[Context]\n\
              Scope: channel\n\
              Channel: {channel_display}\n\
-             Hint: Use `buzz messages get --channel <UUID>` for recent messages if needed."
+             Hint: {hint}"
         );
         if let Some(event_id) = reply_anchor {
             append_new_thread_reply_instruction(&mut s, event_id, managed_publication);
@@ -1452,22 +1461,45 @@ fn format_context_hints(
     }
 }
 
+/// The context hint for a managed resident. It has no key of its own, so the
+/// CLI's history reads (`buzz messages get`, `buzz messages thread`) cannot
+/// work for it: the hint names none of them, and says to ask rather than
+/// guess when an earlier message is missing.
+fn managed_context_hint(has_conversation_context: bool, is_thread: bool) -> &'static str {
+    match (has_conversation_context, is_thread) {
+        (true, true) => {
+            "Thread context included below. Only these messages are included; if you need an earlier one that isn't here, say so rather than guess."
+        }
+        (true, false) => {
+            "Conversation context included below. Only these messages are included; if you need an earlier one that isn't here, say so rather than guess."
+        }
+        (false, _) => {
+            "No earlier messages are included. If you need one, say so rather than guess."
+        }
+    }
+}
+
 /// Format a conversation context section (thread or DM).
+///
+/// The header says only what is true: how many messages are shown; how many
+/// were left out because this session already holds them, when any were; and
+/// that older messages are not shown, only when the fetch hit its limit.
 fn format_conversation_context(
     ctx: &ConversationContext,
+    already_held: usize,
     profile_lookup: Option<&PromptProfileLookup>,
 ) -> String {
-    let (label, messages, total, truncated) = match ctx {
+    let (label, messages, truncated) = match ctx {
         ConversationContext::Thread {
             messages,
-            total,
             truncated,
-        } => ("Thread Context", messages, total, truncated),
+            ..
+        } => ("Thread Context", messages, truncated),
         ConversationContext::Dm {
             messages,
-            total,
             truncated,
-        } => ("Conversation Context", messages, total, truncated),
+            ..
+        } => ("Conversation Context", messages, truncated),
         ConversationContext::Room {
             messages,
             total,
@@ -1477,11 +1509,14 @@ fn format_conversation_context(
         }
     };
 
-    let trunc_label = if *truncated { ", truncated" } else { "" };
-    let mut s = format!(
-        "[{label} ({} of {total} messages{trunc_label})]",
-        messages.len()
-    );
+    let mut header = format!("{} shown", messages.len());
+    if already_held > 0 {
+        header.push_str(&format!("; {already_held} already in this session"));
+    }
+    if *truncated {
+        header.push_str("; older messages not shown");
+    }
+    let mut s = format!("[{label} ({header})]");
     for (i, msg) in messages.iter().enumerate() {
         s.push_str(&format!(
             "\n[{}] {} ({}): {}",
@@ -1556,6 +1591,9 @@ pub struct FormatPromptArgs<'a> {
     pub agent_core: Option<&'a str>,
     pub channel_info: Option<&'a PromptChannelInfo>,
     pub conversation_context: Option<&'a ConversationContext>,
+    /// How many fetched messages were left out of `conversation_context`
+    /// because this session already holds them. Said in its header.
+    pub context_already_held: usize,
     /// Bounded continuity packet rendered as untrusted user reference data.
     /// It is deliberately separate from all system/core/tool authority.
     pub continuity_context: Option<&'a [String]>,
@@ -1723,7 +1761,11 @@ pub fn format_prompt(batch: &FlushBatch, args: &FormatPromptArgs<'_>) -> Vec<Str
 
     // 3. Conversation context (thread or DM).
     if let Some(ctx) = args.conversation_context {
-        sections.push(format_conversation_context(ctx, args.profile_lookup));
+        sections.push(format_conversation_context(
+            ctx,
+            args.context_already_held,
+            args.profile_lookup,
+        ));
     }
 
     // 4. Continuity is ordinary untrusted user reference data. Its provider
@@ -3668,7 +3710,7 @@ mod tests {
             },
         )
         .join("\n\n");
-        assert!(prompt.contains("[Thread Context (2 of 5 messages, truncated)]"));
+        assert!(prompt.contains("[Thread Context (2 shown; older messages not shown)]"));
         assert!(prompt.contains("Let's refactor auth"));
         assert!(prompt.contains("Thread context included below"));
     }
@@ -3714,7 +3756,7 @@ mod tests {
         )
         .join("\n\n");
         assert!(prompt.contains("Scope: dm"));
-        assert!(prompt.contains("[Conversation Context (1 of 1 messages)]"));
+        assert!(prompt.contains("[Conversation Context (1 shown)]"));
         assert!(prompt.contains("Can you deploy?"));
     }
 
@@ -5480,3 +5522,7 @@ mod tests {
         assert!(rendered.contains(", truncated") && rendered.starts_with("[Room Context"));
     }
 }
+
+#[cfg(test)]
+#[path = "queue_context_tests.rs"]
+mod context_tests;

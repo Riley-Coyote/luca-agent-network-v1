@@ -64,6 +64,16 @@ impl RuntimeSessionEntry {
         self.last_used_ms = chrono::Utc::now().timestamp_millis();
     }
 
+    /// Record that this provider session itself produced the accepted reply
+    /// whose event-id digest is `event_id_digest`. It joins the same bounded
+    /// delivered list, because the session already holds those words: a later
+    /// turn's replay filter then leaves the reply out on that proof alone. Not
+    /// a turn, so `turn_count` is left as it is.
+    pub(crate) fn record_own_reply(&mut self, event_id_digest: String) {
+        append_bounded(&mut self.delivered_ids, std::iter::once(event_id_digest));
+        self.last_used_ms = chrono::Utc::now().timestamp_millis();
+    }
+
     /// Whether `event_id_digest` (sha256 hex of a conversation-context
     /// message's event id) was already delivered to this provider session
     /// on some earlier turn.

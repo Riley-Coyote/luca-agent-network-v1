@@ -137,6 +137,8 @@ buzz --format compact users get              # [{pubkey, display_name}]
 buzz --format compact feed get               # [{id, content, created_at}]
 ```
 
+These reads, like every relay command, need `BUZZ_PRIVATE_KEY`, which managed residents do not have. A managed resident does not run them: its recent conversation is already in its prompt, and if an earlier message it needs isn't there, it says so rather than guess.
+
 Write commands are unaffected. `--format json` (default) returns full fields.
 
 ## Communication Patterns
