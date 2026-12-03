@@ -193,9 +193,6 @@ type MessageComposerProps = {
     explicitMentionPubkeys?: string[],
   ) => Promise<void>;
   placeholder?: string;
-  /** Keep the placeholder showing while disabled, for a composer whose
-   *  placeholder says why it waits. */
-  placeholderWhenDisabled?: boolean;
   profiles?: UserProfileLookup;
   replyTarget?: {
     author: string;
@@ -236,7 +233,6 @@ function MessageComposerImpl({
   onPreparingMentionSendChange,
   onSend,
   placeholder,
-  placeholderWhenDisabled = false,
   profiles,
   replyTarget = null,
   mediaController,
@@ -490,7 +486,6 @@ function MessageComposerImpl({
 
   const richText = useRichTextEditor({
     placeholder: computedPlaceholder,
-    placeholderWhenReadOnly: placeholderWhenDisabled,
     editable: !disabled,
     mentionNames: mentions.knownNames,
     agentMentionNames: mentions.agentKnownNames,

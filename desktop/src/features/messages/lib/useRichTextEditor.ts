@@ -75,9 +75,6 @@ export type AutocompleteEdit = {
 
 export type RichTextEditorOptions = {
   placeholder?: string;
-  /** Keep the placeholder visible while the editor is read-only, so a
-   *  disabled composer can say why it waits. Off by default. */
-  placeholderWhenReadOnly?: boolean;
   onUpdate?: (info: { text: string; cursor: number }) => void;
   editable?: boolean;
   mentionNames?: string[];
@@ -202,7 +199,6 @@ const LinkPasteTrailingSpace = Extension.create({
  */
 export function useRichTextEditor({
   placeholder,
-  placeholderWhenReadOnly = false,
   onUpdate,
   editable = true,
   mentionNames,
@@ -240,8 +236,6 @@ export function useRichTextEditor({
 
   const placeholderRef = React.useRef(placeholder);
   placeholderRef.current = placeholder;
-  const placeholderWhenReadOnlyRef = React.useRef(placeholderWhenReadOnly);
-  placeholderWhenReadOnlyRef.current = placeholderWhenReadOnly;
 
   // Custom-emoji atom node wiring (config + src re-resolve). Kept in a sibling
   // hook so this file stays focused on generic editor setup.
@@ -471,13 +465,7 @@ export function useRichTextEditor({
         MentionHighlightExtension,
         customEmojiWiring.extension,
         Placeholder.configure({
-          // Read-only editors show no placeholder text unless the caller
-          // opted in (TipTap's own default, kept per editor through a ref).
-          showOnlyWhenEditable: false,
-          placeholder: ({ editor: current }) =>
-            current.isEditable || placeholderWhenReadOnlyRef.current
-              ? (placeholderRef.current ?? "Write a message…")
-              : "",
+          placeholder: () => placeholderRef.current ?? "Write a message…",
         }),
         Link.extend({
           inclusive() {

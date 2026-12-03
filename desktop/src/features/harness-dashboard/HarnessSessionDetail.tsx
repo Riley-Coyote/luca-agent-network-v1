@@ -91,7 +91,8 @@ export function HarnessSessionDetail({
   revision: number;
   canStart: boolean;
   targetFresh: boolean;
-  /** The session list couldn't be read: the composer says why it waits. */
+  /** The session list couldn't be read: the line under the composer says
+   *  why it waits. */
   listUnread?: boolean;
   sending: boolean;
   pending: readonly PendingManagedPermission[];
@@ -635,13 +636,8 @@ export function HarnessSessionDetail({
             draftKey={draftKey}
             fixedAudiencePubkeys={fixedAudience}
             placeholder={
-              newTask
-                ? "Describe your task…"
-                : listUnread
-                  ? `Can’t send until ${name}’s sessions are read again.`
-                  : "Message this session…"
+              newTask ? "Describe your task…" : "Message this session…"
             }
-            placeholderWhenDisabled={!newTask && listUnread}
             disabled={newTask ? !canStart || !folder : !canSend}
             isSending={sending}
             showTopBorder={false}
@@ -651,7 +647,9 @@ export function HarnessSessionDetail({
           <p className="hws-composer-note">
             {newTask
               ? "Send starts this task with normal native permissions."
-              : `Follow-ups stay in this session. Native approvals and stopping remain in ${name}.`}
+              : listUnread
+                ? `Can’t send until ${name}’s sessions are read again.`
+                : `Follow-ups stay in this session. Native approvals and stopping remain in ${name}.`}
           </p>
         </div>
       ) : !newTask && !exactSession?.canContinue ? (

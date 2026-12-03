@@ -964,10 +964,13 @@ test("the owner's screen: when the list read fails at the finish, the session he
   await expect(
     workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
   ).toHaveCount(0);
-  // The waiting composer says why it waits.
-  const placeholder = detail.locator(".hws-composer [data-placeholder]");
-  await expect(placeholder).toHaveAttribute(
-    "data-placeholder",
+  // The waiting composer stays, disabled, and the pane's own line under it
+  // says why it waits.
+  const composer = detail.getByTestId("message-composer");
+  await expect(composer).toBeVisible();
+  await expect(composer.locator("[contenteditable='false']")).toHaveCount(1);
+  const note = detail.locator(".hws-composer-note");
+  await expect(note).toHaveText(
     "Can’t send until Claude Code’s sessions are read again.",
   );
   await waitForAnimations(page);
@@ -991,10 +994,10 @@ test("the owner's screen: when the list read fails at the finish, the session he
       });
   }, OWNER_SESSION);
   await workspace.getByRole("button", { name: "Refresh sessions" }).click();
-  await expect(placeholder).toHaveAttribute(
-    "data-placeholder",
-    "Message this session…",
+  await expect(note).toHaveText(
+    "Follow-ups stay in this session. Native approvals and stopping remain in Claude Code.",
   );
+  await expect(composer.locator("[contenteditable='true']")).toHaveCount(1);
 });
 
 for (const how of ["saved", "renewed", "dropped"] as const) {
