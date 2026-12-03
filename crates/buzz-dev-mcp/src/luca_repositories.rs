@@ -931,7 +931,7 @@ impl LucaRepositoriesMcp {
 
     #[tool(
         name = "read_runtime_task_result",
-        description = "Read the private result of an already-completed Polyphonic runtime task for this exact resident and conversation. Use only when Polyphonic asks you to retry synthesis; this never reruns the provider task."
+        description = "Read the private result of an already-completed Polyphonic runtime task for this exact resident and conversation, at any time; this never reruns the provider task. The host also posts the result in this conversation in your name, so use this when you need the full text again or that message is not in your context."
     )]
     async fn read_runtime_task_result(
         &self,

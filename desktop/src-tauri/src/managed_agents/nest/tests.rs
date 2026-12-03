@@ -15,10 +15,12 @@ fn refreshed_nest_guidance_separates_brain_from_runtime_access() {
         "obey native approvals",
         "ask them with `propose_project`",
         "Never make a project or its chats any other way.",
+        "so they are for residents that hold their own key. A managed resident never runs them",
+        "A managed resident never polls: the host delivers new messages and task results into its context",
     ] {
         assert!(skill.contains(rule), "missing access rule: {rule}");
     }
-    assert_eq!(NEST_SKILL_VERSION, 11);
+    assert_eq!(NEST_SKILL_VERSION, 12);
 }
 
 #[test]
