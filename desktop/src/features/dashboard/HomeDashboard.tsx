@@ -240,6 +240,9 @@ export function HomeDashboard({
     <section
       className="pf-dashboard"
       data-testid="home-dashboard"
+      // Home's Overview with the switch on: its column and the bar's
+      // heading share one axis (WP-70, homeBase.css).
+      data-home-base={homeBase || undefined}
       data-luca-open={chat || paneLeaving || undefined}
       aria-label="Polyphonic Home"
     >

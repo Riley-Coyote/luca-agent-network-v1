@@ -73,6 +73,50 @@ function measure(key: string, value: unknown) {
 const sha = (file: string) =>
   createHash("sha256").update(readFileSync(file)).digest("hex");
 
+/** The release line: every base is kept from a build of it, and the answers
+ *  beside this spec are named for it. */
+const RELEASE = "df36e79d7";
+
+/** The commit of the build a base run is served from, as its runner names it
+ *  in HOME_BASE_COMMIT. Required: a base kept from the wrong build compares
+ *  a build with itself and passes (WP-70). */
+function servedCommit() {
+  const commit = process.env.HOME_BASE_COMMIT ?? "";
+  if (!/^[0-9a-f]{7,40}$/.test(commit))
+    throw new Error(
+      "A base run names the commit of the build it is served from in HOME_BASE_COMMIT.",
+    );
+  return commit;
+}
+
+/** Keeps a base in the proof folder, with the commit it was kept from. */
+function keepBase(key: string, value: unknown) {
+  measure(key, { commit: servedCommit(), value });
+}
+
+/** A base kept by `keepBase`. Fails when there is none, or when it was kept
+ *  from any build but one of `from`. */
+function readBase<T>(key: string, from = RELEASE): T {
+  const file = path.join(PROOF, `${key}.json`);
+  if (!existsSync(file))
+    throw new Error(
+      `No base at ${file}: keep it first from a build of ${from}.`,
+    );
+  const kept = JSON.parse(readFileSync(file, "utf8")) as {
+    commit?: string;
+    value?: T;
+  };
+  const commit = kept.commit ?? "";
+  if (
+    commit.length < 7 ||
+    !(commit.startsWith(from) || from.startsWith(commit))
+  )
+    throw new Error(
+      `${file} was kept from ${commit || "a build it does not name"}, not ${from}.`,
+    );
+  return kept.value as T;
+}
+
 const AGENTS = [
   {
     channelNames: ["general"],
@@ -474,6 +518,8 @@ type Boot = Lists & {
   }[];
   /** Pixels to a point (2 unless given; 3 for a close look). */
   scale?: number;
+  /** Motion as the person's Mac allows it (reduced unless given; WP-70). */
+  motion?: boolean;
   /** Keep when Home sets its own second (WP-68 round 4). */
   second?: boolean;
   waiting?: Record<string, unknown>;
@@ -491,6 +537,7 @@ async function boot(
     height = 800,
     hold,
     mode = "dark",
+    motion = false,
     name,
     never,
     profiles,
@@ -505,7 +552,7 @@ async function boot(
   const context = await browser.newContext({
     colorScheme: mode,
     deviceScaleFactor: scale,
-    reducedMotion: "reduce",
+    reducedMotion: motion ? "no-preference" : "reduce",
     viewport: { width, height },
   });
   await context.clock.install({ time: CLOCK });
@@ -3046,8 +3093,9 @@ for (const [width, height] of [
   });
 
 /** WP-68: how often the chat renders. Run with HOME_BASE_RENDERS=before
- *  against the build before the lists could say where they stand, then with
- *  HOME_BASE_RENDERS=after against this one, which compares. */
+ *  against a build of the release (HOME_BASE_COMMIT naming it), then with
+ *  HOME_BASE_RENDERS=after against this one, which compares and fails
+ *  without that base. */
 const RENDERS = process.env.HOME_BASE_RENDERS;
 
 /** Counts every React commit, those in which any component rendered
@@ -3150,10 +3198,12 @@ test("WP-68: the chat renders no more often than before", async ({
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`renders-${RENDERS}`, runs);
-  const beforeFile = path.join(PROOF, "renders-before.json");
-  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  if (RENDERS !== "after") {
+    keepBase("renders-before", runs);
+    return;
+  }
+  measure("renders-after", runs);
+  const before = readBase<typeof runs>("renders-before");
   // Counted from the chat open to both answers settled (WP-69 round 2): what
   // the app does before the chat opens follows the order its first reads
   // answer in, and moves the total by 11 on either build (12102 or 12113,
@@ -3215,10 +3265,12 @@ test("WP-69: with Home's switch on, the chat renders no more often than before",
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`renders-on-${RENDERS}`, runs);
-  const beforeFile = path.join(PROOF, "renders-on-before.json");
-  if (RENDERS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
+  if (RENDERS !== "after") {
+    keepBase("renders-on-before", runs);
+    return;
+  }
+  measure("renders-on-after", runs);
+  const before = readBase<typeof runs>("renders-on-before");
   // What the steps cost, the pointer moving included: from the chat drawn to
   // both answered. The totals are kept beside them (renders-on-*.json); a
   // component drawn once as the app starts is counted there, not here.
@@ -3232,7 +3284,7 @@ test("WP-69: with Home's switch on, the chat renders no more often than before",
       .toBeLessThanOrEqual(middle(before, key));
 });
 
-test("WP-69: with the switch off nothing of it runs: no listener more than the release line's, nothing written", async ({
+test("WP-69: with the switch off nothing of it runs: every listener on the window and the document is the release line's on Home's page and in a chat, but the differences named here, Try again is never sent, and nothing is written", async ({
   browser,
 }) => {
   const context = await browser.newContext({
@@ -3241,43 +3293,100 @@ test("WP-69: with the switch off nothing of it runs: no listener more than the r
   });
   await context.clock.install({ time: CLOCK });
   const page = await context.newPage();
-  // Every listener on the window or the document, by its kind: how many
-  // are there at the end (added less removed). How many were ever added
-  // follows the timing of effects, so it is kept but not compared.
-  await page.addInitScript(() => {
+  // Every listener on the window or the document, of every kind: how many
+  // are held at the end. How many were ever added
+  // follows the timing of effects, so it is kept but not compared. And every
+  // time Home's Try again for permissions is sent, on anything.
+  await page.addInitScript((readAgain: string) => {
     const added: Record<string, number> = {};
-    const held: Record<string, number> = {};
-    Object.assign(window, { __ADDED__: added, __HELD__: held });
+    // Held: each listener once per kind and capture, as the browser keeps
+    // them; a removal of one never added changes nothing, and one added
+    // `once` is not held (it goes when it is heard).
+    const listening = new Map<string, Map<unknown, Set<boolean>>>();
+    const sent: Record<string, number> = { [readAgain]: 0 };
+    const heldNow = () =>
+      Object.fromEntries(
+        [...listening].map(([key, listeners]) => [
+          key,
+          [...listeners.values()].reduce((sum, set) => sum + set.size, 0),
+        ]),
+      );
+    Object.assign(window, {
+      __ADDED__: added,
+      __HELD__: heldNow,
+      __SENT__: sent,
+    });
     const name = (target: EventTarget, type: string) =>
       target === window
         ? `window ${type}`
         : target === document
           ? `document ${type}`
           : null;
+    const capture = (options: unknown) =>
+      typeof options === "boolean"
+        ? options
+        : Boolean((options as { capture?: boolean } | undefined)?.capture);
+    const forget = (key: string, listener: unknown, captured: boolean) => {
+      listening.get(key)?.get(listener)?.delete(captured);
+    };
     const add = EventTarget.prototype.addEventListener;
     const remove = EventTarget.prototype.removeEventListener;
+    const dispatch = EventTarget.prototype.dispatchEvent;
     EventTarget.prototype.addEventListener = function (
       this: EventTarget,
       type: string,
-      ...rest: unknown[]
+      listener: unknown,
+      options?: unknown,
     ) {
       const key = name(this, type);
-      if (key) {
+      if (key && listener) {
         added[key] = (added[key] ?? 0) + 1;
-        held[key] = (held[key] ?? 0) + 1;
+        const settings = (typeof options === "object" ? options : {}) as {
+          once?: boolean;
+          signal?: AbortSignal;
+        };
+        if (!settings?.once && !settings?.signal?.aborted) {
+          const captured = capture(options);
+          const listeners = listening.get(key) ?? new Map();
+          listening.set(key, listeners);
+          const set = listeners.get(listener) ?? new Set<boolean>();
+          listeners.set(listener, set);
+          set.add(captured);
+          settings?.signal?.addEventListener("abort", () =>
+            forget(key, listener, captured),
+          );
+        }
       }
-      return (add as (...all: unknown[]) => void).call(this, type, ...rest);
+      return (add as (...all: unknown[]) => void).call(
+        this,
+        type,
+        listener,
+        options,
+      );
     } as typeof EventTarget.prototype.addEventListener;
     EventTarget.prototype.removeEventListener = function (
       this: EventTarget,
       type: string,
-      ...rest: unknown[]
+      listener: unknown,
+      options?: unknown,
     ) {
       const key = name(this, type);
-      if (key) held[key] = (held[key] ?? 0) - 1;
-      return (remove as (...all: unknown[]) => void).call(this, type, ...rest);
+      if (key) forget(key, listener, capture(options));
+      return (remove as (...all: unknown[]) => void).call(
+        this,
+        type,
+        listener,
+        options,
+      );
     } as typeof EventTarget.prototype.removeEventListener;
-  });
+    EventTarget.prototype.dispatchEvent = function (
+      this: EventTarget,
+      event: Event,
+    ) {
+      if (event.type === readAgain) sent[readAgain] += 1;
+      return dispatch.call(this, event);
+    };
+  }, READ_AGAIN);
   await installMockBridge(page, {
     managedAgents: AGENTS.map((agent) => ({ ...agent })),
     ...WAITING,
@@ -3299,49 +3408,111 @@ test("WP-69: with the switch off nothing of it runs: no listener more than the r
     timeout: 30_000,
   });
   await page.waitForTimeout(1500);
+  const counts = () =>
+    page.evaluate(() => {
+      const mine = window as Window & {
+        __ADDED__?: Record<string, number>;
+        __HELD__?: () => Record<string, number>;
+        __SENT__?: Record<string, number>;
+      };
+      return {
+        added: { ...mine.__ADDED__ },
+        held: mine.__HELD__?.() ?? {},
+        kept: Object.keys(localStorage).filter((key) =>
+          key.startsWith("polyphonic-home-away"),
+        ),
+        sent: { ...mine.__SENT__ },
+      };
+    });
   await input(page);
   await goTo(page, `/channels/${GENERAL}`);
   await page.waitForTimeout(1500);
   await idle(page, 12);
+  const inChat = await counts();
   await input(page);
   await goTo(page, "/dashboard");
   await page.waitForTimeout(1500);
-  const seen = await page.evaluate(() => ({
-    added: (window as Window & { __ADDED__?: Record<string, number> })
-      .__ADDED__,
-    held: (window as Window & { __HELD__?: Record<string, number> }).__HELD__,
-    kept: Object.keys(localStorage).filter((key) =>
-      key.startsWith("polyphonic-home-away"),
-    ),
-  }));
+  const seen = await counts();
   await context.close();
-  const kinds = [
-    "window pointerdown",
-    "window pointermove",
-    "window keydown",
-    "window wheel",
-    "window storage",
-    "window focus",
-    "document visibilitychange",
-  ];
-  const of = (counts: Record<string, number> | undefined) =>
-    Object.fromEntries(kinds.map((kind) => [kind, counts?.[kind] ?? 0]));
-  const ours = { added: of(seen.added), held: of(seen.held) };
+  // Every kind held at each place, Home's page (after a chat and back) and
+  // the chat; a kind none of are held is left out, as one never added is.
+  const of = (counts: Held) =>
+    Object.fromEntries(
+      Object.entries(counts)
+        .filter(([, count]) => count !== 0)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    );
+  const ours = { chat: of(inChat.held), home: of(seen.held) };
+  // Recording them again: see RELEASE_ANSWERS; this record's `value` goes
+  // in that file under `listeners`.
   if (BASE_PHASE) {
-    measure("switch-off-listeners-base", ours);
+    keepBase("switch-off-listeners-base", ours);
     return;
   }
-  const baseFile = path.join(PROOF, "switch-off-listeners-base.json");
-  const base = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : null;
-  measure("switch-off-listeners", { base, kept: seen.kept, ours });
+  const release = releaseAnswers().listeners;
+  if (!release?.home || !release.chat)
+    throw new Error(
+      `The release's listeners are missing from home-base-real.answers-${RELEASE}.json.`,
+    );
+  // The only differences from the release, each by name, count and reason.
+  const expected = {
+    // HomeDashboard.tsx reads Home's switch (useHomeBaseEnabled), and the
+    // feature store's subscribe (shared/features/useFeatureEnabled.ts) holds
+    // one window "storage" listener per reader. It goes when Home's page
+    // goes, so a chat holds the release's.
+    home: {
+      ...release.home,
+      "window storage": (release.home["window storage"] ?? 0) + 1,
+      [`window ${READ_AGAIN}`]: 4,
+    },
+    // Each reader of the permissions list waits for Home's Try again
+    // (features/agents/useManagedPermissions.ts, WP-68 round 3): four
+    // readers, on Home's page and in a chat, none on the release. They do
+    // nothing unless the event is sent, and with the switch absent it is
+    // never sent (below).
+    chat: { ...release.chat, [`window ${READ_AGAIN}`]: 4 },
+  };
+  const differs = (place: "chat" | "home") =>
+    [
+      ...new Set([
+        ...Object.keys(ours[place]),
+        ...Object.keys(release[place] ?? {}),
+      ]),
+    ]
+      .filter((kind) => ours[place][kind] !== release[place]?.[kind])
+      .map((kind) => ({
+        kind,
+        ours: ours[place][kind] ?? 0,
+        release: release[place]?.[kind] ?? 0,
+      }));
+  measure("switch-off-listeners", {
+    added: { chat: of(inChat.added), home: of(seen.added) },
+    compared: {
+      chat: Object.keys(ours.chat).length,
+      home: Object.keys(ours.home).length,
+    },
+    differs: { chat: differs("chat"), home: differs("home") },
+    kept: [...inChat.kept, ...seen.kept],
+    ours,
+    release,
+    sent: seen.sent,
+  });
+  expect(inChat.kept).toEqual([]);
   expect(seen.kept).toEqual([]);
-  if (base?.held) expect(ours.held).toEqual(base.held);
+  expect(ours.home).toEqual(of(expected.home));
+  expect(ours.chat).toEqual(of(expected.chat));
+  // With the switch absent, Home's Try again is never sent.
+  expect(seen.sent[READ_AGAIN]).toBe(0);
 });
 
-/** Run once against the release line's build with HOME_BASE_PHASE=base (it
- *  keeps what it sees), then against this build, which compares. */
+/** The event Home's Try again sends to every reader of the permissions
+ *  list (features/agents/useManagedPermissions.ts). */
+const READ_AGAIN = "luca:managed-permissions-read-again";
+
+/** Run once against a build of the release with HOME_BASE_PHASE=base and
+ *  HOME_BASE_COMMIT naming it (it keeps what it sees, with that commit), then
+ *  against this build, which compares, and fails when the base is missing or
+ *  was kept from another build. */
 const BASE_PHASE = process.env.HOME_BASE_PHASE === "base";
 
 /** The app with Home's switch off, as the release line has it (the shell's
@@ -3356,20 +3527,26 @@ async function bootOff(
     count = false,
     lists,
     on = false,
+    scale = 2,
+    size = { width: 1280, height: 800 },
     waiting = WAITING,
   }: {
     count?: boolean;
     lists?: Lists;
     /** Home's switch on (WP-69: the chat's renders with it on). */
     on?: boolean;
+    /** Pixels to a point (2 unless given; WP-70). */
+    scale?: number;
+    /** The window, if not 1280 by 800 (WP-70). */
+    size?: { width: number; height: number };
     waiting?: object;
   } = {},
 ) {
   const context = await browser.newContext({
     colorScheme: "dark",
-    deviceScaleFactor: 2,
+    deviceScaleFactor: scale,
     reducedMotion: "reduce",
-    viewport: { width: 1280, height: 800 },
+    viewport: size,
   });
   await context.clock.install({ time: CLOCK });
   const page = await context.newPage();
@@ -3575,14 +3752,11 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
     expect(errors, view.name).toEqual([]);
     await context.close();
   }
-  const baseFile = path.join(PROOF, "switch-off-base.json");
   if (BASE_PHASE) {
-    measure("switch-off-base", seen);
+    keepBase("switch-off-base", seen);
     return;
   }
-  const base: typeof seen = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : {};
+  const base = readBase<typeof seen>("switch-off-base");
   // A chat draws its day label in the list or floating over it, by timing,
   // and the release line's build does both: that label's place in the text
   // is set aside (its count is kept), and so are the blank lines around it.
@@ -3607,7 +3781,7 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
   );
   measure("switch-off", { result, seen });
   for (const { name } of views) {
-    if (!base[name]) continue;
+    expect(base[name], `${name} was kept from the release`).toBeTruthy();
     expect
       .soft(textOf(name, seen[name]?.text), `${name} text`)
       .toBe(textOf(name, base[name]?.text));
@@ -3617,9 +3791,9 @@ test("switch off: the rail, a chat with its task card, Home and Needs you are th
   }
 });
 
-/** Run once against the build before a round with HOME_BASE_PHASE=base, then
- *  against this one (WP-69 round 4: the signed record's key moved into the
- *  hook's own file). */
+/** Kept from a build of the release with HOME_BASE_PHASE=base, then compared
+ *  on this one (WP-69 round 4: the signed record's key moved into the hook's
+ *  own file). */
 test("switch off: All activity, its words and its picture, as before the round", async ({
   browser,
 }) => {
@@ -3681,25 +3855,18 @@ test("switch off: All activity, its words and its picture, as before the round",
   expect(errors).toEqual([]);
   await context.close();
   if (BASE_PHASE) {
-    measure("all-activity-off-base", seen);
+    keepBase("all-activity-off-base", seen);
     return;
   }
-  const baseFile = path.join(PROOF, "all-activity-off-base.json");
-  const base: typeof seen | null = existsSync(baseFile)
-    ? JSON.parse(readFileSync(baseFile, "utf8"))
-    : null;
+  const base = readBase<typeof seen>("all-activity-off-base");
   measure("all-activity-off", {
-    compared: Boolean(base),
-    labels: base
-      ? JSON.stringify(seen.labels) === JSON.stringify(base.labels)
-      : null,
-    picture: base ? seen.picture === base.picture : null,
-    text: base ? seen.text === base.text : null,
+    labels: JSON.stringify(seen.labels) === JSON.stringify(base.labels),
+    picture: seen.picture === base.picture,
+    text: seen.text === base.text,
   });
-  expect(base, "the base was kept first").toBeTruthy();
-  expect(seen.text).toBe(base?.text);
-  expect(seen.labels).toEqual(base?.labels);
-  expect(seen.picture).toBe(base?.picture);
+  expect(seen.text).toBe(base.text);
+  expect(seen.labels).toEqual(base.labels);
+  expect(seen.picture).toBe(base.picture);
 });
 
 /** WP-68 round 3: the count Home's sentence gives, or null while it gives
@@ -3858,8 +4025,9 @@ test("WP-68 round 3: an answer while Home reads a list again: Home and the rail 
 });
 
 /** WP-68 round 3: how each reader reads the lists while nobody presses Try
- *  again. Run with HOME_BASE_READS=before against the build before, then with
- *  HOME_BASE_READS=after against this one, which compares. */
+ *  again. Run with HOME_BASE_READS=before against a build of the release
+ *  (HOME_BASE_COMMIT naming it), then with HOME_BASE_READS=after against this
+ *  one, which compares and fails without that base. */
 const READS = process.env.HOME_BASE_READS;
 
 /** The reads of the lists of asks and of tasks, by command, as the mock
@@ -3949,11 +4117,12 @@ test("WP-68 round 3: while nobody presses Try again, every reader reads as often
     expect(errors).toEqual([]);
     await context.close();
   }
-  measure(`reads-${READS}`, runs);
-  const beforeFile = path.join(PROOF, "reads-before.json");
-  if (READS !== "after" || !existsSync(beforeFile)) return;
-  const before: typeof runs = JSON.parse(readFileSync(beforeFile, "utf8"));
-  expect(runs).toEqual(before);
+  if (READS !== "after") {
+    keepBase("reads-before", runs);
+    return;
+  }
+  measure("reads-after", runs);
+  expect(runs).toEqual(readBase<typeof runs>("reads-before"));
 });
 
 /** The commands an answer sent: every one the mock logged from `from` on,
@@ -4009,16 +4178,29 @@ const miniChatRoom = (page: Page) =>
     return null;
   });
 
-/** What the release line's build sent for the answers below, kept beside
- *  this spec and named for the commit it came from (WP-68 round 4), so the
- *  test needs nothing saved before it runs. When the release line moves,
- *  record them again: run this test with HOME_BASE_PHASE=base against the
- *  new line's build, put the record it keeps (proof/answers-base.json) in
- *  this file's place, and name the file for the new commit. */
+/** What the release line's build sent for the answers below, and the
+ *  listeners it holds on Home's page and in a chat (`listeners`, WP-70),
+ *  kept beside this spec and named for the commit they came from (WP-68
+ *  round 4), so neither test needs anything saved before it runs. When the
+ *  release line moves, record them again: run both tests with
+ *  HOME_BASE_PHASE=base and HOME_BASE_COMMIT against the new line's build,
+ *  put the `value` of each record they keep (proof/answers-base.json,
+ *  proof/switch-off-listeners-base.json) in this file, change RELEASE, and
+ *  name the file for the new commit. */
 const RELEASE_ANSWERS = new URL(
-  "./home-base-real.answers-df36e79d7.json",
+  `./home-base-real.answers-${RELEASE}.json`,
   import.meta.url,
 );
+
+type Held = Record<string, number>;
+
+/** The release's answers file; reading it fails when it is missing. */
+function releaseAnswers() {
+  return JSON.parse(readFileSync(RELEASE_ANSWERS, "utf8")) as Record<
+    string,
+    unknown
+  > & { listeners?: { chat?: Held; home?: Held } };
+}
 
 test("switch off: an answer from Needs you, a chat's cards and the mini chat sends the release line's commands", async ({
   browser,
@@ -4103,11 +4285,16 @@ test("switch off: an answer from Needs you, a chat's cards and the mini chat sen
   }
   // Recording them again: see RELEASE_ANSWERS.
   if (BASE_PHASE) {
-    measure("answers-base", seen);
+    keepBase("answers-base", seen);
     return;
   }
   measure("answers", seen);
-  expect(seen).toEqual(JSON.parse(readFileSync(RELEASE_ANSWERS, "utf8")));
+  const release = releaseAnswers();
+  expect(seen).toEqual({
+    chat: release.chat,
+    "mini-chat": release["mini-chat"],
+    "needs-you": release["needs-you"],
+  });
 });
 
 /** WP-68 round 3: the second listener each of two lists of asks waits for
@@ -6343,6 +6530,729 @@ test("WP-69 round 6: the still: Home with Where you left off's line showing (128
     ),
   );
   expect(errors).toEqual([]);
+  await context.close();
+});
+
+/* ── WP-70: Home takes the middle of the page ─────────────────────────── */
+
+/** The windows WP-70 is judged at, widest first: Riley's own window, then
+ *  three more. */
+const WP70_SIZES = [
+  [3900, 1243],
+  [2560, 1200],
+  [1600, 1000],
+  [1280, 800],
+] as const;
+
+/** Which build a WP-70 comparison is keeping pictures from: `before` (a
+ *  build of 6fdba7989), `release` (a build of the release), or none, this
+ *  build, which compares against what they kept. A phase's run names its
+ *  build's commit in HOME_BASE_COMMIT, and a picture kept from any other
+ *  build is refused. */
+const WP70_PHASE = process.env.WP70_PHASE ?? "";
+const WP70_FROM: Record<string, string> = {
+  before: "6fdba7989",
+  release: RELEASE,
+};
+
+/** Where Home's column, the bar's message box and the bar's heading sit, and
+ *  whether anything scrolls sideways (WP-70). Text edges are the text's own,
+ *  from a range over it. */
+const wp70Geometry = (page: Page) =>
+  page.evaluate(() => {
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const rect = (el: Element | null | undefined) => {
+      const r = el?.getBoundingClientRect();
+      return r
+        ? {
+            centre: round(r.left + r.width / 2),
+            left: round(r.left),
+            right: round(r.right),
+            width: round(r.width),
+          }
+        : null;
+    };
+    const text = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const r = range.getBoundingClientRect();
+      return { left: round(r.left), right: round(r.right) };
+    };
+    const scroll = document.querySelector<HTMLElement>(".pf-home-scroll");
+    const heading = document.querySelector(".pf-home-dock-heading");
+    const doc = document.documentElement;
+    return {
+      box: rect(
+        document.querySelector(
+          ".pf-home-composer [data-testid='message-composer']",
+        ),
+      ),
+      change: text(
+        document.querySelector(".pf-home-base-headline > .pf-home-base-quiet"),
+      ),
+      column: rect(document.querySelector(".pf-home-base")),
+      day: text(document.querySelector(".pf-home-base-day")),
+      luca: text(heading?.querySelector(":scope > span")),
+      main: rect(document.querySelector(".pf-home-main")),
+      open: text(heading?.querySelector(":scope > button")),
+      pane: rect(document.querySelector(".pf-home-luca")),
+      scroll: scroll
+        ? {
+            ...rect(scroll),
+            clientWidth: scroll.clientWidth,
+            scrollWidth: scroll.scrollWidth,
+          }
+        : null,
+      sideways: {
+        page: doc.scrollWidth > doc.clientWidth,
+        body: document.body.scrollWidth > document.body.clientWidth,
+        scroll: scroll ? scroll.scrollWidth > scroll.clientWidth : null,
+      },
+    };
+  });
+
+/** Home on its quick day: three places, Earlier, the On this Mac line. */
+async function wp70QuickDay(page: Page) {
+  await settle(page);
+  await expect(page.locator("[data-place='session']").first()).toBeVisible();
+  await expect(page.locator(".pf-home-base-mac").first()).toBeVisible();
+  await page.mouse.move(1, 1);
+  await waitForAnimations(page);
+  await page.waitForTimeout(300);
+}
+
+/** A picture kept for a WP-70 comparison, by this build's phase, with the
+ *  agents' growing marks masked (they grow afresh each time). */
+async function wp70Keep(
+  page: Page,
+  name: string,
+  target?: Locator,
+  also: Locator[] = [],
+) {
+  const mask = [...also];
+  for (const canvas of await page.locator("canvas").all()) {
+    const box = await canvas.boundingBox();
+    if (box && box.width < 200 && box.height < 200) mask.push(canvas);
+  }
+  const file = path.join(PROOF, `wp70-${name}-${WP70_PHASE || "ours"}.png`);
+  mkdirSync(PROOF, { recursive: true });
+  const options = {
+    animations: "disabled" as const,
+    caret: "hide" as const,
+    mask,
+    path: file,
+  };
+  if (target) await target.screenshot(options);
+  else await page.screenshot(options);
+  const masks = [];
+  for (const canvas of mask) {
+    const box = await canvas.boundingBox();
+    if (box) masks.push([box.x, box.y, box.x + box.width, box.y + box.height]);
+  }
+  if (WP70_PHASE)
+    keepBase(`wp70-${name}-${WP70_PHASE}`, { masks, picture: sha(file) });
+  return { file, masks };
+}
+
+/** How many pixels of this build's picture differ from the one kept from
+ *  `phase`, counted in the page, and where, by 40-pixel cell. Fails when
+ *  either picture is missing, or the kept one is not from `phase`'s build. */
+async function wp70Differ(page: Page, name: string, phase: string) {
+  const theirs = path.join(PROOF, `wp70-${name}-${phase}.png`);
+  const ours = path.join(PROOF, `wp70-${name}-ours.png`);
+  const kept = readBase<{ picture: string }>(
+    `wp70-${name}-${phase}`,
+    WP70_FROM[phase],
+  );
+  if (!existsSync(theirs) || sha(theirs) !== kept.picture)
+    throw new Error(`${theirs} is not the picture kept from ${phase}.`);
+  if (!existsSync(ours)) throw new Error(`${ours} was not kept.`);
+  if (sha(theirs) === sha(ours)) return { differing: 0, same: true };
+  return page.evaluate(
+    async ({ a, b }) => {
+      const load = async (src: string) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const pen = canvas.getContext("2d") as CanvasRenderingContext2D;
+        pen.drawImage(image, 0, 0);
+        return pen.getImageData(0, 0, canvas.width, canvas.height);
+      };
+      const [x, y] = await Promise.all([load(a), load(b)]);
+      if (x.width !== y.width || x.height !== y.height)
+        return {
+          differing: -1,
+          same: false,
+          sizes: [
+            [x.width, x.height],
+            [y.width, y.height],
+          ],
+        };
+      let differing = 0;
+      const cells = new Map<string, number[]>();
+      for (let k = 0; k < x.data.length; k += 4)
+        if (
+          x.data[k] !== y.data[k] ||
+          x.data[k + 1] !== y.data[k + 1] ||
+          x.data[k + 2] !== y.data[k + 2] ||
+          x.data[k + 3] !== y.data[k + 3]
+        ) {
+          differing += 1;
+          const px = (k / 4) % x.width;
+          const py = Math.floor(k / 4 / x.width);
+          const key = `${Math.floor(px / 40)},${Math.floor(py / 40)}`;
+          const cell = cells.get(key) ?? [0, px, py, px, py];
+          cell[0] += 1;
+          cell[1] = Math.min(cell[1], px);
+          cell[2] = Math.min(cell[2], py);
+          cell[3] = Math.max(cell[3], px);
+          cell[4] = Math.max(cell[4], py);
+          cells.set(key, cell);
+        }
+      // Each cell's count and the box its differing pixels lie in.
+      const where = [...cells.values()].map(([count, ...box]) => ({
+        box,
+        count,
+      }));
+      return { differing, same: false, where };
+    },
+    {
+      a: `data:image/png;base64,${readFileSync(theirs).toString("base64")}`,
+      b: `data:image/png;base64,${readFileSync(ours).toString("base64")}`,
+    },
+  );
+}
+
+test("WP-70: one axis and one measure at four widths: the column and the message box share a centre, the bar's heading takes the column's two text edges", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const seen: Record<string, unknown> = {};
+  for (const [width, height] of WP70_SIZES) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    const at = await wp70Geometry(page);
+    seen[`${width}x${height}`] = at;
+    if (width === 3900 || width === 1280)
+      await still(page, path.join(SHOTS, `wp70-${width}-dark.png`));
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("wp70-one-axis", seen);
+  for (const [width, height] of WP70_SIZES) {
+    const at = seen[`${width}x${height}`] as Awaited<
+      ReturnType<typeof wp70Geometry>
+    >;
+    const column = at.column ?? { centre: 0, left: 0, right: 0, width: 0 };
+    expect(Math.abs(column.centre - (at.box?.centre ?? 0))).toBeLessThanOrEqual(
+      0.5,
+    );
+    expect(column.width).toBe(720);
+    expect(
+      Math.abs((at.luca?.left ?? 0) - (at.day?.left ?? 0)),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs((at.open?.right ?? 0) - (at.change?.right ?? 0)),
+    ).toBeLessThanOrEqual(0.5);
+    expect(at.sideways).toEqual({ body: false, page: false, scroll: false });
+  }
+  // The same window in light, for the file.
+  const { context, page } = await boot(browser, {
+    height: 1243,
+    mode: "light",
+    scale: 1,
+    width: 3900,
+  });
+  await wp70QuickDay(page);
+  await still(page, path.join(SHOTS, "wp70-3900-light.png"));
+  await context.close();
+});
+
+test("WP-70: from 760 to 1400 wide, the column comes to the middle without a jump", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 800,
+    scale: 1,
+    width: 760,
+  });
+  await wp70QuickDay(page);
+  const steps: Array<{
+    width: number;
+    column: number;
+    luca: number | null;
+    box: number | null;
+    scroll: number;
+    sideways: unknown;
+  }> = [];
+  for (let width = 760; width <= 1400; width += 20) {
+    await page.setViewportSize({ height: 800, width });
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    const at = await wp70Geometry(page);
+    steps.push({
+      box: at.box?.centre ?? null,
+      column: at.column?.left ?? 0,
+      luca: at.luca?.left ?? null,
+      scroll: at.scroll?.left ?? 0,
+      sideways: at.sideways,
+      width,
+    });
+  }
+  // How far the column's left edge moves each step on the page, and how far
+  // within its scroll area: the shell moves the scroll area itself (the
+  // chats rail comes in at 780, and the shell's own edges step at 820 and
+  // 1320), which Home does not decide; Home decides where in that area the
+  // column sits.
+  const moves = steps
+    .slice(1)
+    .map((step, index) => Math.abs(step.column - steps[index].column));
+  const within = steps
+    .slice(1)
+    .map((step, index) =>
+      Math.abs(
+        step.column - step.scroll - (steps[index].column - steps[index].scroll),
+      ),
+    );
+  measure("wp70-no-jump", {
+    largest: Math.max(...moves),
+    largestWithin: Math.max(...within),
+    moves,
+    steps,
+    within,
+  });
+  expect(Math.max(...within)).toBeLessThanOrEqual(10);
+  for (const step of steps)
+    expect(step.sideways, `${step.width}`).toEqual({
+      body: false,
+      page: false,
+      scroll: false,
+    });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70: narrow windows, All work and Usage, and Luca's pane are as before, and with the pane open the column takes the middle of the room left", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE === "release", "kept from 6fdba7989 and this build");
+  const results: Record<string, unknown> = {};
+  const compare = async (page: Page, name: string) => {
+    if (WP70_PHASE) return;
+    results[name] = await wp70Differ(page, name, "before");
+  };
+  // Narrow: no room on both sides of the column.
+  for (const [width, height] of [
+    [760, 800],
+    [390, 844],
+  ] as const) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    await wp70Keep(page, `narrow-${width}`);
+    if (!WP70_PHASE) results[`geometry-${width}`] = await wp70Geometry(page);
+    await compare(page, `narrow-${width}`);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  // All work and Usage, and Luca's pane, at 1280 and at Riley's window.
+  for (const [width, height] of [
+    [1280, 800],
+    [3900, 1243],
+  ] as const) {
+    const { context, errors, page } = await boot(browser, {
+      height,
+      scale: 1,
+      width,
+    });
+    await wp70QuickDay(page);
+    const tabs = page.getByRole("navigation", { name: "Home sections" });
+    for (const [tab, name] of [
+      ["All work", "work"],
+      ["Usage", "usage"],
+    ] as const) {
+      await tabs.getByRole("button", { name: tab }).click();
+      await expect(page.getByTestId("home-base")).toHaveCount(0);
+      await page.mouse.move(1, 1);
+      await waitForAnimations(page);
+      await page.waitForTimeout(300);
+      await wp70Keep(page, `${name}-${width}`);
+      await compare(page, `${name}-${width}`);
+    }
+    await tabs.getByRole("button", { name: "Overview" }).click();
+    await expect(page.getByTestId("home-base")).toBeVisible();
+    await page.getByRole("button", { name: "Open conversation" }).click();
+    const pane = page.locator(".pf-home-luca");
+    await expect(pane).toBeVisible();
+    await page.mouse.move(1, 1);
+    await waitForAnimations(page);
+    await page.waitForTimeout(300);
+    await wp70Keep(page, `pane-${width}`, pane);
+    await compare(page, `pane-${width}`);
+    if (!WP70_PHASE) {
+      const at = await wp70Geometry(page);
+      const room = {
+        centre:
+          Math.round(
+            (((at.main?.left ?? 0) + (at.pane?.left ?? 0)) / 2) * 100,
+          ) / 100,
+        left: at.main?.left ?? 0,
+        right: at.pane?.left ?? 0,
+      };
+      results[`pane-open-${width}`] = { at, room };
+      expect(
+        Math.abs((at.column?.centre ?? 0) - room.centre),
+      ).toBeLessThanOrEqual(0.5);
+      expect(at.sideways).toEqual({ body: false, page: false, scroll: false });
+      if (width === 3900)
+        await still(page, path.join(SHOTS, "wp70-3900-pane-dark.png"));
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  if (WP70_PHASE) return;
+  measure("wp70-as-before", results);
+  for (const name of [
+    "narrow-760",
+    "narrow-390",
+    "work-1280",
+    "usage-1280",
+    "pane-1280",
+    "work-3900",
+    "usage-3900",
+    "pane-3900",
+  ])
+    expect(results[name], name).toEqual(
+      expect.objectContaining({ differing: 0 }),
+    );
+});
+
+test("WP-70: Home with the switch absent, at Riley's window, is the release's", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE === "before", "kept from the release and this build");
+  const { context, errors, page } = await bootOff(
+    browser,
+    "/dashboard",
+    (page) => expect(page.getByTestId("home-dashboard")).toBeVisible(),
+    { scale: 1, size: { height: 1243, width: 3900 } },
+  );
+  await expect(page.getByTestId("home-base")).toHaveCount(0);
+  // Masked as the ten switch-off views are: each agent's growing mark. And
+  // here only, the Today chart by its own box: at 3900×1243 it differs
+  // between runs of one build, on either build (the builder saw two release
+  // runs differ by 210 pixels inside it; the independent check saw three
+  // release runs identical and two runs of this build differ by 348), and a
+  // run of this build identical to the release's exists.
+  const chart = page.locator(".pf-home-timeline");
+  await expect(chart).toBeVisible();
+  const { masks } = await wp70Keep(page, "absent-3900", undefined, [chart]);
+  const result = WP70_PHASE
+    ? null
+    : await wp70Differ(page, "absent-3900", "release");
+  expect(errors).toEqual([]);
+  await context.close();
+  if (WP70_PHASE) return;
+  // What differs outside the masks (inside them both pictures are the
+  // mask's own colour).
+  expect(
+    result?.differing,
+    "the two pictures are one size",
+  ).toBeGreaterThanOrEqual(0);
+  const where = (result && "where" in result ? result.where : []) as Array<{
+    box: number[];
+    count: number;
+  }>;
+  const outside = where.filter(
+    ({ box: [left, top, right, bottom] }) =>
+      !masks.some(
+        ([x0, y0, x1, y1]) =>
+          left >= x0 && right <= x1 && top >= y0 && bottom <= y1,
+      ),
+  );
+  measure("wp70-absent", { masks, outside, result });
+  expect(outside).toEqual([]);
+});
+
+test("WP-70: Luca's pane opening with motion: where the column is, frame by frame", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 1000,
+    motion: true,
+    scale: 1,
+    width: 1600,
+  });
+  await wp70QuickDay(page);
+  // Each frame for 600 ms from the press: the pane's width, the room left of
+  // it, and the column's centre.
+  await page.evaluate(() => {
+    const frames: Array<{
+      at: number;
+      column: number;
+      pane: number;
+      room: number;
+    }> = [];
+    (window as Window & { __WP70_FRAMES__?: unknown }).__WP70_FRAMES__ = frames;
+    const start = performance.now();
+    const tick = () => {
+      const column = document
+        .querySelector(".pf-home-base")
+        ?.getBoundingClientRect();
+      const main = document
+        .querySelector(".pf-home-main")
+        ?.getBoundingClientRect();
+      const pane = document
+        .querySelector(".pf-home-luca")
+        ?.getBoundingClientRect();
+      if (column && main)
+        frames.push({
+          at: Math.round(performance.now() - start),
+          column: Math.round((column.left + column.width / 2) * 100) / 100,
+          pane: Math.round((pane?.width ?? 0) * 100) / 100,
+          room: Math.round((main.left + main.width / 2) * 100) / 100,
+        });
+      if (performance.now() - start < 600) requestAnimationFrame(tick);
+    };
+    document.addEventListener("click", () => requestAnimationFrame(tick), {
+      capture: true,
+      once: true,
+    });
+  });
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  await page.waitForTimeout(900);
+  const frames = (await page.evaluate(
+    () => (window as Window & { __WP70_FRAMES__?: unknown }).__WP70_FRAMES__,
+  )) as Array<{ at: number; column: number; pane: number; room: number }>;
+  const widths = [...new Set(frames.map((frame) => frame.pane))];
+  const apart = Math.max(
+    ...frames.map((frame) => Math.abs(frame.column - frame.room)),
+  );
+  measure("wp70-pane-motion", { apart, frames, widths });
+  // The column keeps the room's centre at every frame.
+  expect(apart).toBeLessThanOrEqual(0.5);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70: inside the column: Now being edited, Earlier open, a wrapped row while you were away, a line that could not be loaded", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const seen: Record<string, unknown> = {};
+  for (const [width, height] of [
+    [1280, 800],
+    [3900, 1243],
+    [1600, 1000],
+  ] as const) {
+    const fixture = awayFixture();
+    const landing = fixture.tasks.find(
+      (task) => task.taskId === "home-task-landing",
+    );
+    if (landing)
+      landing.summary =
+        "Check the landing copy for the Tidepool preview page, its two new screens, the beta sign-up form and every word of the email that goes out with it before Friday";
+    const { context, errors, page } = await boot(browser, {
+      fail: ["list_runtime_connection_status"],
+      fixture,
+      height,
+      scale: 1,
+      width,
+    });
+    await settle(page);
+    await awayAndBack(page);
+    const away = page.locator("[data-part='away']");
+    await expect(away.locator(":scope > ul > li")).toHaveCount(3, {
+      timeout: 15_000,
+    });
+    if (width === 1600) {
+      await page.mouse.move(1, 1);
+      await waitForAnimations(page);
+      await still(page, path.join(SHOTS, "wp70-1600-away-dark.png"));
+      expect(errors).toEqual([]);
+      await context.close();
+      continue;
+    }
+    await expect(
+      page.locator(".pf-home-base-failed", {
+        hasText: "The tools on this Mac could not be checked.",
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await page
+      .getByRole("button", { name: "Earlier places you left off" })
+      .click();
+    await waitForAnimations(page);
+    // Now being edited: measured while its field still has the focus (a
+    // blur ends the editing).
+    await page.locator("button.pf-home-base-now").click();
+    await expect(page.locator("textarea.pf-home-base-now")).toBeFocused();
+    const inside = await page.evaluate(() => {
+      const column = document
+        .querySelector(".pf-home-base")
+        ?.getBoundingClientRect();
+      if (!column) return null;
+      const outside: string[] = [];
+      let boxes = 0;
+      for (const el of document.querySelectorAll(".pf-home-base *")) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        boxes += 1;
+        if (r.left < column.left - 8.5 || r.right > column.right + 8.5)
+          outside.push(
+            `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)} ${Math.round(r.left)}–${Math.round(r.right)}`,
+          );
+      }
+      // The wrapped row: the long one, on more than one line.
+      const rows = [
+        ...document.querySelectorAll("[data-part='away'] > ul > li"),
+      ].map((li) => {
+        const words = li.querySelector("span, p") ?? li;
+        const lines = Math.round(
+          li.getBoundingClientRect().height /
+            Number.parseFloat(getComputedStyle(words).lineHeight || "20"),
+        );
+        return { height: Math.round(li.getBoundingClientRect().height), lines };
+      });
+      return {
+        boxes,
+        column: { left: column.left, right: column.right },
+        editing: Boolean(document.querySelector("textarea.pf-home-base-now")),
+        focus: `${document.activeElement?.tagName.toLowerCase()}.${String(document.activeElement?.className ?? "").slice(0, 40)}`,
+        earlierOpen: !document.querySelector(
+          "[aria-label='Earlier places you left off']",
+        ),
+        outside,
+        rows,
+      };
+    });
+    seen[`${width}`] = inside;
+    measure("wp70-inside", seen);
+    expect(inside?.editing).toBe(true);
+    expect(inside?.outside).toEqual([]);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
+  measure("wp70-inside", seen);
+});
+
+test("WP-70: the junction at 1280, close up (3×)", async ({ browser }) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, errors, page } = await boot(browser, {
+    height: 800,
+    scale: 3,
+    width: 1280,
+  });
+  await wp70QuickDay(page);
+  await page
+    .locator(".pf-home-scroll")
+    .evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await waitForAnimations(page);
+  const at = await wp70Geometry(page);
+  const dock = await page.locator(".pf-home-dock").boundingBox();
+  if (!dock || !at.column || !at.box) throw new Error("No junction.");
+  const left = Math.min(at.column.left, at.box.left) - 24;
+  await page.screenshot({
+    clip: { height: 220, width: 460, x: left, y: dock.y - 120 },
+    path: path.join(SHOTS, "wp70-junction-3x.png"),
+  });
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("WP-70 (report only): a chat's own column when a side panel opens beside it", async ({
+  browser,
+}) => {
+  test.skip(WP70_PHASE !== "", "kept only by this build");
+  const { context, page } = await boot(browser, {
+    height: 1243,
+    scale: 1,
+    start: `/channels/${GENERAL}`,
+    width: 3900,
+  });
+  // The chat's message box (its column's width), the timeline's own column,
+  // and what was newly drawn beside them: every element with a test id that
+  // was not drawn before, the widest of them its panel.
+  const read = (earlier: string[] = []) =>
+    page.evaluate((earlier) => {
+      const box = (el: Element | null | undefined) => {
+        const r = el?.getBoundingClientRect();
+        return r && r.width > 0
+          ? {
+              centre: Math.round((r.left + r.width / 2) * 100) / 100,
+              left: Math.round(r.left),
+              width: Math.round(r.width),
+            }
+          : null;
+      };
+      const drawn = (selector: string) =>
+        [...document.querySelectorAll(selector)].find(
+          (el) => el.getBoundingClientRect().width > 0,
+        );
+      const shown = [...document.querySelectorAll("[data-testid]")].filter(
+        (el) => el.getBoundingClientRect().width > 0,
+      );
+      const fresh = shown.filter(
+        (el) => !earlier.includes(el.getAttribute("data-testid") ?? ""),
+      );
+      const widest = fresh.sort(
+        (a, b) =>
+          b.getBoundingClientRect().width - a.getBoundingClientRect().width,
+      )[0];
+      return {
+        composer: box(drawn("main [data-testid='message-composer']")),
+        fresh: fresh.map((el) => el.getAttribute("data-testid")).slice(0, 12),
+        ids: shown.map((el) => el.getAttribute("data-testid") ?? ""),
+        main: box(drawn("main")),
+        panel: widest
+          ? { id: widest.getAttribute("data-testid"), ...box(widest) }
+          : null,
+        timeline: box(drawn("main [data-testid='message-timeline']")),
+      };
+    }, earlier);
+  let result: Record<string, unknown>;
+  try {
+    await expect(page.locator("main").getByTestId("message-input")).toBeVisible(
+      { timeout: 15_000 },
+    );
+    await waitForAnimations(page);
+    await page.waitForTimeout(400);
+    const { ids, ...before } = await read();
+    // The chat's side panel: its details, from the button on its bar. (A
+    // thread opens in the chat's own place, not beside it.)
+    await page.getByTestId("shell-lip-details").click();
+    await expect(page.getByTestId("shell-lip-details")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await waitForAnimations(page);
+    await page.waitForTimeout(600);
+    const { ids: _shown, ...after } = await read(ids);
+    result = { after, before };
+  } catch (error) {
+    result = {
+      notRun: (error instanceof Error ? error.message : String(error))
+        .split("\n")
+        .slice(0, 8),
+    };
+  }
+  measure("wp70-chat-panel", result);
   await context.close();
 });
 
