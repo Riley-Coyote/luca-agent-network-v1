@@ -350,10 +350,15 @@ export function useHarnessTranscript({
     residentPubkey,
     ownerScope,
   ]);
-  return {
+  const snapshot: HarnessSnapshot<HarnessSessionDetail> = {
     key,
     value: query.data ?? null,
     loading: query.isFetching,
     error: query.error ? errorMessage(query.error) : null,
-  } satisfies HarnessSnapshot<HarnessSessionDetail>;
+  };
+  // Reads this one session again, and nothing else.
+  const readAgain = React.useCallback(() => {
+    void refetch();
+  }, [refetch]);
+  return { ...snapshot, readAgain };
 }

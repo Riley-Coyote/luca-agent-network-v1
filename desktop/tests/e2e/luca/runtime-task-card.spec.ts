@@ -1187,13 +1187,13 @@ test("saved-session continuation offers Continue, not a new task or target overr
     card.getByRole("button", { name: "Continue", exact: true }),
   ).toBeEnabled();
   await expect(card).toContainText(
-    "confirm this exact saved CLI session is not running in another client",
+    "First make sure this session isn't open anywhere else",
   );
   await expect(card).toContainText(
-    "File metadata and Polyphonic's local lease do not prove that it is idle everywhere",
+    "Polyphonic can't tell whether another window is using it",
   );
   await expect(card).toContainText(
-    "authorizes this exact task and one result summary by Luca back into this same conversation",
+    "lets Luca bring one summary of it back to this conversation",
   );
   await captureMockState(page, "runtime-task-continue-confirmation.png");
   await card.getByRole("button", { name: "Continue", exact: true }).click();

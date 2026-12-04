@@ -407,7 +407,7 @@ test("saved continuation reviews the exact folder and native permission policy b
   const review = page.getByTestId("runtime-task-confirmation");
   await expect(review).toBeVisible();
   await expect(review).toContainText(HARNESS_FIXTURE_FOLDER);
-  await expect(review).toContainText("Keep this session's native permissions");
+  await expect(review).toContainText("The ones it had in Claude Code");
   expect(await startCalls(page)).toHaveLength(0);
   await review.getByTestId("runtime-task-confirm").click();
   await expect.poll(() => startCalls(page)).toHaveLength(1);

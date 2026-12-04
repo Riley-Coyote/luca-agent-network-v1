@@ -40,6 +40,8 @@ import {
   harnessComposerAudience,
   harnessDraftKey,
   harnessTaskLine,
+  sameHarnessWords,
+  type HarnessPlace,
   type HarnessRow,
 } from "./model";
 import { useHarnessSnapshot } from "./hooks";
@@ -84,18 +86,14 @@ function keyedItems<T>(items: readonly T[], identity: (item: T) => string) {
   });
 }
 
-function sameWords(text: string): string {
-  return text.trim().replace(/\s+/g, " ");
-}
-
 /** How many of the person's turns in a read say exactly this. */
 function ownTurnsSaying(
   transcript: HarnessSessionDetailData | null,
   text: string,
 ): number {
-  const wanted = sameWords(text);
   return (transcript?.messages ?? []).filter(
-    (message) => message.role === "user" && sameWords(message.text) === wanted,
+    (message) =>
+      message.role === "user" && sameHarnessWords(message.text, text),
   ).length;
 }
 
@@ -104,38 +102,85 @@ function folderName(folder: string): string {
 }
 
 /**
- * The page opens at the newest message and stays at the bottom while new
- * ones arrive, unless the person has scrolled up to read.
+ * The page opens at the newest message and stays at the bottom while new ones
+ * arrive, unless the person has scrolled up to read. Each session keeps its
+ * place while the page is open: coming back to one that was left at a place
+ * returns there, and one left at the newest follows the newest. Returns a way
+ * to bring the newest into view (the person's own send does).
  */
 function useStayAtNewest(
   scrollRef: React.RefObject<HTMLElement | null>,
   columnRef: React.RefObject<HTMLElement | null>,
-  shown: boolean,
+  dockRef: React.RefObject<HTMLElement | null>,
+  placeKey: string | null,
+  places: Map<string, HarnessPlace>,
 ) {
+  const follow = React.useRef<() => void>(() => undefined);
   React.useLayoutEffect(() => {
-    void shown;
     const scroller = scrollRef.current;
     const column = columnRef.current;
     if (!scroller || !column) return;
-    let atNewest = true;
+    const saved = placeKey ? places.get(placeKey) : undefined;
+    let atNewest = !saved || saved.atNewest;
+    // A place to return to, once the messages are tall enough to hold it.
+    let restoring = saved && !saved.atNewest ? saved.scrollTop : null;
+    let frame = 0;
     const toNewest = () => {
       scroller.scrollTop = scroller.scrollHeight;
     };
-    const onScroll = () => {
-      atNewest =
-        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32;
+    const remember = () => {
+      if (placeKey)
+        places.set(placeKey, { atNewest, scrollTop: scroller.scrollTop });
     };
-    toNewest();
-    const observer = new ResizeObserver(() => {
-      if (atNewest) toNewest();
-    });
+    // After the box's room and the messages have both settled for a frame.
+    const settle = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (restoring !== null) {
+          if (scroller.scrollHeight - scroller.clientHeight >= restoring) {
+            scroller.scrollTop = restoring;
+            restoring = null;
+          }
+          return;
+        }
+        if (atNewest) toNewest();
+      });
+    };
+    let lastTop = scroller.scrollTop;
+    const onScroll = () => {
+      // Any scroll before the place is back is the person's own.
+      restoring = null;
+      const top = scroller.scrollTop;
+      // A scroll event arrives a frame late: by then new messages may have
+      // grown the page under it. Only reaching the newest or moving up
+      // changes where the person is.
+      if (scroller.scrollHeight - top - scroller.clientHeight < 32)
+        atNewest = true;
+      else if (top < lastTop - 1) atNewest = false;
+      lastTop = top;
+      remember();
+    };
+    follow.current = () => {
+      restoring = null;
+      atNewest = true;
+      toNewest();
+      settle();
+      remember();
+    };
+    if (restoring === null) toNewest();
+    settle();
+    const observer = new ResizeObserver(settle);
     observer.observe(column);
+    if (dockRef.current) observer.observe(dockRef.current);
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       scroller.removeEventListener("scroll", onScroll);
+      follow.current = () => undefined;
     };
-  }, [scrollRef, columnRef, shown]);
+  }, [scrollRef, columnRef, dockRef, placeKey, places]);
+  return React.useCallback(() => follow.current(), []);
 }
 
 function Turn({
@@ -185,6 +230,7 @@ export function HarnessSessionDetail({
   pending,
   notice,
   ownSends,
+  places,
   onPickFolder,
   onBack,
   onStart,
@@ -196,6 +242,8 @@ export function HarnessSessionDetail({
   onOwnSend,
   onOwnSendSettled,
   onOwnSendGone,
+  onOwnSendArrived,
+  onReadAgain,
 }: {
   runtimeFamily: HarnessRuntimeFamily;
   row: HarnessRow | null;
@@ -217,11 +265,14 @@ export function HarnessSessionDetail({
   /** A read of the session list is in flight. */
   listReading?: boolean;
   sending: boolean;
+  /** Every approval waiting anywhere; this pane draws only its task's own. */
   pending: readonly PendingManagedPermission[];
   /** A failure that has no other place to be said, shown above the box. */
   notice: string;
   /** What the person sent from this view and the session hasn't shown yet. */
   ownSends: readonly HarnessOwnSend[];
+  /** Each session's place in its messages, kept while the page is open. */
+  places: Map<string, HarnessPlace>;
   onPickFolder: () => void;
   onBack: () => void;
   onStart: () => void;
@@ -233,6 +284,10 @@ export function HarnessSessionDetail({
   onOwnSend: (send: Omit<HarnessOwnSend, "id" | "status">) => string;
   onOwnSendSettled: (id: string, status: HarnessOwnSend["status"]) => void;
   onOwnSendGone: (id: string) => void;
+  /** One copy of a sent message arrived: retire that bubble, oldest first. */
+  onOwnSendArrived: (id: string) => void;
+  /** Read this one session again. */
+  onReadAgain: () => void;
 }) {
   const name = runtimeFamily === "codex" ? "Codex" : "Claude Code";
   const shellFrame = useShellFrameEnabled();
@@ -270,6 +325,10 @@ export function HarnessSessionDetail({
   });
   React.useEffect(() => {
     if (!menu) return;
+    // Opening the menu takes focus into it, so the keyboard can choose.
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>(".hws-session-menu button")
+      ?.focus();
     const outside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
@@ -287,7 +346,13 @@ export function HarnessSessionDetail({
       document.removeEventListener("keydown", handleEscape);
     };
   }, [menu]);
-  useStayAtNewest(scrollRef, columnRef, Boolean(row || newTask));
+  const followNewest = useStayAtNewest(
+    scrollRef,
+    columnRef,
+    dockRef,
+    newTask ? "new" : (row?.id ?? null),
+    places,
+  );
   useComposerHeightPadding(scrollRef, dockRef, newTask ? "new" : row?.id);
   const folderChipRef = React.useRef<HTMLButtonElement | null>(null);
   const folderMissing = newTask && !folder;
@@ -310,10 +375,7 @@ export function HarnessSessionDetail({
 
   const exactSession = row?.session ?? null;
   const canSend =
-    !newTask &&
-    Boolean(
-      exactSession?.canSend && sourceId && targetFresh && !transcript.error,
-    );
+    !newTask && Boolean(exactSession?.canSend && sourceId && targetFresh);
   const ownedWorking = Boolean(
     task &&
       task.controlOwner !== "native_app" &&
@@ -327,19 +389,31 @@ export function HarnessSessionDetail({
     ownerScope,
   );
   const ownTarget = newTask ? "new" : (exactSession?.selectionKey ?? null);
-  // The session's own copy replaces the bubble: never two of one message.
-  const arrived = (send: HarnessOwnSend) =>
-    !newTask &&
-    send.status !== "failed" &&
-    ownTurnsSaying(transcript.value, send.text) > send.seen;
-  const shownSends = ownSends.filter((send) => !arrived(send));
-  const arrivedIds = ownSends
-    .filter(arrived)
-    .map((send) => send.id)
-    .join(" ");
+  // The session's own copy replaces the bubble: never two of one message. One
+  // copy retires one bubble, the oldest: a bubble counts as arrived only once
+  // more copies came than the earlier bubbles with its words still wait for.
+  const arrivedSends = newTask
+    ? []
+    : ownSends.filter((send, index) => {
+        if (send.status === "failed") return false;
+        const waitingBefore = ownSends
+          .slice(0, index)
+          .filter(
+            (earlier) =>
+              earlier.status !== "failed" &&
+              sameHarnessWords(earlier.text, send.text),
+          ).length;
+        return (
+          ownTurnsSaying(transcript.value, send.text) - send.seen >
+          waitingBefore
+        );
+      });
+  const shownSends = ownSends.filter((send) => !arrivedSends.includes(send));
+  // Oldest first, one at a time: the next retires on the next render.
+  const firstArrived = arrivedSends[0]?.id ?? null;
   React.useEffect(() => {
-    for (const id of arrivedIds.split(" ").filter(Boolean)) onOwnSendGone(id);
-  }, [arrivedIds, onOwnSendGone]);
+    if (firstArrived) onOwnSendArrived(firstArrived);
+  }, [firstArrived, onOwnSendArrived]);
 
   const capturedSend = React.useRef<Readonly<StartRuntimeTaskInput> | null>(
     null,
@@ -387,6 +461,8 @@ export function HarnessSessionDetail({
       text: content,
       seen: ownTurnsSaying(transcript.value, content),
     });
+    // Your own message always brings the pane to the newest.
+    followNewest();
     try {
       if (!target)
         throw new Error("This target is not ready. Nothing was sent.");
@@ -547,20 +623,25 @@ export function HarnessSessionDetail({
   const lastTurn = messages.at(-1);
   // Something true right now, in this order: a task Polyphonic runs (or how
   // it ended); else work running in the other app after a delivered message.
-  // An approval the task asked for is waiting: the task waits on the person.
-  const needsYou = Boolean(
-    task &&
-      pending.some(
-        (item) =>
-          item.request.conversationId === task.conversationId &&
-          item.request.residentPubkey.toLowerCase() ===
-            task.residentPubkey.toLowerCase(),
-      ),
-  );
+  // An approval in this task's own conversation waits on the person: it is
+  // drawn here, at the end of the messages, and the task says "Needs you". A
+  // message handed to the other app has its approvals there, not here.
+  const taskPending =
+    !newTask && task && task.controlOwner !== "native_app"
+      ? pending.filter(
+          (item) =>
+            item.request.conversationId === task.conversationId &&
+            item.request.residentPubkey.toLowerCase() ===
+              task.residentPubkey.toLowerCase(),
+        )
+      : [];
+  const needsYou = taskPending.length > 0;
   const taskLine = newTask ? null : harnessTaskLine(task, new Date(), needsYou);
+  // Claimed only while what it rests on was read: never after a failed read.
   const nativeRunning =
     !newTask &&
     !taskLine &&
+    !transcript.error &&
     task?.controlOwner === "native_app" &&
     task.state === "awaiting_native" &&
     (shownSends.some((each) => each.status === "delivered") ||
@@ -688,14 +769,6 @@ export function HarnessSessionDetail({
                 Reading this session…
               </p>
             ) : null}
-            {!newTask && transcript.error ? (
-              <div className="hws-inline-status hws-inline-error" role="alert">
-                {transcript.error}
-                <button type="button" onClick={onRefresh}>
-                  Refresh sessions
-                </button>
-              </div>
-            ) : null}
             {keyedItems(
               messages,
               (message) => `${message.role}:${message.text}`,
@@ -767,6 +840,25 @@ export function HarnessSessionDetail({
                 </p>
               </Turn>
             ))}
+            {!newTask && transcript.error ? (
+              // The app's own error is for engineers; the page says one line,
+              // after whatever was read before, where the newest would be.
+              <div className="hws-inline-status hws-inline-error" role="alert">
+                Couldn’t read this session.
+                <button
+                  type="button"
+                  onClick={onReadAgain}
+                  disabled={transcript.loading}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : null}
+            {taskPending.map((permission) => (
+              <div className="hws-turn hws-approval" key={permission.pendingId}>
+                <ManagedPermissionCard pending={permission} compact />
+              </div>
+            ))}
           </div>
         </section>
         <div className="hws-dock" ref={dockRef}>
@@ -781,24 +873,6 @@ export function HarnessSessionDetail({
             {shellFrame ? SCROLL_EDGE_LAYERS : null}
           </div>
           <div className="hws-dock-column">
-            {pending.length ? (
-              <section
-                className="hws-pending"
-                aria-label="Requests for Luca’s conversation"
-              >
-                <h3>
-                  Requests for Luca’s conversation · not necessarily this
-                  session
-                </h3>
-                {pending.map((permission) => (
-                  <ManagedPermissionCard
-                    key={permission.pendingId}
-                    pending={permission}
-                    compact
-                  />
-                ))}
-              </section>
-            ) : null}
             {confirmation ? (
               <div className="hws-confirmation">
                 <RuntimeTaskConfirmationCard
@@ -904,8 +978,10 @@ export function HarnessSessionDetail({
                 draftKey={draftKey}
                 fixedAudiencePubkeys={fixedAudience}
                 placeholder={`Message ${name}…`}
-                disabled={newTask ? !canStart : !canSend}
-                sendHeld={folderMissing}
+                disabled={newTask ? !canStart : !exactSession?.canSend}
+                // Typing is never blocked by a moment (a list read, a stale
+                // selection): only Send waits for it.
+                sendHeld={folderMissing || (!newTask && !canSend)}
                 isSending={sending}
                 showTopBorder={false}
                 textOnly

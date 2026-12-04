@@ -42,6 +42,10 @@ export type HarnessDashboardFixture = {
   listHeld?: boolean;
   /** While true, a send stays in flight; it is handled once cleared. */
   sendHeld?: boolean;
+  /** When set, reading any one session fails with this message. */
+  transcriptError?: string;
+  /** When set, the approvals waiting on the person, as the app lists them. */
+  permissions?: unknown[];
 };
 
 declare global {
@@ -288,7 +292,11 @@ export function harnessDashboardFixtureCommand(
         }),
       };
     }
+    case "list_pending_managed_permissions":
+      if (!fixture.permissions) return { handled: false };
+      return result(structuredClone(fixture.permissions));
     case "get_harness_session": {
+      if (fixture.transcriptError) throw new Error(fixture.transcriptError);
       const input = args.input;
       const list = input && fixture.lists[input.runtimeFamily];
       if (

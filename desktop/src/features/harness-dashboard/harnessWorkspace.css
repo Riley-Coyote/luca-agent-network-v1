@@ -925,17 +925,6 @@
   max-height: 50vh;
   overflow-y: auto;
 }
-.hws-pending {
-  max-height: 35vh;
-  overflow-y: auto;
-  padding: 0 0.5rem;
-}
-.hws-pending > h3 {
-  font-size: 0.75rem;
-  color: var(--hws-muted);
-  margin-bottom: 12px;
-  font-weight: 400;
-}
 .hws-task-steps {
   display: grid;
   gap: 8px;

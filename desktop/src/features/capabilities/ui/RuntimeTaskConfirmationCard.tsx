@@ -212,15 +212,15 @@ export function RuntimeTaskConfirmationCard({
           <p className="text-sm font-semibold text-ink">
             {existingSession
               ? draft.operation === "send_message"
-                ? "Send to existing session"
-                : "Continue existing session"
+                ? "Send to this session"
+                : "Continue this session"
               : draft.canRememberPrivateAsk
                 ? "Ask Claude Code"
                 : "Run task"}
           </p>
           <p className="mt-0.5 text-xs text-ink-muted">
             {existingSession
-              ? "Only this exact session and its working folder will be used."
+              ? "Only this session, in its own folder."
               : "Nothing starts until you confirm these exact details."}
           </p>
         </div>
@@ -282,7 +282,7 @@ export function RuntimeTaskConfirmationCard({
         <>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-xs text-ink-muted">
-              Runtime
+              {existingSession ? "App" : "Runtime"}
               <select
                 className="h-9 rounded-lg border border-border/55 bg-background px-2.5 text-sm text-ink outline-none focus-visible:border-ring"
                 disabled={
@@ -318,8 +318,8 @@ export function RuntimeTaskConfirmationCard({
             </label>
             {existingSession ? (
               <div className="grid gap-1 text-xs text-ink-muted">
-                <span>Permission policy</span>
-                <span>Keep this session's native permissions</span>
+                <span>Permissions</span>
+                <span>The ones it had in {runtimeTargetLabel(target)}</span>
               </div>
             ) : (
               <label className="grid gap-1 text-xs text-ink-muted">
@@ -389,8 +389,8 @@ export function RuntimeTaskConfirmationCard({
       {existingSession ? (
         <p className="mt-3 text-xs text-ink-muted">
           {draft.operation === "send_message"
-            ? `This sends a queued follow-up to ${runtimeTargetLabel(target)}. Delivery is not work completion; handle approvals and stopping in the native app.`
-            : "Before continuing, confirm this exact saved CLI session is not running in another client. File metadata and Polyphonic's local lease do not prove that it is idle everywhere. Continuation keeps its original folder, identity, and native permission policy."}
+            ? `This sends your message to ${runtimeTargetLabel(target)}. Sent isn't done: approvals and stopping stay in ${runtimeTargetLabel(target)}.`
+            : `First make sure this session isn't open anywhere else. Polyphonic can't tell whether another window is using it. It continues as the same session, in its own folder, with the permissions it had in ${runtimeTargetLabel(target)}.`}
         </p>
       ) : null}
       {draft.operation !== "send_message" ? (
@@ -401,6 +401,12 @@ export function RuntimeTaskConfirmationCard({
             ) : (
               "This approves one answer in this private chat."
             )
+          ) : existingSession ? (
+            <>
+              Confirming lets this one task run, and lets {draft.residentName}{" "}
+              bring one summary of it back to this conversation. Nothing else
+              starts.
+            </>
           ) : (
             <>
               Confirming authorizes this exact task and one result summary by{" "}
@@ -412,8 +418,8 @@ export function RuntimeTaskConfirmationCard({
       ) : null}
       {existingSession && !exactTargetReady ? (
         <p className="mt-3 text-xs text-destructive" role="alert">
-          The exact session or its working folder is unavailable. Ask your
-          resident to resolve the target again; no work will be sent.
+          This session or its folder can’t be found. Ask {draft.residentName} to
+          find it again; nothing will be sent.
         </p>
       ) : null}
       {apiSelected && !targetReady ? (

@@ -40,6 +40,8 @@ import {
   harnessConnectionView,
   projectHarnessRows,
   reconcileHarnessSelection,
+  sameHarnessWords,
+  type HarnessPlace,
   type HarnessRow,
 } from "./model";
 import {
@@ -245,12 +247,6 @@ function HarnessWorkspaceScope({
     catalogueUnread || Boolean(homeReady && data.catalogue.error);
   const targetFresh =
     homeReady && !data.catalogue.error && !data.catalogue.loading;
-  const pending = allPending.filter(
-    (item) =>
-      item.request.conversationId === conversationId &&
-      item.request.residentPubkey.toLowerCase() ===
-        residentPubkey?.toLowerCase(),
-  );
   const transcript = useHarnessTranscript({
     runtimeFamily,
     conversationId,
@@ -380,6 +376,29 @@ function HarnessWorkspaceScope({
       setOwnSends((sends) => sends.filter((send) => send.id !== id)),
     [],
   );
+  // One copy arriving retires one bubble, the oldest: a later bubble with the
+  // same words now waits for one more copy than it did.
+  const retireOwnSend = React.useCallback(
+    (id: string) =>
+      setOwnSends((sends) => {
+        const gone = sends.find((send) => send.id === id);
+        if (!gone) return sends;
+        const at = sends.indexOf(gone);
+        return sends.flatMap((send, index) =>
+          send.id === id
+            ? []
+            : index > at &&
+                send.target === gone.target &&
+                send.seen <= gone.seen &&
+                sameHarnessWords(send.text, gone.text)
+              ? [{ ...send, seen: send.seen + 1 }]
+              : [send],
+        );
+      }),
+    [],
+  );
+  // Each session's place in its messages, kept while this page is open.
+  const places = React.useRef(new Map<string, HarnessPlace>());
   const ownTarget = newTask ? "new" : (current?.session?.selectionKey ?? null);
   const viewSends = React.useMemo(
     () => ownSends.filter((send) => send.target === ownTarget),
@@ -611,7 +630,8 @@ function HarnessWorkspaceScope({
                 listFailed={listFailed}
                 listReading={data.catalogue.loading}
                 sending={sendingKeys.has(currentSelection)}
-                pending={pending}
+                pending={allPending}
+                places={places.current}
                 notice={notice}
                 ownSends={viewSends}
                 onPickFolder={() => void chooseFolder()}
@@ -639,6 +659,8 @@ function HarnessWorkspaceScope({
                 onOwnSend={addOwnSend}
                 onOwnSendSettled={settleOwnSend}
                 onOwnSendGone={dropOwnSend}
+                onOwnSendArrived={retireOwnSend}
+                onReadAgain={transcript.readAgain}
               />
             </div>
           </section>

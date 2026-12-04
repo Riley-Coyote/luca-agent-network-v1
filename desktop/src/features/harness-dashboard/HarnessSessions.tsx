@@ -185,7 +185,9 @@ export function HarnessSessions({
                 ? automatedCount
                 : 0);
             if (!count) return null;
-            const rowsShown = !automated || automatedOpen;
+            // While a search is on, every group with a match is open.
+            const searching = query.trim().length > 0;
+            const rowsShown = !automated || automatedOpen || searching;
             return (
               <section key={group} aria-label={group}>
                 <h2>
@@ -193,10 +195,10 @@ export function HarnessSessions({
                     <button
                       className="hws-group-toggle"
                       type="button"
-                      aria-expanded={automatedOpen}
+                      aria-expanded={rowsShown}
                       onClick={() => setAutomatedOpen(!automatedOpen)}
                     >
-                      {automatedOpen ? (
+                      {rowsShown ? (
                         <ChevronDown size={12} aria-hidden />
                       ) : (
                         <ChevronRight size={12} aria-hidden />

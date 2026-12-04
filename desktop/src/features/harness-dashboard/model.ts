@@ -97,7 +97,8 @@ export function harnessTaskLine(
 
 /**
  * When a row last changed, the way a chat list says it: today "3:12 pm",
- * yesterday "Yesterday", this week the weekday, else "Dec 3".
+ * yesterday "Yesterday", this week the weekday, else "Dec 3", and in another
+ * year "Dec 3, 2025".
  */
 export function harnessTimeLabel(
   value: string | null,
@@ -116,8 +117,22 @@ export function harnessTimeLabel(
   }
   if (days === 1) return "Yesterday";
   if (days < 7) return date.toLocaleDateString("en-US", { weekday: "long" });
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  // Another year carries its year: "Dec 3, 2025".
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
 }
+
+/** Two messages say the same when their words match, spacing aside. */
+export function sameHarnessWords(left: string, right: string): boolean {
+  const words = (text: string) => text.trim().replace(/\s+/g, " ");
+  return words(left) === words(right);
+}
+
+/** Where a session's messages were left: at the newest, or at a place. */
+export type HarnessPlace = { atNewest: boolean; scrollTop: number };
 
 /** Only a Codex chat that Polyphonic handed a message can be opened there today. */
 export function canOpenHarnessTask(
@@ -156,11 +171,38 @@ export function projectHarnessRows(
   const joined = new Set<string>();
   const rows: HarnessRow[] = [];
   if (catalogue?.runtimeFamily === runtimeFamily) {
-    for (const session of catalogue.sessions) {
-      const task = session.latestTaskId
-        ? (byTask.get(session.latestTaskId) ?? null)
-        : null;
-      if (task) joined.add(task.taskId);
+    // A message sent into a listed session belongs to that session's row: the
+    // task names the session it was sent to, or shares the other app's own
+    // id with the task the list already joined to it. A task gets a row of
+    // its own only when no listed session holds it.
+    const latest = catalogue.sessions.map((session) =>
+      session.latestTaskId ? (byTask.get(session.latestTaskId) ?? null) : null,
+    );
+    const owner = (task: RuntimeTaskProjection) =>
+      catalogue.sessions.findIndex(
+        (session, index) =>
+          latest[index]?.taskId === task.taskId ||
+          (Boolean(task.targetSessionRef) &&
+            task.targetSessionRef === session.sessionId) ||
+          (Boolean(task.providerSessionId) &&
+            latest[index]?.providerSessionId === task.providerSessionId),
+      );
+    const held = catalogue.sessions.map(() => [] as RuntimeTaskProjection[]);
+    for (const task of runtimeTasks) {
+      const index = owner(task);
+      if (index < 0) continue;
+      joined.add(task.taskId);
+      held[index]?.push(task);
+    }
+    catalogue.sessions.forEach((session, index) => {
+      // The list's own join speaks for the row; before the list knows of a
+      // send, the newest message sent into it does.
+      const task =
+        latest[index] ??
+        [...(held[index] ?? [])].sort((left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt),
+        )[0] ??
+        null;
       const open = session.liveState === "live" ? "Open now" : null;
       const presented = task
         ? taskPresentation(task, waitingOnYou(task))
@@ -183,7 +225,7 @@ export function projectHarnessRows(
         session,
         task,
       });
-    }
+    });
   }
   for (const task of runtimeTasks) {
     if (joined.has(task.taskId)) continue;

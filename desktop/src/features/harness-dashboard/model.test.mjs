@@ -180,8 +180,55 @@ describe("harness workspace projection", () => {
       harnessTimeLabel(at(20, 9, 0).replace("-12-", "-11-"), now),
       "Nov 20",
     );
+    assert.equal(
+      harnessTimeLabel(new Date(2025, 11, 3, 9, 0).toISOString(), now),
+      "Dec 3, 2025",
+    );
     assert.equal(harnessTimeLabel(null, now), "");
     assert.equal(harnessTimeLabel("never", now), "");
+  });
+
+  it("keeps every message sent into a listed session in that session's row (WP-74)", () => {
+    const first = task({
+      taskId: "send-1",
+      summary: "Same again.",
+      controlOwner: "native_app",
+      operation: "send_message",
+      state: "awaiting_native",
+      targetSessionRef: "short-lived-session-a",
+      updatedAt: "2026-11-07T10:02:00Z",
+    });
+    const second = {
+      ...first,
+      taskId: "send-2",
+      updatedAt: "2026-11-07T10:03:00Z",
+    };
+    // The list joined the newest; the older one still belongs to the session.
+    const rows = projectHarnessRows(
+      "claude_code",
+      catalogue([session({ latestTaskId: "send-2" })]),
+      [first, second],
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].task?.taskId, "send-2");
+    // Before the list knows of a send, the session's row holds it too.
+    const early = projectHarnessRows("claude_code", catalogue([session()]), [
+      first,
+    ]);
+    assert.equal(early.length, 1);
+    assert.equal(early[0].task?.taskId, "send-1");
+    // Same app id as the joined task: held by that row too.
+    const byApp = projectHarnessRows(
+      "claude_code",
+      catalogue([session({ latestTaskId: "send-2" })]),
+      [{ ...first, targetSessionRef: "an-old-ref" }, second],
+    );
+    assert.equal(byApp.length, 1);
+    // A new task no listed session holds keeps its own row.
+    const fresh = projectHarnessRows("claude_code", catalogue([session()]), [
+      task({ taskId: "new-1", providerSessionId: null }),
+    ]);
+    assert.equal(fresh.length, 2);
   });
 
   it("draws the live line only for a task Polyphonic runs (WP-74)", () => {

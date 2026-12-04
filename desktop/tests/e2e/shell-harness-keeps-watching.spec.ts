@@ -2150,6 +2150,423 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(menu).not.toContainText("Copy session reference");
   });
 
+  /** Types into the open session's box and sends, then waits for Delivered. */
+  async function sendInto(page: Page, text: string) {
+    const workspace = page.getByTestId("harness-workspace");
+    const before = await workspace
+      .locator('.hws-own-status[data-status="delivered"]')
+      .count();
+    await workspace.locator('[contenteditable="true"]').first().fill(text);
+    await workspace.getByTestId("send-message").click();
+    await expect(
+      workspace.locator('.hws-own-status[data-status="delivered"]'),
+    ).toHaveCount(before + 1);
+  }
+
+  /** A copy of the person's words arrives in the session's next read. */
+  async function copyArrives(
+    page: Page,
+    role: "user" | "assistant",
+    text: string,
+  ) {
+    await page.evaluate(
+      ({ sessionId, role, text }) => {
+        window.__BUZZ_E2E_HARNESS_DASHBOARD__?.transcripts[
+          sessionId
+        ]?.messages.push({ role, text });
+      },
+      { sessionId: CHAT_SESSION, role, text },
+    );
+  }
+
+  /** The approvals waiting on the person, as the app would list them. */
+  async function approvals(page: Page, conversations: string[]) {
+    await page.evaluate(
+      ({ conversations, luca }) => {
+        const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+        if (!fixture) return;
+        fixture.permissions = conversations.map((conversation, index) => ({
+          pendingId: `wp74-approval-${index}`,
+          request: {
+            protocol: "luca.managed.permission.v1",
+            resident_pubkey: luca,
+            conversation_id: conversation,
+            session_epoch: 1,
+            turn_id: `wp74-turn-${index}`,
+            acp_request_id: `wp74-acp-${index}`,
+            title: "Edit settings.json",
+            options: [
+              { option_id: "allow", name: "Allow", kind: "allow_once" },
+              { option_id: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          },
+        }));
+        (
+          window as unknown as {
+            __BUZZ_E2E_EMIT_TAURI_EVENT__?: (
+              name: string,
+              payload: unknown,
+            ) => void;
+          }
+        ).__BUZZ_E2E_EMIT_TAURI_EVENT__?.("managed-permission-pending", {});
+      },
+      { conversations, luca: HARNESS_FIXTURE_LUCA },
+    );
+  }
+
+  /** Where the newest message ends against the top of the box. */
+  async function newestAgainstBox(page: Page) {
+    return page.evaluate(() => {
+      const turns = document.querySelectorAll<HTMLElement>(
+        ".hws-column .hws-turn",
+      );
+      const last = turns[turns.length - 1];
+      const box = document.querySelector<HTMLElement>(
+        '.hws [data-testid="message-composer"]',
+      );
+      if (!last || !box) throw new Error("The pane is missing a part.");
+      return {
+        newestBottom: Math.round(last.getBoundingClientRect().bottom),
+        boxTop: Math.round(box.getBoundingClientRect().top),
+      };
+    });
+  }
+
+  test("A1: two identical messages, one copy arrives, one bubble goes", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    const words = "Same again.";
+    await sendInto(page, words);
+    await sendInto(page, words);
+    const bubbles = workspace.locator(".hws-own-status");
+    await expect(bubbles).toHaveCount(2);
+    await copyArrives(page, "user", words);
+    await expect(bubbles).toHaveCount(1, { timeout: 15_000 });
+    // One copy from the session, one bubble still waiting for its own.
+    await expect(
+      workspace.locator(".hws-turn").filter({ hasText: words }),
+    ).toHaveCount(2);
+    report("two_identical_one_copy", {
+      bubbles: await bubbles.count(),
+      turns: await workspace
+        .locator(".hws-turn")
+        .filter({ hasText: words })
+        .count(),
+    });
+    await still(page, "18-two-identical-one-copy-1311.png");
+    await copyArrives(page, "user", words);
+    await expect(bubbles).toHaveCount(0, { timeout: 15_000 });
+    await expect(
+      workspace.locator(".hws-turn").filter({ hasText: words }),
+    ).toHaveCount(2);
+  });
+
+  test("A2: after a second send the bubble and its line sit clear of the box", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    await sendInto(page, "First of two.");
+    await sendInto(page, "Second of two.");
+    await expect(
+      workspace.locator('.hws-turn[data-role="own"]').last(),
+    ).toContainText("Second of two.");
+    await expect
+      .poll(async () => {
+        const at = await newestAgainstBox(page);
+        return at.newestBottom <= at.boxTop;
+      })
+      .toBe(true);
+    report("second_send_against_box", await newestAgainstBox(page));
+    await still(page, "19-after-second-send-1311.png");
+    // Sending from a place higher up brings the newest into view too.
+    await workspace.locator(".hws-transcript").evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await sendInto(page, "Third, from higher up.");
+    await expect
+      .poll(async () => {
+        const at = await newestAgainstBox(page);
+        return at.newestBottom <= at.boxTop && at.newestBottom > 0;
+      })
+      .toBe(true);
+  });
+
+  test("B: each session keeps its place while the page is open", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    const transcript = workspace.locator(".hws-transcript");
+    await row(page, CHAT_TITLE).click();
+    await expect(transcript).toContainText("All 412 tests pass");
+    await transcript.evaluate((element) => {
+      element.scrollTop = 40;
+    });
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(40);
+    await row(page, "prompt-ghost").click();
+    await expect(transcript).toContainText("The eyes follow the pointer");
+    await row(page, CHAT_TITLE).click();
+    await expect(transcript).toContainText("All 412 tests pass");
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(40);
+    const kept = await transcript.evaluate((element) => ({
+      scrollTop: element.scrollTop,
+      gap: element.scrollHeight - element.scrollTop - element.clientHeight,
+    }));
+    report("place_kept", kept);
+    // Left at the newest, it comes back at the newest and keeps following.
+    await transcript.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await row(page, "prompt-ghost").click();
+    await expect(transcript).toContainText("The eyes follow the pointer");
+    await row(page, CHAT_TITLE).click();
+    await expect(transcript).toContainText("All 412 tests pass");
+    const atNewest = () =>
+      transcript.evaluate(
+        (element) =>
+          element.scrollHeight - element.scrollTop - element.clientHeight < 2,
+      );
+    await expect.poll(atNewest).toBe(true);
+    await copyArrives(page, "assistant", "A new answer, while you watch.");
+    await expect(transcript).toContainText("A new answer, while you watch.", {
+      timeout: 15_000,
+    });
+    await expect.poll(atNewest).toBe(true);
+  });
+
+  test("C: an approval for this task sits at the end of its messages, and it says Needs you", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    const lucaChat = await page.evaluate(
+      () =>
+        window.__BUZZ_E2E_HARNESS_DASHBOARD__?.tasks.find(
+          (task) => task.state === "active",
+        )?.conversationId ?? null,
+    );
+    expect(lucaChat).toBeTruthy();
+    // One for this task's own conversation, one for Luca's own chat.
+    await approvals(page, [lucaChat ?? "", "luca-own-chat"]);
+    const taskRow = row(page, "Check keyboard access");
+    await taskRow.click();
+    const approval = workspace.locator(".hws-column .hws-approval");
+    await expect(approval).toHaveCount(1);
+    // In the flow of messages, last, above the box, with no caption.
+    const lastInColumn = await workspace
+      .locator(".hws-column > *")
+      .last()
+      .getAttribute("class");
+    expect(lastInColumn).toContain("hws-approval");
+    await expect(workspace).not.toContainText("not necessarily this session");
+    await expect(workspace).not.toContainText("Requests for");
+    const line = workspace.locator(".hws-work-line");
+    await expect(line).toContainText("Needs you");
+    await expect(line).not.toContainText("Working…");
+    await expect(line.locator(".hws-running")).toHaveCount(0);
+    await expect(taskRow.locator(".hws-session-word")).toHaveText("Needs you");
+    // What waits in Luca's own chat is said by the rail, on any page.
+    await expect(page.getByTestId("rail-needs-you")).toBeVisible();
+    report("needs_you", {
+      pane_line: await line.innerText(),
+      row_word: await taskRow.locator(".hws-session-word").innerText(),
+      rail: await page.getByTestId("rail-needs-you").innerText(),
+    });
+    await still(page, "20-approval-in-the-flow-1311.png");
+    // Another session's pane draws none of them.
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    await expect(workspace.locator(".hws-approval")).toHaveCount(0);
+    // Answered, it goes, and the task is working again.
+    await taskRow.click();
+    await expect(approval).toHaveCount(1);
+    await approvals(page, ["luca-own-chat"]);
+    await expect(approval).toHaveCount(0);
+    await expect(line).toContainText("Working…");
+  });
+
+  test("D1: every message sent into a listed session stays in its row", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    const rows = workspace.locator(".hws-catalogue .hws-session-row");
+    const before = await rows.count();
+    const foot = workspace.locator(".hws-foot-line");
+    const footBefore = await foot.innerText();
+    await sendInto(page, "One into this session.");
+    await sendInto(page, "Two into this session.");
+    await sendInto(page, "Three into this session.");
+    await workspace
+      .getByRole("button", { name: "Refresh sessions" })
+      .first()
+      .click();
+    await expect(rows).toHaveCount(before);
+    await expect(foot).toHaveText(footBefore);
+    const list = workspace.locator(".hws-catalogue");
+    for (const words of ["One into", "Two into", "Three into"])
+      await expect(list).not.toContainText(words);
+    report("rows_after_three_sends", { before, after: await rows.count() });
+  });
+
+  test("D2: a search opens the group its match is in", async ({ page }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    const list = workspace.locator(".hws-catalogue");
+    const automated = list.locator(
+      'section[aria-label="Automated runs"] .hws-session-row',
+    );
+    await expect(automated).toHaveCount(0);
+    await workspace.getByLabel("Find a session").fill("nightly");
+    await expect(automated).toHaveCount(2);
+    await expect(
+      list.getByRole("button", { name: "Automated runs" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await workspace.getByLabel("Find a session").fill("");
+    await expect(automated).toHaveCount(0);
+  });
+
+  test("E: a failed read says one plain line, keeps the box, and claims nothing", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    await sendInto(page, "Is it up yet?");
+    await expect(workspace.locator(".hws-work-line")).toHaveText(
+      "Running in Claude Code",
+    );
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture)
+        fixture.transcriptError = "Native transcript read was interrupted.";
+    });
+    const failure = workspace.locator(".hws-inline-error");
+    await expect(failure).toBeVisible({ timeout: 15_000 });
+    await expect(failure).toHaveText("Couldn’t read this session.Try again");
+    // Said where the newest would be, so it is in view at the foot.
+    await expect(failure).toBeInViewport();
+    await expect(workspace).not.toContainText("Native transcript");
+    await expect(workspace).not.toContainText("Refresh sessions");
+    await expect(workspace).not.toContainText("Running in");
+    // The box is the session's own: usable, with its words.
+    await expect(
+      workspace.locator(".hws-composer [data-placeholder]").first(),
+    ).toHaveAttribute("data-placeholder", "Message Claude Code…");
+    await expect(
+      workspace.locator('.hws-composer [contenteditable="true"]'),
+    ).toHaveCount(1);
+    await still(page, "21-read-failed-1311.png");
+    expect(await oldWords(page, "read-failed")).toEqual([]);
+    // Try again reads this session again.
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) delete fixture.transcriptError;
+    });
+    await failure.getByRole("button", { name: "Try again" }).click();
+    await expect(failure).toHaveCount(0);
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+  });
+
+  test("F: typing goes in while the list is read; only Send waits", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "All 412 tests pass",
+    );
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.listHeld = true;
+    });
+    await workspace
+      .getByRole("button", { name: "Refresh sessions" })
+      .first()
+      .click();
+    const editor = workspace
+      .locator('.hws-composer [contenteditable="true"]')
+      .first();
+    await expect(editor).toBeVisible();
+    await editor.click();
+    await page.keyboard.type("During the refresh.");
+    await expect(editor).toHaveText("During the refresh.");
+    const send = workspace.getByTestId("send-message");
+    await expect(send).toBeDisabled();
+    report("typing_during_refresh", {
+      editable: true,
+      send_disabled: await send.isDisabled(),
+    });
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.listHeld = false;
+    });
+    await expect(send).toBeEnabled({ timeout: 15_000 });
+    await expect(editor).toHaveText("During the refresh.");
+  });
+
+  test("H: the menu opened from the keyboard takes focus", async ({ page }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CHAT_TITLE).click();
+    const actions = workspace.getByRole("button", { name: "Session actions" });
+    await actions.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      workspace.locator(".hws-session-menu").getByRole("button", {
+        name: "Ask Luca",
+      }),
+    ).toBeFocused();
+  });
+
+  test("G: the Continue card", async ({ page }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, "Move the landing page").click();
+    await workspace
+      .getByRole("button", { name: "Continue session", exact: true })
+      .click();
+    const card = page.getByTestId("runtime-task-confirmation");
+    await expect(card).toBeVisible();
+    report("continue_card", await card.innerText());
+    for (const word of [
+      "native",
+      "exact session",
+      "Runtime",
+      "metadata",
+      "policy",
+    ])
+      await expect(card).not.toContainText(word);
+    await still(page, "22-continue-card-1311.png");
+  });
+
   test.describe("up close", () => {
     test.use({ deviceScaleFactor: 3 });
 
