@@ -23,9 +23,10 @@
 }
 
 /* Guarded by no-preference rather than switched off afterwards: under reduced
- * motion the breath never exists. */
+ * motion the breath never exists. A resting set (waiting on something that
+ * isn't arriving) never breathes either. */
 @media (prefers-reduced-motion: no-preference) {
-  .luca-thinking-cells circle {
+  .luca-thinking-cells:not([data-resting]) circle {
     animation: luca-thinking-breathe 1.7s cubic-bezier(0.45, 0, 0.55, 1) -0.4s
       infinite alternate;
   }

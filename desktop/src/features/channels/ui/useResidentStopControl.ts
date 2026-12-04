@@ -5,6 +5,8 @@ import { cancelActiveAgentTurn } from "@/features/agents/activeAgentTurnsStore";
 import {
   cancelManagedPresentation,
   getManagedPresentationTurn,
+  resumeManagedModelReachability,
+  standDownManagedModelReachability,
 } from "@/features/messages/managedPresentationStore";
 import type { ManagedResidentActivity } from "@/features/messages/managedPresentationTypes";
 import {
@@ -44,10 +46,13 @@ export function useResidentStopControl({
   // The model's identity is the conversation incarnation, not just its ID.
   // Old commands may finish, but A → B → A must not revive A's old controls.
   // biome-ignore lint/correctness/useExhaustiveDependencies: channelId deliberately creates a fresh transient lifecycle.
-  const { lifecycle, terminalTimers } = React.useMemo(
+  const { lifecycle, terminalTimers, modelCheckPaused } = React.useMemo(
     () => ({
       lifecycle: new ResidentStopState(),
       terminalTimers: new Map<string, number>(),
+      /** Turns whose model check is off while their row says "stopping"
+       *  (WP-73), by resident key. */
+      modelCheckPaused: new Map<string, string>(),
     }),
     [channelId],
   );
@@ -66,8 +71,22 @@ export function useResidentStopControl({
         currentLifecycle.current = null;
       for (const timer of terminalTimers.values()) window.clearTimeout(timer);
       terminalTimers.clear();
+      // Leaving the conversation ends its stopping states too.
+      for (const uiKey of modelCheckPaused.values())
+        resumeManagedModelReachability(uiKey);
+      modelCheckPaused.clear();
     };
-  }, [lifecycle, terminalTimers]);
+  }, [lifecycle, modelCheckPaused, terminalTimers]);
+
+  // The model check is off only while the row says it is stopping. When that
+  // ends and the turn is still in flight, the check starts over.
+  React.useEffect(() => {
+    for (const [key, uiKey] of modelCheckPaused) {
+      if (localStates.get(key) === "stopping") continue;
+      modelCheckPaused.delete(key);
+      resumeManagedModelReachability(uiKey);
+    }
+  }, [localStates, modelCheckPaused]);
 
   const publish = React.useCallback(() => {
     setView({ lifecycle, states: lifecycle.snapshot });
@@ -155,6 +174,14 @@ export function useResidentStopControl({
       if (!request) return;
       const { targets } = request;
       for (const key of targets) clearTimer(key);
+      // Stop takes over from the desktop's own model check (WP-73): from
+      // this moment the row says only that it is stopping.
+      for (const key of targets) {
+        const uiKey = presentationActivity.get(key)?.uiKey;
+        if (!uiKey) continue;
+        standDownManagedModelReachability(uiKey);
+        modelCheckPaused.set(key, uiKey);
+      }
       publish();
 
       let cancellable: CancellableManagedTurn[] = [];
@@ -299,6 +326,7 @@ export function useResidentStopControl({
       channelId,
       clearTimer,
       lifecycle,
+      modelCheckPaused,
       presentationActivity,
       publish,
       workKeys,

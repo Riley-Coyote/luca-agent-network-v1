@@ -856,6 +856,11 @@ export function ConversationAgentActivityStrip({
                 processActivity?.phase ?? "thinking",
                 processActivity?.failure ?? null,
                 processActivity?.handoffTargetName ?? null,
+                // WP-73: the shelf says only how a turn ended. While a turn
+                // is live its row alone says the model can't be reached.
+                processActivity?.failure
+                  ? (processActivity.modelUnreachable ?? null)
+                  : null,
               )?.label ?? null),
         dismissUiKey:
           isDismissableState(state) && processActivity?.uiKey

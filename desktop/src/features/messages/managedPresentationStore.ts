@@ -30,6 +30,10 @@ import {
 } from "@/features/messages/managedPresentationProtocol";
 import { classifyManagedFinalReconciliation } from "@/features/messages/managedPresentationReconciliation";
 import {
+  ManagedModelReachabilityWatcher,
+  type ManagedModelReachabilityProbe,
+} from "@/features/messages/managedModelReachability";
+import {
   dedupeManagedOperationalStatuses,
   mergeManagedActivityStep,
   parseManagedActivityStep,
@@ -105,6 +109,15 @@ let stagedActivityExpiryAt: number | null = null;
 const scheduler = new ManagedPresentationScheduler(
   flushManagedPresentationPublications,
 );
+/** The desktop's own check on a silent turn's model (WP-73). */
+const reachability = new ManagedModelReachabilityWatcher({
+  turn: (uiKey) => turns.get(uiKey) ?? null,
+  apply: (uiKey, modelUnreachable) => {
+    const current = turns.get(uiKey);
+    if (!current || current.modelUnreachable === modelUnreachable) return;
+    stageTurnPublication({ ...current, modelUnreachable });
+  },
+});
 
 function lookupKey(residentPubkey: string, receiptId: string): string {
   return `${residentPubkey.toLowerCase()}:${receiptId}`;
@@ -139,6 +152,7 @@ function createTurn(
     finalMessageId: null,
     finalReconciliation: null,
     lastFrameAt: now,
+    modelUnreachable: null,
     phase: waking ? "waking" : "thinking",
     receivedText: "",
     residentPubkey: normalizedPubkey,
@@ -177,6 +191,7 @@ function registerTurn(turn: ManagedPresentationTurn): void {
   rebuildLegacySnapshot(turn.conversationId);
   notifyLegacy(turn.conversationId);
   scheduleNearestDeadline();
+  reachability.watch(turn.uiKey, turn.residentPubkey, Date.now());
 }
 function activateResponseSlot(
   turn: ManagedPresentationTurn,
@@ -514,11 +529,13 @@ function processDeadlines(now = Date.now()): void {
       rearmed = true;
       continue;
     }
+    reachability.forget(current.uiKey);
     const next = activateTerminalResponseSlot(
       {
         ...current,
         deadlineAt: null,
         failure: current.sessionEpoch === 0 ? "unavailable" : current.failure,
+        modelUnreachable: null,
         phase: "needs_attention",
       },
       now,
@@ -555,6 +572,7 @@ function removeTurn(uiKey: string): void {
   durableInterruptedUiKeys.delete(uiKey);
   lowestSeenSequence.delete(uiKey);
   traceLife.delete(uiKey);
+  reachability.forget(uiKey);
   removeManagedPresentationActivity(uiKey, current.conversationId);
   for (const [key, value] of lookupToUiKey) {
     if (value === uiKey) lookupToUiKey.delete(key);
@@ -816,6 +834,26 @@ export function ingestManagedPresentationFrame(frameValue: unknown): void {
       markTerminalFrame(frameLookupKey, next.uiKey);
       break;
   }
+  // Any frame that is not liveness shows the model is being reached: the
+  // words go, and silence starts over. A failure says why it died when it
+  // died while (or just after) the model could not be reached.
+  const frameAt = Date.now();
+  next = {
+    ...next,
+    modelUnreachable:
+      frame.kind === "failed" && next.failure === "runtime"
+        ? reachability.endingFor(next.uiKey, frameAt)
+        : null,
+  };
+  if (
+    frame.kind === "completed" ||
+    frame.kind === "cancelled" ||
+    frame.kind === "failed"
+  ) {
+    reachability.forget(next.uiKey);
+  } else {
+    reachability.noteFrame(next.uiKey, frameAt);
+  }
   rememberOpenerSequence(current.uiKey, openerSequence);
   stageTurnPublication(
     next,
@@ -850,12 +888,14 @@ export function cancelManagedPresentation(
   if (!current) return null;
 
   clearPending(current.uiKey);
+  reachability.forget(current.uiKey);
   const next = activateTerminalResponseSlot(
     {
       ...current,
       bufferedText: "",
       deadlineAt: null,
       failure: null,
+      modelUnreachable: null,
       phase: "stopped",
       receivedText: current.visibleText,
     },
@@ -867,6 +907,37 @@ export function cancelManagedPresentation(
   publishTurn(next, topologyChanged, Date.now() + MANAGED_TERMINAL_ACTIVITY_MS);
   scheduleNearestDeadline();
   return next;
+}
+
+/**
+ * The owner pressed Stop on this turn (WP-73). Stop takes over from the
+ * desktop's own check: no more tests run for the turn, and the can't-reach
+ * words go at once, so the row reads as any stopping row does.
+ */
+export function standDownManagedModelReachability(uiKey: string): void {
+  reachability.forget(uiKey);
+  const current = turns.get(uiKey);
+  if (!current?.modelUnreachable) return;
+  stageTurnPublication({ ...current, modelUnreachable: null });
+}
+
+/**
+ * The row no longer says it is stopping (WP-73): the Stop ran out, failed, or
+ * found the turn already ended on the runtime's side. A turn still in flight
+ * is watched again as if it had just gone silent; an ended turn stays as it
+ * is.
+ */
+export function resumeManagedModelReachability(uiKey: string): void {
+  const turn = turns.get(uiKey);
+  if (
+    !turn ||
+    terminalUiKeys.has(uiKey) ||
+    turn.deadlineAt === null ||
+    turn.finalMessageId !== null
+  ) {
+    return;
+  }
+  reachability.watch(uiKey, turn.residentPubkey, Date.now());
 }
 
 export async function ensureManagedPresentationListener(): Promise<void> {
@@ -936,11 +1007,13 @@ export function failManagedPresentationWake(
     return;
   }
   const now = Date.now();
+  reachability.forget(current.uiKey);
   const next = activateTerminalResponseSlot(
     {
       ...current,
       deadlineAt: null,
       failure: "unavailable",
+      modelUnreachable: null,
       phase: "needs_attention",
     },
     now,
@@ -980,11 +1053,13 @@ export function hydrateManagedOperationalStatuses(
         continue;
       }
       clearPending(current.uiKey);
+      reachability.forget(current.uiKey);
       const next = activateTerminalResponseSlot(
         flushUnpaintedTail({
           ...current,
           deadlineAt: null,
           failure: "runtime",
+          modelUnreachable: null,
           phase: "needs_attention",
         }),
         Date.now(),
@@ -1059,6 +1134,7 @@ function mergeReceiptRace(
     terminalDrainDeadlines.get(authenticatedUiKey);
   const authenticatedLiveDeadline = liveDrainDeadlines.get(authenticatedUiKey);
   turns.delete(authenticatedUiKey);
+  reachability.forget(authenticatedUiKey);
   turns.set(optimisticUiKey, merged);
   if (authenticatedPending) {
     pendingGraphemes.set(optimisticUiKey, authenticatedPending);
@@ -1188,6 +1264,7 @@ export function reconcileManagedPresentationFinal(
     return current;
   }
   lookupToUiKey.set(finalLookupKey, current.uiKey);
+  reachability.forget(current.uiKey);
   let next: ManagedPresentationTurn = {
     ...current,
     activitySteps: settleManagedActivitySteps(current.activitySteps),
@@ -1196,6 +1273,7 @@ export function reconcileManagedPresentationFinal(
     durableReceiptId: dispatchReceiptId,
     failure: null,
     finalMessageId: finalMessageId ?? current.finalMessageId,
+    modelUnreachable: null,
     phase: "finalizing",
   };
   if (
@@ -1451,8 +1529,16 @@ export function getManagedPresentationSchedulerStatsForTests(): {
   };
 }
 
+/** Replace the native reachability check; null restores the real one. */
+export function setManagedModelReachabilityProbeForTests(
+  probe: ManagedModelReachabilityProbe | null,
+): void {
+  reachability.setProbeForTests(probe);
+}
+
 export function resetManagedPresentationStore(): void {
   scheduler.reset();
+  reachability.reset();
   timelinePlacement.resetManagedTimelineProjectionState();
   const activeTurnListeners = [...turnListeners.values()];
   const activeTopologyListeners = [...topologyListeners.values()];

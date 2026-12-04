@@ -30,6 +30,15 @@ export type ManagedPresentationFailure =
   | "publication"
   | "unavailable";
 
+/**
+ * The desktop's own check found that this Mac can't reach the resident's
+ * model. It says only what was checked: a host and a port, from here.
+ */
+export type ManagedModelUnreachable = {
+  /** The provider's plain name ("Claude"), or null where there is none. */
+  provider: string | null;
+};
+
 export type ManagedFinalReconciliation =
   | "equal"
   | "signed_extends_stream"
@@ -86,6 +95,9 @@ export type ManagedPresentationTurn = {
   finalMessageId: string | null;
   finalReconciliation: ManagedFinalReconciliation | null;
   lastFrameAt: number;
+  /** Set while a silent turn's model can't be reached (two failed checks),
+   *  and kept on a turn that failed while, or soon after, it could not. */
+  modelUnreachable: ManagedModelUnreachable | null;
   phase: ManagedPresentationDisplayPhase;
   receivedText: string;
   residentPubkey: string;
@@ -123,6 +135,8 @@ export type ManagedResidentActivity = {
   dispatchReceiptId?: string;
   failure: ManagedPresentationFailure | null;
   handoffTargetName: string | null;
+  /** Mirrors the turn's: the shelf says it from the same copy source. */
+  modelUnreachable: ManagedModelUnreachable | null;
   phase: ManagedPresentationDisplayPhase;
   residentPubkey: string;
   /** A run whose answer already landed, kept only for its work summary. */

@@ -631,6 +631,26 @@ export const MessageRow = React.memo(
           : managedPhase === "writing" || managedPhase === "finalizing"
             ? "writing"
             : null;
+    // WP-73 · the desktop's own check: while a silent turn's model can't be
+    // reached from this Mac, the live words say so (one copy source), the
+    // busy mark rests, and the phase comes back the moment it clears.
+    // Once the owner presses Stop, Stop speaks for the row and this goes.
+    const stopPressed = Boolean(
+      residentStop && message.pubkey && residentStop.isStopping(message.pubkey),
+    );
+    const modelUnreachableCopy =
+      message.managedPresentation?.modelUnreachable &&
+      !stopPressed &&
+      (managedPhase === "thinking" ||
+        managedPhase === "working" ||
+        managedPhase === "writing")
+        ? managedOperationalCopy(
+            managedPhase,
+            null,
+            null,
+            message.managedPresentation.modelUnreachable,
+          )
+        : null;
     // The pending reply and its final message keep the same mark column, so
     // choosing a quiet in-chat identity never moves the text.
     const showResidentMarkGutter = Boolean(!ownBubble && message.pubkey);
@@ -713,53 +733,6 @@ export const MessageRow = React.memo(
       </Tooltip>
     ) : null;
 
-    const managedStatusNode = (() => {
-      if (interruptedOwnerReceipt) {
-        return (
-          <p
-            className="mt-1 text-2xs leading-4 text-ink-faint"
-            data-testid="managed-interrupted-status"
-            role="status"
-          >
-            Previous resident response interrupted after restart
-          </p>
-        );
-      }
-      const managed = message.managedPresentation;
-      if (!managed) return null;
-      if (managed.phase === "finalizing") return null;
-      // A failed handoff is already reduced to one compact timeline sentence
-      // ("Couldn’t reach Luca."). Repeating it as metadata immediately below
-      // recreates the duplicate failure treatment this projection removes.
-      if (managed.handoffTargetName) return null;
-      const status = managedOperationalCopy(
-        managed.phase,
-        managed.failure,
-        managed.handoffTargetName ?? null,
-      );
-      if (!status) return null;
-      return (
-        <p
-          className={cn(
-            "mt-1 text-xs",
-            // A recoverable state is not an alarm. This sentence sits in the
-            // reading column at full measure, and painting it `destructive`
-            // spent the system's one signal colour on a paragraph — the shape
-            // the canon allows on a status MARK and nowhere else. The
-            // resident's mark carries the hue; the sentence states the outcome
-            // in ink. Same division the activity shelf makes.
-            status.tone === "attention"
-              ? "text-ink-muted"
-              : "text-muted-foreground",
-          )}
-          data-testid="managed-response-status"
-          role="status"
-        >
-          {status.label}
-        </p>
-      );
-    })();
-
     // While a reply is coming, the resident's own mark carries the continuous
     // live signal and one quiet word beside the name says what — "thinking",
     // "reading files", "writing". This row owns that state in a direct
@@ -785,6 +758,71 @@ export const MessageRow = React.memo(
           residentMarkLive === "writing" && message.body === ""
           ? "writing"
           : null;
+    // Said once, where the row's phase word lives: in the header while no
+    // text has arrived, on the status line once the reply has begun. Never
+    // both. If the header has no live word to replace, the status line says
+    // it, so the sentence is never lost either.
+    const headerShowsModelCopy = Boolean(
+      modelUnreachableCopy &&
+        replyBody.length === 0 &&
+        (activityTrace ? activityTrace.status === "working" : activityWord),
+    );
+    const statusLineModelUnreachable =
+      modelUnreachableCopy && !headerShowsModelCopy
+        ? (message.managedPresentation?.modelUnreachable ?? null)
+        : null;
+    const managedStatusNode = (() => {
+      if (interruptedOwnerReceipt) {
+        return (
+          <p
+            className="mt-1 text-2xs leading-4 text-ink-faint"
+            data-testid="managed-interrupted-status"
+            role="status"
+          >
+            Previous resident response interrupted after restart
+          </p>
+        );
+      }
+      const managed = message.managedPresentation;
+      if (!managed) return null;
+      if (managed.phase === "finalizing") return null;
+      // A failed handoff is already reduced to one compact timeline sentence
+      // ("Couldn’t reach Luca."). Repeating it as metadata immediately below
+      // recreates the duplicate failure treatment this projection removes.
+      if (managed.handoffTargetName) return null;
+      const status = managedOperationalCopy(
+        managed.phase,
+        managed.failure,
+        managed.handoffTargetName ?? null,
+        // A failed turn says why on its ending; a live one only here when
+        // the header is not already saying it.
+        managed.failure
+          ? (managed.modelUnreachable ?? null)
+          : statusLineModelUnreachable,
+      );
+      if (!status) return null;
+      return (
+        <p
+          className={cn(
+            "mt-1 text-xs",
+            // A recoverable state is not an alarm. This sentence sits in the
+            // reading column at full measure, and painting it `destructive`
+            // spent the system's one signal colour on a paragraph — the shape
+            // the canon allows on a status MARK and nowhere else. The
+            // resident's mark carries the hue; the sentence states the outcome
+            // in ink. Same division the activity shelf makes.
+            status.tone === "attention"
+              ? "text-ink-muted"
+              : "text-muted-foreground",
+          )}
+          data-testid="managed-response-status"
+          role="status"
+        >
+          {status.label}
+        </p>
+      );
+    })();
+
     // What the runtime narrated, when it said anything the verb did not.
     const narration =
       privateTraceConversation &&
@@ -850,16 +888,29 @@ export const MessageRow = React.memo(
           </span>
         ) : null}
         {statusMetadataNode}
-        {activityWord ? (
+        {/* While the tail line says the model can't be reached, the header
+            keeps no word of its own: one status statement per row. */}
+        {activityWord && (stopping || !statusLineModelUnreachable) ? (
           <span
-            className="text-ink-faint"
+            className={
+              headerShowsModelCopy && !stopping
+                ? "text-ink-muted"
+                : "text-ink-faint"
+            }
             data-testid="resident-activity-word"
             role="status"
           >
-            {stopping ? "stopping" : activityWord}
+            {stopping
+              ? "stopping"
+              : headerShowsModelCopy && modelUnreachableCopy
+                ? modelUnreachableCopy.label
+                : activityWord}
             {/* The word says what; the cells say it is alive. A turn being
-                stopped is winding down, so it says so and goes still. */}
-            {stopping ? null : <ThinkingCells />}
+                stopped is winding down, so it says so and goes still. A turn
+                whose model can't be reached is waiting, so its cells rest. */}
+            {stopping ? null : (
+              <ThinkingCells resting={Boolean(modelUnreachableCopy)} />
+            )}
           </span>
         ) : null}
       </div>
@@ -961,6 +1012,10 @@ export const MessageRow = React.memo(
           ) : undefined
         }
         stopping={stopping}
+        waitingOnModel={Boolean(modelUnreachableCopy)}
+        modelUnreachableLabel={
+          headerShowsModelCopy ? (modelUnreachableCopy?.label ?? null) : null
+        }
         onStop={
           showStop && stopPubkey
             ? () => residentStop?.onStop(stopPubkey)
@@ -1417,6 +1472,8 @@ export const MessageRow = React.memo(
       next.message.managedPresentation?.finalReconciliation &&
     prev.message.managedPresentation?.failure ===
       next.message.managedPresentation?.failure &&
+    prev.message.managedPresentation?.modelUnreachable ===
+      next.message.managedPresentation?.modelUnreachable &&
     prev.message.managedPresentation?.streaming ===
       next.message.managedPresentation?.streaming &&
     prev.message.activityTraceReceiptId ===

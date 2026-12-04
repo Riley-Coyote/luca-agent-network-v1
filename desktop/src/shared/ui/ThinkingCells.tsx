@@ -13,7 +13,15 @@ import "./thinkingCells.css";
  * draws back, so the joins come and go. Decorative: the word beside them
  * carries the meaning. Under reduced motion they rest, apart.
  */
-export function ThinkingCells({ className }: { className?: string }) {
+export function ThinkingCells({
+  className,
+  resting = false,
+}: {
+  className?: string;
+  /** Waiting on something that isn't arriving: the cells hold their rest
+   *  form (middle size, apart), the same one reduced motion shows. */
+  resting?: boolean;
+}) {
   // A filter is found by id, so every instance needs its own, and React's ids
   // carry characters a `url(#…)` reference should not have to escape.
   const filterId = `luca-thinking-${React.useId().replace(/[^\w-]/g, "")}`;
@@ -21,6 +29,7 @@ export function ThinkingCells({ className }: { className?: string }) {
     <svg
       aria-hidden="true"
       className={cn("luca-thinking-cells", className)}
+      data-resting={resting ? "true" : undefined}
       data-testid="thinking-cells"
       focusable="false"
       viewBox="0 0 16 8"

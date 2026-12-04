@@ -98,6 +98,7 @@ function sameActivity(
       activity.phase === rightActivity.phase &&
       activity.failure === rightActivity.failure &&
       activity.handoffTargetName === rightActivity.handoffTargetName &&
+      activity.modelUnreachable === rightActivity.modelUnreachable &&
       activity.settled === rightActivity.settled &&
       activity.startedAt === rightActivity.startedAt &&
       activity.steps.length === rightActivity.steps.length &&
@@ -129,6 +130,7 @@ function rebuildConversation(conversationId: string): void {
       dispatchReceiptId: candidate.dispatchReceiptId,
       failure: candidate.failure,
       handoffTargetName: candidate.handoffTargetName,
+      modelUnreachable: candidate.modelUnreachable,
       phase: candidate.phase,
       residentPubkey: candidate.residentPubkey,
       settled: candidate.settled,
@@ -207,6 +209,7 @@ export function upsertManagedPresentationActivity(
       turn.failure === "publication"
         ? managedHandoffTargetName(turn.visibleText)
         : null,
+    modelUnreachable: turn.modelUnreachable,
     phase: turn.phase,
     residentPubkey: turn.residentPubkey,
     settled,
@@ -220,6 +223,7 @@ export function upsertManagedPresentationActivity(
     previous.creationOrdinal === next.creationOrdinal &&
     previous.failure === next.failure &&
     previous.handoffTargetName === next.handoffTargetName &&
+    previous.modelUnreachable === next.modelUnreachable &&
     previous.phase === next.phase &&
     previous.residentPubkey === next.residentPubkey &&
     previous.settled === next.settled &&

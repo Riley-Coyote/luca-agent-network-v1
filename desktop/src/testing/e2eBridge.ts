@@ -1192,6 +1192,16 @@ declare global {
     /** Add and publish one owner-authored exchange head after startup. */
     __BUZZ_E2E_EMIT_MOCK_EXCHANGE__?: (input: MockExchangeSeed) => string;
     __BUZZ_E2E_EMIT_TAURI_EVENT__?: (event: string, payload: unknown) => void;
+    /**
+     * How the desktop's model reachability check answers for a Claude-family
+     * resident (WP-73): for every one, or only `residentPubkey`. `named: false`
+     * answers without the provider's name, as a base address does. Other
+     * runtimes answer `unknown`, as the app does.
+     */
+    __BUZZ_E2E_SET_MODEL_REACHABILITY__?: (
+      mode: MockModelReachabilityMode,
+      options?: { residentPubkey?: string; named?: boolean },
+    ) => void;
     /** A resident asks for a project while the app is open (WP-44). */
     __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (
       seed: MockProjectProposalSeed,
@@ -1715,6 +1725,25 @@ const STARTER_WELCOME_CHANNEL_NAME = "welcome-everyone";
 // the lost flag set by `mock.identityLost`. Reset to false on each fresh page
 // load (module re-evaluation), so tests start in a clean state.
 let mockIdentityLostCleared = false;
+/** The desktop's model reachability check (WP-73); a spec sets it. */
+type MockModelReachabilityMode =
+  | "reachable"
+  | "unreachable"
+  | "unknown"
+  | "hang"
+  | "throw";
+type MockModelReachabilityAnswer = {
+  mode: MockModelReachabilityMode;
+  named: boolean;
+};
+let mockModelReachability: MockModelReachabilityAnswer = {
+  mode: "unknown",
+  named: true,
+};
+const mockModelReachabilityByResident = new Map<
+  string,
+  MockModelReachabilityAnswer
+>();
 // Same pattern for `mock.identityLocked`.
 let mockIdentityLockedCleared = false;
 
@@ -10908,6 +10937,18 @@ export function maybeInstallE2eTauriMocks() {
     config.mock.stallWebsocketSends = stall;
     if (!stall) mockWebsocketSendMutexWedged = false;
   };
+  window.__BUZZ_E2E_SET_MODEL_REACHABILITY__ = (mode, options) => {
+    const answer = { mode, named: options?.named ?? true };
+    if (options?.residentPubkey) {
+      mockModelReachabilityByResident.set(
+        options.residentPubkey.toLowerCase(),
+        answer,
+      );
+    } else {
+      mockModelReachability = answer;
+      mockModelReachabilityByResident.clear();
+    }
+  };
   window.__BUZZ_E2E_SET_OPERATIONAL_STATUSES__ = (statuses) => {
     const activeConfig = getConfig();
     if (activeConfig?.mock)
@@ -14013,6 +14054,36 @@ export function maybeInstallE2eTauriMocks() {
         return structuredClone(activeConfig?.mock?.activityTraces ?? []);
       case "list_managed_conversation_operational_status":
         return activeConfig?.mock?.managedOperationalStatuses ?? [];
+      // The browser preview never opens a socket: a spec says how the check
+      // answers, and "unknown" (which changes nothing) is the default. As in
+      // the app, only a Claude-family resident's address is ever known.
+      case "probe_model_reachability": {
+        const residentPubkey = String(
+          (payload as { residentPubkey?: unknown } | undefined)
+            ?.residentPubkey ?? "",
+        ).toLowerCase();
+        const agent = mockManagedAgents.find(
+          (candidate) => candidate.pubkey.toLowerCase() === residentPubkey,
+        );
+        if (
+          !agent ||
+          agent.native_runtime_binding ||
+          mockRuntimeFamily(agent.agent_command) !== "claude_code"
+        ) {
+          return { status: "unknown", provider: null };
+        }
+        const answer =
+          mockModelReachabilityByResident.get(residentPubkey) ??
+          mockModelReachability;
+        if (answer.mode === "hang") return new Promise(() => {});
+        if (answer.mode === "throw")
+          throw new Error("Model reachability check failed.");
+        return {
+          status: answer.mode,
+          provider:
+            answer.mode === "unknown" || !answer.named ? null : "Claude",
+        };
+      }
       case "list_pending_managed_permissions":
         return activeConfig?.mock?.managedPermissions ?? [];
       // Authoritative snapshots: empty for ordinary mock conversations, the

@@ -34,6 +34,42 @@ function step(overrides = {}) {
 }
 
 describe("managed operational presentation", () => {
+  it("says only what the desktop checked when the model can't be reached", () => {
+    const claude = { provider: "Claude" };
+    for (const phase of ["thinking", "working", "writing"]) {
+      assert.deepEqual(managedOperationalCopy(phase, null, null, claude), {
+        label: "Can’t reach Claude · Still trying",
+        tone: "attention",
+      });
+      assert.equal(managedOperationalCopy(phase, null, null, null), null);
+    }
+    assert.deepEqual(
+      managedOperationalCopy("thinking", null, null, { provider: null }),
+      { label: "Can’t reach the model · Still trying", tone: "attention" },
+    );
+    assert.deepEqual(
+      managedOperationalCopy("failed", "runtime", null, claude),
+      {
+        label: "Couldn’t reach Claude · Check your connection",
+        tone: "attention",
+      },
+    );
+    // Everything else keeps its own words.
+    assert.equal(
+      managedOperationalCopy("finalizing", null, null, claude).label,
+      "Finalizing response",
+    );
+    assert.equal(
+      managedOperationalCopy("stopped", null, null, claude).label,
+      "Stopped · Response may be incomplete",
+    );
+    assert.equal(
+      managedOperationalCopy("needs_attention", "unavailable", null, claude)
+        .label,
+      "Resident unavailable · Check its setup",
+    );
+  });
+
   it("maps typed failures without protocol terminology", () => {
     assert.deepEqual(managedOperationalCopy("failed", "runtime"), {
       label: "Resident stopped unexpectedly",

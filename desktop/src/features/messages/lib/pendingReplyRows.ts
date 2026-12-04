@@ -106,6 +106,7 @@ export function pendingReplyRows({
     phase: "waking" | "thinking" | "working" | "writing",
     label: string | undefined,
     anchorAt: number,
+    modelUnreachable: ManagedResidentActivity["modelUnreachable"] = null,
   ) => {
     const key = normalizePubkey(pubkey);
     if (!key || withText.has(key) || rows.has(key)) return;
@@ -132,6 +133,7 @@ export function pendingReplyRows({
         failure: null,
         finalReconciliation: null,
         finalMessageId: null,
+        modelUnreachable,
         phase,
         streaming: true,
         uiKey: `${PENDING_PREFIX}${key}`,
@@ -158,6 +160,8 @@ export function pendingReplyRows({
         // A zero anchor is not a time the owner started waiting; it would put
         // this row under a 1970 day divider at the tail of the conversation.
         activity.startedAt || now,
+        // The desktop's own check (WP-73): the waiting row says so too.
+        activity.modelUnreachable,
       );
     }
   }

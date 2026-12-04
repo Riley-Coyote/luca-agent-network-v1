@@ -1285,6 +1285,7 @@ pub fn run() {
             begin_luca_first_meeting,
             list_cancellable_managed_turns,
             list_managed_conversation_operational_status,
+            probe_model_reachability,
             cancel_managed_turn,
             list_pending_managed_permissions,
             list_pending_managed_inputs,

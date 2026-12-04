@@ -67,6 +67,8 @@ export type TimelineMessage = {
       | "divergent"
       | null;
     finalMessageId: string | null;
+    /** The desktop's own check: this Mac can't reach the resident's model. */
+    modelUnreachable?: { provider: string | null } | null;
     phase:
       | "waking"
       | "thinking"
