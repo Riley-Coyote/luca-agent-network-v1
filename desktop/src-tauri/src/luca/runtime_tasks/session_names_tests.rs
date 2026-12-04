@@ -79,7 +79,7 @@ impl Profile {
         let folder = self.folder("claude-work");
         let mut lines = vec![
             serde_json::json!({"parentUuid":null,"type":"user","sessionId":id,"cwd":folder,
-                "isSidechain":false,"entrypoint":entrypoint,
+                "isSidechain":false,"entrypoint":entrypoint,"promptSource":"sdk",
                 "message":{"content":"{\"type\":\"custom-title\",\"customTitle\":\"SYNTHETIC_NOT_A_NAME\"}"}})
             .to_string(),
             serde_json::json!({"type":"permission-mode","sessionId":id,"permissionMode":"default"})
@@ -97,12 +97,22 @@ impl Profile {
     }
 
     fn list(&self, limit: usize, automated: usize) -> RuntimeTaskTargetListV1 {
+        self.list_open(limit, automated, &HashSet::new())
+    }
+
+    fn list_open(
+        &self,
+        limit: usize,
+        automated: usize,
+        open: &HashSet<Uuid>,
+    ) -> RuntimeTaskTargetListV1 {
         list_connected_session_targets(
             &self.source,
             self.runtime(),
             &HashSet::new(),
             limit,
             automated,
+            open,
         )
         .unwrap()
     }
@@ -123,6 +133,13 @@ fn custom_title(id: &str, title: &str) -> String {
         r#"{{"type":"custom-title","customTitle":{},"sessionId":"{id}"}}"#,
         serde_json::to_string(title).unwrap()
     )
+}
+
+/// A later request typed into a Claude Code session.
+fn request(id: &str) -> String {
+    serde_json::json!({"parentUuid":null,"type":"user","sessionId":id,"promptSource":"sdk",
+        "message":{"content":"SYNTHETIC_REQUEST \"promptSource\":\"sdk\""}})
+    .to_string()
 }
 
 fn ai_title(id: &str, title: &str) -> String {
@@ -201,6 +218,24 @@ fn a_name_drops_characters_a_person_cannot_see() {
     assert_eq!(
         clean_name("so\u{ad}ft\u{200b}\u{2060}\u{e0101} gap").as_deref(),
         Some("soft gap")
+    );
+    assert_eq!(
+        clean_name("sh\u{206a}ap\u{206f}e").as_deref(),
+        Some("shape")
+    );
+    // Nothing visible left is none.
+    assert_eq!(
+        clean_name("\u{3164} \u{115f}\u{1160} \u{ffa0}\u{2800}"),
+        None
+    );
+    assert_eq!(
+        clean_name("\u{2800} braille \u{3164}").as_deref(),
+        Some("\u{2800} braille \u{3164}")
+    );
+    // A folder's name for Luca is cleaned the same way.
+    assert_eq!(
+        super::super::clean_label("my\u{200b}folder\u{e0041}").as_deref(),
+        Some("myfolder")
     );
 }
 
@@ -355,6 +390,102 @@ fn claude_program_runs_are_set_aside_unless_the_app_keeps_them() {
     assert!(luca.candidates.iter().all(|c| !c.automated));
     assert_eq!(luca.candidates.len(), 3);
     assert_eq!(luca.automated_count, 3);
+}
+
+#[test]
+fn a_claude_program_session_is_automated_only_as_a_closed_unrecorded_one_shot() {
+    let profile = Profile::new(ConnectedBrainSourceKindV1::ClaudeHistory);
+    let records = tempdir().unwrap();
+    // sdk + one request: automated.
+    profile.claude(&id(1), "sdk-cli", &[], NOW);
+    // sdk + many requests: the person's.
+    profile.claude(
+        &id(2),
+        "sdk-cli",
+        &[request(&id(2)), request(&id(2))],
+        NOW - 1,
+    );
+    // sdk + one request + the Claude app's record: the person's.
+    profile.claude(&id(3), "sdk-py", &[], NOW - 2);
+    app_record(records.path(), "local_c.json", &id(3), "Kept by the app");
+    // sdk + one request, open right now: the person's.
+    profile.claude(&id(4), "sdk-ts", &[], NOW - 3);
+    // sdk + one request, too large to read whole: the person's.
+    let big = (0..140)
+        .map(|_| {
+            serde_json::json!({"type":"progress","sessionId":id(5),"data":"g".repeat(64 * 1024)})
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    profile.claude(&id(5), "sdk-cli", &big, NOW - 4);
+    let open = HashSet::from([Uuid::parse_str(&id(4)).unwrap()]);
+    let list = with_app_records(Some(records.path()), || profile.list_open(50, 20, &open));
+    let rows = list
+        .candidates
+        .iter()
+        .map(|c| (c.target.provider_session_id.to_string(), c.automated))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        vec![
+            (id(1), true),
+            (id(2), false),
+            (id(3), false),
+            (id(4), false),
+            (id(5), false),
+        ]
+    );
+    // Closed again, the open one-shot is set aside after all.
+    let list = with_app_records(Some(records.path()), || profile.list(50, 20));
+    assert!(list
+        .candidates
+        .iter()
+        .any(|c| c.automated && c.target.provider_session_id.to_string() == id(4)));
+}
+
+#[test]
+fn a_title_line_starting_exactly_at_the_tails_edge_is_read() {
+    let profile = Profile::new(ConnectedBrainSourceKindV1::ClaudeHistory);
+    for (n, extra) in [(1, 0), (2, 1)] {
+        let session = id(n);
+        let title = custom_title(&session, "At the edge");
+        let skeleton =
+            serde_json::json!({"type":"progress","sessionId":session,"data":""}).to_string();
+        // From the title's first byte to the end: exactly 64 KB, then one byte more.
+        let pad = 64 * 1024 + extra - (title.len() + 1) - (skeleton.len() + 1);
+        let filler =
+            serde_json::json!({"type":"progress","sessionId":session,"data":"p".repeat(pad)})
+                .to_string();
+        profile.claude(&session, "claude-desktop", &[title, filler], NOW - n as u64);
+    }
+    assert_eq!(
+        names_of(&profile.list(50, 20)),
+        vec![
+            ("At the edge".to_owned(), true),
+            ("Claude Code session 00000002".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn a_rename_with_text_that_cannot_be_decoded_is_still_the_newest() {
+    let profile = Profile::new(ConnectedBrainSourceKindV1::ClaudeHistory);
+    let session = id(1);
+    let broken = format!(
+        r#"{{"type":"custom-title","customTitle":"Fix \ud800 page","sessionId":"{session}"}}"#
+    );
+    profile.claude(
+        &session,
+        "claude-desktop",
+        &[custom_title(&session, "Older rename"), broken],
+        NOW,
+    );
+    let name = profile.list(50, 20).candidates[0].label.clone();
+    assert!(
+        name.starts_with("Fix ") && name.ends_with(" page"),
+        "{name:?}"
+    );
+    assert!(name.contains('\u{fffd}'));
 }
 
 #[test]
@@ -566,10 +697,46 @@ fn real_profile_numbers() {
         with_app_records(records.as_deref(), || {
             for pass in ["cold", "warm"] {
                 let started = Instant::now();
-                let list =
-                    list_connected_session_targets(&source, runtime, &HashSet::new(), 50, 20)
-                        .unwrap();
+                let list = list_connected_session_targets(
+                    &source,
+                    runtime,
+                    &HashSet::new(),
+                    50,
+                    20,
+                    &HashSet::new(),
+                )
+                .unwrap();
                 let ms = started.elapsed().as_millis();
+                // One session to follow, by its id's first characters: is it the person's,
+                // and does Luca's list (automated runs left out) carry it?
+                if let Ok(prefix) = std::env::var("WP75_FOLLOW_SESSION") {
+                    let follows = |list: &RuntimeTaskTargetListV1| {
+                        list.candidates
+                            .iter()
+                            .find(|c| {
+                                c.target
+                                    .provider_session_id
+                                    .to_string()
+                                    .starts_with(&prefix)
+                            })
+                            .map(|c| if c.automated { "automated" } else { "person" })
+                            .unwrap_or("not listed")
+                    };
+                    let luca = list_connected_session_targets(
+                        &source,
+                        runtime,
+                        &HashSet::new(),
+                        50,
+                        0,
+                        &HashSet::new(),
+                    )
+                    .unwrap();
+                    println!(
+                        "{runtime} {pass}: followed session on the page: {}; on Luca's list: {}",
+                        follows(&list),
+                        follows(&luca)
+                    );
+                }
                 let people = list.candidates.iter().filter(|c| !c.automated);
                 let named = people.clone().filter(|c| c.titled).count();
                 println!(

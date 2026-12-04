@@ -515,6 +515,20 @@ pub(super) async fn dashboard_claude_snapshot(profile_root: PathBuf) -> Option<S
     (success && claude_agents_snapshot(&output).is_ok()).then_some(output)
 }
 
+/// The Claude Code sessions a bounded availability snapshot shows open right
+/// now. Used only to keep a session out of the automated runs, never to act.
+pub(super) fn dashboard_claude_open_sessions(output: Option<&str>) -> HashSet<Uuid> {
+    output
+        .and_then(|output| claude_agents_snapshot(output).ok())
+        .and_then(|snapshot| snapshot.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| row.get("kind").and_then(|v| v.as_str()) == Some("interactive"))
+        .filter_map(|row| row.get("sessionId").and_then(|v| v.as_str()))
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect()
+}
+
 /// Only the same exact-controller validator as dispatch may establish live state.
 pub(super) fn dashboard_claude_is_live(
     output: &str,

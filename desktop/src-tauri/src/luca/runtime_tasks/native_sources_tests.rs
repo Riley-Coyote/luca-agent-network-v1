@@ -83,8 +83,15 @@ fn native_listing_works_without_any_brain_store_and_exposes_no_bodies_or_paths()
     let source = fixture
         .issue(&mut registry, CapabilityPermissionDecision::AllowOnce, now)
         .unwrap();
-    let list =
-        targets::list_connected_session_targets(&source, "codex", &HashSet::new(), 20, 0).unwrap();
+    let list = targets::list_connected_session_targets(
+        &source,
+        "codex",
+        &HashSet::new(),
+        20,
+        0,
+        &HashSet::new(),
+    )
+    .unwrap();
     assert_eq!(list.candidates.len(), 1);
     registry
         .remember(&fixture.scope, &source.source_id, &list, now)

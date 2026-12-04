@@ -1655,6 +1655,16 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
             selected.as_ref().ok_or("Choose an exact session source.")?,
         )?
     };
+    // The one availability check, taken before listing so an open Claude Code
+    // session is never set aside as an automated run.
+    let live = if input.target_runtime == "claude_code" {
+        tauri::async_runtime::block_on(delegation::dashboard_claude_snapshot(
+            source.canonical_root.clone(),
+        ))
+    } else {
+        None
+    };
+    let open_sessions = delegation::dashboard_claude_open_sessions(live.as_deref());
     // The native permission card can wait for the owner. Start the filesystem
     // budget only after that decision, not before it.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1672,6 +1682,7 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
         &excluded,
         limit,
         0,
+        &open_sessions,
     )?;
     if cancelled() {
         return Err(
@@ -1682,25 +1693,18 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
     if native_lookup {
         native_sources::remember_listed_sessions(app, &access_scope, &source.source_id, &list)?;
     }
-    // The same bounded check the person's page uses tells an open Claude Code
-    // session from a saved one.
-    let live = if input.target_runtime == "claude_code" && !list.candidates.is_empty() {
-        tauri::async_runtime::block_on(delegation::dashboard_claude_snapshot(
-            source.canonical_root.clone(),
-        ))
-    } else {
-        None
-    };
     let candidates = list
         .candidates
         .into_iter()
         .map(|candidate| {
             let (routing, live_state) = resident_session_route(&candidate, live.as_deref());
-            // The session's own title, or its folder's name when it has none.
+            // The session's own title, or its folder's name when it has none,
+            // cleaned as every name is.
             let label = if candidate.titled {
-                &candidate.label
+                candidate.label.clone()
             } else {
-                &candidate.workspace_basename
+                targets::clean_label(&candidate.workspace_basename)
+                    .unwrap_or_else(|| candidate.label.clone())
             };
             serde_json::json!({
                 "session_id": candidate.session_ref,

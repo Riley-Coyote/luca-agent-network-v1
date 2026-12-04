@@ -84,6 +84,7 @@ impl Fixture {
             &HashSet::new(),
             MAX_SESSIONS,
             targets::LISTED_AUTOMATED_RUNS,
+            &HashSet::new(),
         )
         .unwrap();
         assert_eq!(list.candidates.len(), 1);

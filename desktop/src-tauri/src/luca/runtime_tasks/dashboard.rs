@@ -412,6 +412,13 @@ pub async fn list_harness_sessions(
     resident: String,
 ) -> Result<HarnessSessionListV1, String> {
     let runtime = runtime_family(&runtime)?.to_owned();
+    // The one availability check, taken first so an open session is never
+    // set aside as an automated run. Same single call as before, only earlier.
+    let live = match native_sources::current_profile_root(&runtime) {
+        Ok(root) if runtime == "claude_code" => delegation::dashboard_claude_snapshot(root).await,
+        _ => None,
+    };
+    let open_sessions = delegation::dashboard_claude_open_sessions(live.as_deref());
     let task_app = app.clone();
     let task_runtime = runtime.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
@@ -431,6 +438,7 @@ pub async fn list_harness_sessions(
             &excluded,
             MAX_SESSIONS,
             targets::LISTED_AUTOMATED_RUNS,
+            &open_sessions,
         )?;
         require_scope(&task_app, &scope)?;
         Ok(Ok(PreparedCatalogue {
@@ -454,11 +462,6 @@ pub async fn list_harness_sessions(
                 automated_count: 0,
             })
         }
-    };
-    let live = if runtime == "claude_code" && !prepared.list.candidates.is_empty() {
-        delegation::dashboard_claude_snapshot(prepared.source.canonical_root.clone()).await
-    } else {
-        None
     };
     require_scope(&app, &prepared.scope)?;
     if native_sources::current_profile_root(&runtime)? != prepared.source.canonical_root {

@@ -184,7 +184,7 @@ pub(super) fn resolve_connected_session_target(
         requested_folder,
         excluded,
     )?;
-    let mut names = session_names::NameSourcesV1::for_source(source, deadline);
+    let mut names = session_names::NameSourcesV1::for_source(source, &HashSet::new(), deadline);
     names.load_codex_names(source, &[target.provider_session_id]);
     names.name_target(source, &mut target);
     Ok(target)
@@ -197,12 +197,14 @@ pub(super) fn resolve_connected_session_target(
 /// `limit` places are for the person's own sessions. A program's one-shot
 /// runs are set aside: the newest `automated_limit` of them are listed with
 /// `automated`, and `automated_count` counts the others that were found.
+/// `open_sessions` are Claude Code sessions open now: never automated runs.
 pub(super) fn list_connected_session_targets(
     source: &RuntimeTaskTargetSourceV1,
     runtime_family: &str,
     excluded: &HashSet<String>,
     limit: usize,
     automated_limit: usize,
+    open_sessions: &HashSet<Uuid>,
 ) -> Result<RuntimeTaskTargetListV1, String> {
     if !(1..=MAX_LISTED_TARGETS).contains(&limit) {
         return Err("Session target listing requires a limit from 1 to 50.".into());
@@ -254,7 +256,7 @@ pub(super) fn list_connected_session_targets(
             .cmp(&left.modified)
             .then_with(|| left.relative_locator.cmp(&right.relative_locator))
     });
-    let mut names = session_names::NameSourcesV1::for_source(source, deadline);
+    let mut names = session_names::NameSourcesV1::for_source(source, open_sessions, deadline);
     // Choosing reads only cheap metadata, and stops early enough that the
     // chosen sessions can still be resolved inside the same limit.
     let choice = session_names::choose_listed(
@@ -324,6 +326,11 @@ pub(super) fn list_connected_session_targets(
         truncated,
         automated_count: choice.automated_beyond,
     })
+}
+
+/// A name for a person or for Luca, cleaned as every session name is. None when nothing visible is left.
+pub(super) fn clean_label(raw: &str) -> Option<String> {
+    session_names::clean_name(raw)
 }
 
 /// Recheck the exact known file after owner confirmation. A source rebind,

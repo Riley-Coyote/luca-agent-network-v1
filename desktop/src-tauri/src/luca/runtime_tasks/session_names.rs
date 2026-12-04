@@ -6,7 +6,7 @@
 //! leading bytes first, and only title lines are parsed.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, Metadata},
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -36,6 +36,9 @@ const MAX_APP_RECORDS: usize = 4096;
 const MAX_INDEX_ENTRIES: usize = 20_000;
 /// Only a Codex file this small is read whole to count its requests.
 const SINGLE_REQUEST_MAX_BYTES: u64 = 256 * 1024;
+/// Only a Claude Code file this small, started by a program, is read whole to
+/// count its requests; anything larger is the person's.
+const CLAUDE_ONE_SHOT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// So many single-request Codex sessions from one folder within the window are automated.
 const AUTOMATED_RUN_COUNT: usize = 5;
 const AUTOMATED_RUN_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
@@ -45,6 +48,8 @@ const MAX_CODEX_NAME_CHARS: i64 = 1024;
 const CUSTOM_TITLE_LINE: &[u8] = br#"{"type":"custom-title""#;
 const AI_TITLE_LINE: &[u8] = br#"{"type":"ai-title""#;
 const CODEX_REQUEST: &[u8] = br#""type":"task_started""#;
+/// Claude Code writes this key on each request's own line, and nowhere else.
+const CLAUDE_REQUEST: &[u8] = br#""promptSource":""#;
 
 #[cfg(test)]
 thread_local! {
@@ -61,7 +66,7 @@ pub(super) fn clean_name(raw: &str) -> Option<String> {
         .filter(|c| !c.is_control() && !is_hidden_format(*c))
         .collect::<String>();
     let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
+    if line.chars().all(|c| c == ' ' || is_blank_letter(c)) {
         return None;
     }
     if line.chars().count() <= MAX_NAME_CHARS {
@@ -89,12 +94,43 @@ fn is_hidden_format(c: char) -> bool {
             | '\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2066}'..='\u{206f}'
             | '\u{feff}'
             | '\u{fff9}'..='\u{fffb}'
             | '\u{e0000}'..='\u{e007f}'
             | '\u{e0100}'..='\u{e01ef}'
     )
+}
+
+/// Letters that draw nothing: a name made only of these and spaces is none.
+fn is_blank_letter(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3164}' | '\u{115f}' | '\u{1160}' | '\u{ffa0}' | '\u{2800}'
+    )
+}
+
+/// Text read as bytes, with anything that is not valid text (a lone
+/// surrogate escape, say) replaced rather than failing the whole line.
+struct LossyTextV1(String);
+
+impl<'de> Deserialize<'de> for LossyTextV1 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = LossyTextV1;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("text")
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(LossyTextV1(value.to_owned()))
+            }
+            fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E> {
+                Ok(LossyTextV1(String::from_utf8_lossy(value).into_owned()))
+            }
+        }
+        deserializer.deserialize_bytes(Visitor)
+    }
 }
 
 /// Codex keeps a generated name, and a title made of the first words of the
@@ -138,7 +174,7 @@ impl FileStampV1 {
 pub(super) struct SessionFactsV1 {
     /// Codex: the working folder its first line records.
     folder: Option<PathBuf>,
-    /// Codex: the whole file was read, and it holds exactly one request.
+    /// The whole file was read, and it holds exactly one request.
     single_request: bool,
     /// Claude Code: started through a program's entry point (`sdk-…`).
     program_entry: bool,
@@ -221,13 +257,26 @@ fn read_facts(
 ) -> SessionFactsV1 {
     let mut reader = BufReader::with_capacity(4096, file);
     match kind {
-        ConnectedBrainSourceKindV1::ClaudeHistory => SessionFactsV1 {
-            program_entry: read_claude_metadata(&mut reader, native_id)
+        ConnectedBrainSourceKindV1::ClaudeHistory => {
+            let program_entry = read_claude_metadata(&mut reader, native_id)
                 .ok()
                 .and_then(|metadata| metadata.claude_entrypoint)
-                .is_some_and(|entry| entry.starts_with("sdk-")),
-            ..SessionFactsV1::default()
-        },
+                .is_some_and(|entry| entry.starts_with("sdk-"));
+            SessionFactsV1 {
+                folder: None,
+                // Only a program's run is counted; the person's are never read whole.
+                single_request: program_entry
+                    && len <= CLAUDE_ONE_SHOT_MAX_BYTES
+                    && reader.rewind().is_ok()
+                    && counts_one_request(
+                        &mut reader,
+                        len,
+                        CLAUDE_REQUEST,
+                        CLAUDE_ONE_SHOT_MAX_BYTES,
+                    ),
+                program_entry,
+            }
+        }
         ConnectedBrainSourceKindV1::CodexHistory => {
             let Ok(metadata) = read_codex_metadata(&mut reader, native_id) else {
                 return SessionFactsV1::default();
@@ -236,7 +285,12 @@ fn read_facts(
                 folder: Some(metadata.cwd),
                 single_request: len <= SINGLE_REQUEST_MAX_BYTES
                     && reader.rewind().is_ok()
-                    && counts_one_request(&mut reader, len),
+                    && counts_one_request(
+                        &mut reader,
+                        len,
+                        CODEX_REQUEST,
+                        SINGLE_REQUEST_MAX_BYTES,
+                    ),
                 program_entry: false,
             }
         }
@@ -246,19 +300,14 @@ fn read_facts(
 
 /// The whole file is read and holds exactly one request. The marker can only
 /// be a record's own key: inside any written text its quotes are escaped.
-fn counts_one_request(reader: &mut impl Read, len: u64) -> bool {
-    let mut bytes = Vec::with_capacity(len.min(SINGLE_REQUEST_MAX_BYTES) as usize);
-    if reader
-        .take(SINGLE_REQUEST_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 != len
-    {
+fn counts_one_request(reader: &mut impl Read, len: u64, marker: &[u8], max: u64) -> bool {
+    let mut bytes = Vec::with_capacity(len.min(max) as usize);
+    if reader.take(max + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 != len {
         return false;
     }
     bytes
-        .windows(CODEX_REQUEST.len())
-        .filter(|window| *window == CODEX_REQUEST)
+        .windows(marker.len())
+        .filter(|window| *window == marker)
         .take(2)
         .count()
         == 1
@@ -266,8 +315,9 @@ fn counts_one_request(reader: &mut impl Read, len: u64) -> bool {
 
 /// Which of the first `facts.len()` files are a program's one-shot runs.
 ///
-/// Claude Code: the session was started through a program's entry point, and
-/// the Claude app keeps no record of it. Codex: a program's runs carry the same
+/// Claude Code: only when all hold: it was started through a program's entry
+/// point, it holds a single request, the Claude app keeps no record of it, and
+/// it is not open now. When in doubt it is the person's. Codex: a program's runs carry the same
 /// origin as the Codex app's own, so the rule is five or more single-request
 /// sessions from one folder within 24 hours.
 fn automated_runs(
@@ -281,7 +331,10 @@ fn automated_runs(
             .iter()
             .zip(files)
             .map(|(fact, file)| {
-                fact.program_entry && !names.claude_app.contains_key(&file.native_id)
+                fact.program_entry
+                    && fact.single_request
+                    && !names.claude_app.contains_key(&file.native_id)
+                    && !names.open.contains(&file.native_id)
             })
             .collect(),
         ConnectedBrainSourceKindV1::CodexHistory => {
@@ -407,11 +460,17 @@ pub(super) struct NameSourcesV1 {
     claude_app: HashMap<Uuid, String>,
     /// Codex: names from Codex's own database, for the sessions asked about.
     codex: HashMap<Uuid, String>,
+    /// Claude Code: sessions open right now, which are never automated runs.
+    open: HashSet<Uuid>,
 }
 
 impl NameSourcesV1 {
     /// The Claude app's records are read here (each at most once while unchanged).
-    pub(super) fn for_source(source: &RuntimeTaskTargetSourceV1, deadline: Instant) -> Self {
+    pub(super) fn for_source(
+        source: &RuntimeTaskTargetSourceV1,
+        open: &HashSet<Uuid>,
+        deadline: Instant,
+    ) -> Self {
         let claude_app = match source.source_kind {
             ConnectedBrainSourceKindV1::ClaudeHistory => claude_app_records_root()
                 .map(|root| claude_app_names(&root, deadline))
@@ -421,6 +480,7 @@ impl NameSourcesV1 {
         Self {
             claude_app,
             codex: HashMap::new(),
+            open: open.clone(),
         }
     }
 
@@ -492,9 +552,9 @@ struct TitleRowV1 {
     #[serde(rename = "type")]
     kind: String,
     #[serde(rename = "customTitle")]
-    custom_title: Option<String>,
+    custom_title: Option<LossyTextV1>,
     #[serde(rename = "aiTitle")]
-    ai_title: Option<String>,
+    ai_title: Option<LossyTextV1>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
 }
@@ -503,10 +563,14 @@ struct TitleRowV1 {
 /// message, is passed over on its first bytes without being parsed.
 fn read_transcript_names(file: &mut File, len: u64, native_id: Uuid) -> TranscriptNamesV1 {
     let mut names = TranscriptNamesV1::default();
-    let start = len.saturating_sub(TITLE_TAIL_BYTES);
+    // One byte more than the tail, so a line starting exactly at its edge is kept.
+    let start = len.saturating_sub(TITLE_TAIL_BYTES + 1);
     let mut tail = Vec::new();
     if file.seek(SeekFrom::Start(start)).is_err()
-        || file.take(TITLE_TAIL_BYTES).read_to_end(&mut tail).is_err()
+        || file
+            .take(TITLE_TAIL_BYTES + 1)
+            .read_to_end(&mut tail)
+            .is_err()
     {
         return names;
     }
@@ -539,12 +603,12 @@ fn read_transcript_names(file: &mut File, len: u64, native_id: Uuid) -> Transcri
         }
         match wanted {
             "custom-title" => {
-                if let Some(name) = row.custom_title.as_deref().and_then(clean_name) {
+                if let Some(name) = row.custom_title.and_then(|text| clean_name(&text.0)) {
                     names.custom = Some(name);
                 }
             }
             _ => {
-                if let Some(name) = row.ai_title.as_deref().and_then(clean_name) {
+                if let Some(name) = row.ai_title.and_then(|text| clean_name(&text.0)) {
                     names.generated = Some(name);
                 }
             }
@@ -558,7 +622,7 @@ fn side_title(transcript: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct SideTitleV1 {
         #[serde(rename = "customTitle")]
-        custom_title: String,
+        custom_title: LossyTextV1,
     }
     let folder = transcript.with_extension("");
     if !fs::symlink_metadata(&folder).ok()?.is_dir() {
@@ -578,7 +642,8 @@ fn side_title(transcript: &Path) -> Option<String> {
     clean_name(
         &serde_json::from_slice::<SideTitleV1>(&bytes)
             .ok()?
-            .custom_title,
+            .custom_title
+            .0,
     )
 }
 
