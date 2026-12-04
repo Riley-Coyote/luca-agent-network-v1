@@ -463,6 +463,27 @@
 .hws-composer {
   flex: none;
 }
+/* With no add button, the words take its place and sit 18px in from the
+   capsule's side, the air the box gives them once it opens past a line. */
+:root[data-luca-frame] .hws-composer .luca-composer-controls {
+  grid-template-areas: "field send";
+  grid-template-columns: minmax(0, 1fr) 34px;
+}
+:root[data-luca-frame]
+  .hws-composer
+  .luca-composer-controls
+  > .luca-composer-field
+  > [data-testid="message-input-scroll"] {
+  padding-left: 11px;
+}
+:root[data-luca-frame]
+  .hws-composer
+  [data-composer-open]
+  .luca-composer-controls {
+  grid-template-areas:
+    "field field"
+    ". send";
+}
 /* The row under the box is left out when it would hold nothing; the box
    keeps the height it has over a chat's row, so it floats where a chat's
    does: the footer's own 0.75rem, and the row's 0.375rem and 2rem. */

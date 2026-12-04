@@ -117,6 +117,8 @@ const ownerScreen: Shape = (fixture) => {
         selectionKey: "stable-owner-session",
         sessionId: OWNER_SESSION,
         title: OWNER_TITLE,
+        // A made-up title: the session carries none of its own.
+        titled: false,
         workspace: "luca-agent-network-v1",
         workingFolder: "/synthetic/harness/luca-agent-network-v1",
         latestTaskId: OWNER_TASK,
@@ -1404,7 +1406,7 @@ const CHAT_TURNS: Array<["user" | "assistant", string]> = [
   ],
   [
     "assistant",
-    "I’ll start with the scheduler. The summary job is queued at 6:45, inside quiet hours, so it’s held until they end.",
+    "I’ll start with the scheduler. The summary job is scheduled at 6:45, inside quiet hours, so it’s held until they end.",
   ],
   ["user", "Held, or dropped?"],
   [
@@ -1707,20 +1709,6 @@ test.describe("WP-74: the app page is a chat", () => {
     report("box_bottom_gap_px", at1311.boxBottomGap);
     await oldWords(page, "open-session");
     await still(page, "01-open-session-at-rest-1311.png");
-    // The box region, up close.
-    const dock = await workspace.locator(".hws-dock").boundingBox();
-    if (dock) {
-      await page.screenshot({
-        path: stillPath("01b-open-session-box-crop.png"),
-        clip: {
-          x: dock.x,
-          y: dock.y - 120,
-          width: dock.width,
-          height: dock.height + 120,
-        },
-        scale: "device",
-      });
-    }
 
     // Scrolled up to read, a new message doesn't pull you down…
     await transcript.evaluate((element) => {
@@ -1799,9 +1787,10 @@ test.describe("WP-74: the app page is a chat", () => {
     const chip = workspace.locator(".hws-folder-picker");
     await expect(chip).toHaveText("Choose a folder");
     await expect(workspace.getByTestId("send-message")).toBeDisabled();
+    // Until a folder is set the box can't be typed in, and its words wait too.
     await expect(
-      workspace.locator(".hws-composer [data-placeholder]").first(),
-    ).toHaveAttribute("data-placeholder", "Message Claude Code…");
+      workspace.locator('.hws-composer [contenteditable="false"]').first(),
+    ).toBeVisible();
     // The chip is the row's only control: no attach menu, no microphone.
     const toolbar = workspace.getByTestId("message-composer-toolbar");
     await expect(toolbar.locator("button")).toHaveCount(1);
@@ -1815,6 +1804,10 @@ test.describe("WP-74: the app page is a chat", () => {
       "title",
       "/synthetic/harness/new-project",
     );
+    await expect(
+      workspace.locator(".hws-composer [data-placeholder]").first(),
+    ).toHaveAttribute("data-placeholder", "Message Claude Code…");
+    await still(page, "05a-new-task-folder-set-empty-1311.png");
     await workspace
       .locator('[contenteditable="true"]')
       .first()
@@ -2080,5 +2073,32 @@ test.describe("WP-74: the app page is a chat", () => {
     const menu = workspace.locator(".hws-session-menu");
     await expect(menu.getByRole("button")).toHaveText(["Ask Luca"]);
     await expect(menu).not.toContainText("Copy session reference");
+  });
+
+  test.describe("up close", () => {
+    test.use({ deviceScaleFactor: 3 });
+
+    test("the box region at 3x", async ({ page }) => {
+      await boot(page, chatState);
+      const workspace = await openClaudePage(page);
+      await row(page, CHAT_TITLE).click();
+      await expect(workspace.locator(".hws-transcript")).toContainText(
+        "All 412 tests pass",
+      );
+      await settle(page);
+      const dock = await workspace.locator(".hws-dock").boundingBox();
+      expect(dock).not.toBeNull();
+      if (!dock) return;
+      await page.screenshot({
+        path: stillPath("01b-open-session-box-crop-3x.png"),
+        clip: {
+          x: dock.x,
+          y: dock.y - 120,
+          width: dock.width,
+          height: dock.height + 120,
+        },
+        scale: "device",
+      });
+    });
   });
 });
