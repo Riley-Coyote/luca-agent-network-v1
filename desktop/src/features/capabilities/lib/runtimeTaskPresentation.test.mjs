@@ -206,6 +206,38 @@ describe("runtime task presentation", () => {
     }
   });
 
+  it("names whoever asked, and says them when no name is in hand (WP-74)", () => {
+    const missing = {
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetWorkingFolder: null,
+    };
+    for (const operation of ["send_message", "continue_session"]) {
+      const named = confirmation({
+        operation,
+        residentName: "Iris",
+        ...missing,
+      });
+      assert.match(named, /Ask Iris to find it again; nothing will be sent/);
+      assert.doesNotMatch(named, /Luca/);
+      const unnamed = confirmation({
+        operation,
+        residentName: "  ",
+        ...missing,
+      });
+      assert.match(unnamed, /Ask them to find it again; nothing will be sent/);
+    }
+    const continued = confirmation({
+      operation: "continue_session",
+      residentName: "Iris",
+    });
+    assert.match(continued, /lets Iris bring one summary of it back/);
+    assert.match(
+      confirmation({ operation: "continue_session", residentName: "" }),
+      /lets them bring one summary of it back/,
+    );
+  });
+
   it("never dispatches an existing-session confirmation with missing target metadata", () => {
     for (const missing of [
       { sourceId: null },

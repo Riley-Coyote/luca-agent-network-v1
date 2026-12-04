@@ -86,6 +86,8 @@ export function RuntimeTaskConfirmationCard({
   const shellFrame = useShellFrameEnabled();
   const apiDisclosureId = React.useId();
   const existingSession = isExistingRuntimeTask(draft.operation);
+  // Whoever asked for this card, by name; "them" when no name is in hand.
+  const asker = draft.residentName.trim() || "them";
   const operationLabel =
     draft.operation === "send_message" ? "Send" : "Continue";
   const runtimeQuery = useQuery({
@@ -403,9 +405,8 @@ export function RuntimeTaskConfirmationCard({
             )
           ) : existingSession ? (
             <>
-              Confirming lets this one task run, and lets {draft.residentName}{" "}
-              bring one summary of it back to this conversation. Nothing else
-              starts.
+              Confirming lets this one task run, and lets {asker} bring one
+              summary of it back to this conversation. Nothing else starts.
             </>
           ) : (
             <>
@@ -418,8 +419,8 @@ export function RuntimeTaskConfirmationCard({
       ) : null}
       {existingSession && !exactTargetReady ? (
         <p className="mt-3 text-xs text-destructive" role="alert">
-          This session or its folder can’t be found. Ask {draft.residentName} to
-          find it again; nothing will be sent.
+          This session or its folder can’t be found. Ask {asker} to find it
+          again; nothing will be sent.
         </p>
       ) : null}
       {apiSelected && !targetReady ? (
