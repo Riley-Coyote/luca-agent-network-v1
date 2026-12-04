@@ -176,7 +176,10 @@ describe("runtime task presentation", () => {
         html,
         /<button[^>]*disabled[^>]*><svg[\s\S]*?\/synthetic\/exact-project/,
       );
-      assert.match(html, /Keep this session&#x27;s native permissions/);
+      assert.match(
+        html,
+        /The ones it had in Codex|The ones it had in Claude Code/,
+      );
       assert.doesNotMatch(
         html,
         /Full Access|opaque-source-ref|opaque-session-ref|wrong-fallback/,
@@ -190,17 +193,49 @@ describe("runtime task presentation", () => {
       if (operation === "continue_session") {
         assert.match(
           html,
-          /confirm this exact saved CLI session is not running in another client/,
+          /First make sure this session isn&#x27;t open anywhere else/,
         );
         assert.match(
           html,
-          /File metadata and Polyphonic&#x27;s local lease do not prove that it is idle everywhere/,
+          /Polyphonic can&#x27;t tell whether another window is using it/,
         );
       } else {
-        assert.doesNotMatch(html, /saved CLI session|idle everywhere/);
-        assert.match(html, /Delivery is not work completion/);
+        assert.doesNotMatch(html, /open anywhere else|another window/);
+        assert.match(html, /Sent isn&#x27;t done/);
       }
     }
+  });
+
+  it("names whoever asked, and says them when no name is in hand (WP-74)", () => {
+    const missing = {
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetWorkingFolder: null,
+    };
+    for (const operation of ["send_message", "continue_session"]) {
+      const named = confirmation({
+        operation,
+        residentName: "Iris",
+        ...missing,
+      });
+      assert.match(named, /Ask Iris to find it again; nothing will be sent/);
+      assert.doesNotMatch(named, /Luca/);
+      const unnamed = confirmation({
+        operation,
+        residentName: "  ",
+        ...missing,
+      });
+      assert.match(unnamed, /Ask them to find it again; nothing will be sent/);
+    }
+    const continued = confirmation({
+      operation: "continue_session",
+      residentName: "Iris",
+    });
+    assert.match(continued, /lets Iris bring one summary of it back/);
+    assert.match(
+      confirmation({ operation: "continue_session", residentName: "" }),
+      /lets them bring one summary of it back/,
+    );
   });
 
   it("never dispatches an existing-session confirmation with missing target metadata", () => {
@@ -216,7 +251,7 @@ describe("runtime task presentation", () => {
         targetWorkingFolder: "/synthetic/exact-project",
         ...missing,
       });
-      assert.match(html, /no work will be sent/);
+      assert.match(html, /nothing will be sent/);
       assert.match(html, /<button[^>]*disabled[^>]*>Send<\/button>/);
       assert.doesNotMatch(
         html,
@@ -274,7 +309,7 @@ describe("runtime task presentation", () => {
   });
 
   it("confirmation authorizes one result summary only for run and continuation", () => {
-    for (const operation of [undefined, "new_task", "continue_session"]) {
+    for (const operation of [undefined, "new_task"]) {
       const html = confirmation({ operation });
       assert.match(
         html,
@@ -282,9 +317,19 @@ describe("runtime task presentation", () => {
       );
       assert.match(html, /does not authorize another provider task/);
     }
+    // Continuing a session says the same in plain words (WP-74).
+    const continued = confirmation({ operation: "continue_session" });
+    assert.match(
+      continued,
+      /lets this one task run, and lets Luca bring one summary of it back to this conversation/,
+    );
+    assert.match(continued, /Nothing else starts/);
     const queued = confirmation({ operation: "send_message" });
-    assert.doesNotMatch(queued, /one result summary|authorizes another/);
-    assert.match(queued, /Delivery is not work completion/);
+    assert.doesNotMatch(
+      queued,
+      /one summary|one result summary|authorizes another/,
+    );
+    assert.match(queued, /Sent isn&#x27;t done/);
   });
 
   it("delivery phases never equate prepared or submitted with publication", () => {

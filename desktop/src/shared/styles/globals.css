@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* The editor's own base rules, before anything that refines the editor. */
+@import "./globals/editor-base.css";
 @import "./globals/scrollbars.css";
 @import "./globals/motion.css";
 @import "./globals/navigation-transitions.css";

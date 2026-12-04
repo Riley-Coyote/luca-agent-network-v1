@@ -23,7 +23,8 @@
   overflow: visible;
 }
 
-:root[data-luca-shell] .luca-activity-shelf__inner {
+:root[data-luca-shell] .luca-activity-shelf__inner,
+:root[data-luca-shell] .luca-activity-shelf__handoff {
   align-items: center;
   display: flex;
   gap: 8px;
@@ -651,10 +652,11 @@
   display: flex;
 }
 
-/* A delegated request replaces the empty-chat greeting, not its composer.
- * Keep the normal greeting untouched when no work occupies this space. */
+/* A delegated request replaces the empty-chat greeting, not its composer,
+ * and so does a message handed to another app (WP-76). Keep the normal
+ * greeting untouched when no work occupies this space. */
 :root[data-luca-frame]
-  .luca-room-stack:has(.luca-runtime-task-item)
+  .luca-room-stack:has(.luca-runtime-task-item, .luca-handoff-item)
   + .luca-first-message-greeting-slot {
   visibility: hidden;
 }
@@ -732,9 +734,31 @@
   height: auto;
 }
 
-:root[data-luca-frame] .luca-room-stack .luca-activity-shelf__inner {
+:root[data-luca-frame] .luca-room-stack .luca-activity-shelf__inner,
+:root[data-luca-frame] .luca-room-stack .luca-activity-shelf__handoff {
   min-height: 60px;
   padding-inline: 36px 8px;
+}
+
+/* With only hand-offs in the panel, the empty line above them goes. */
+:root[data-luca-shell] .luca-activity-shelf__inner[hidden] {
+  display: none;
+}
+
+/* A message handed to another app: one line like the others, its words on
+ * the same axis, the app's mark hung in the margin before them: 14 + 8 out,
+ * less the row's own 10 gap after it. Its word sits at the line's end. */
+:root[data-luca-shell] .luca-handoff-item__mark {
+  display: inline-flex;
+  flex: none;
+  height: 14px;
+  margin-inline: -22px -2px;
+  width: 14px;
+}
+
+:root[data-luca-shell] .luca-handoff-item .luca-handoff-item__word {
+  flex: none;
+  margin-left: auto;
 }
 
 /* Errors carry their task's name as well as the provider's diagnostic.

@@ -215,6 +215,14 @@ type MockRuntimeTaskSeed = {
   updatedAt?: string;
   completedAt?: string | null;
   workingFolder?: string;
+  /** A message handed to another app's open session (WP-76). Without it the
+   *  task is Polyphonic's own run, as before. */
+  operation?: "new_task" | "continue_session" | "send_message";
+  controlOwner?: "polyphonic" | "native_app";
+  targetLabel?: string | null;
+  providerSessionId?: string | null;
+  canRetry?: boolean;
+  error?: string | null;
 };
 
 /** One open proposal to run Codex or Claude Code (WP-14). */
@@ -226,6 +234,16 @@ type MockRuntimeTaskProposalSeed = {
   runtimeFamily: "codex" | "claude_code";
   summary: string;
   createdAt: string;
+  /** `send_message` asks to hand a message to an open session (WP-76): its
+   *  approval starts a native hand-off the spec then moves on. */
+  operation?: "new_task" | "continue_session" | "send_message";
+  sourceId?: string | null;
+  sessionId?: string | null;
+  targetLabel?: string | null;
+  targetWorkingFolder?: string | null;
+  /** The id the approved hand-off's task takes. */
+  handoffTaskId?: string;
+  providerSessionId?: string | null;
 };
 
 /** One resident's ask to start a project (WP-44). */
@@ -1202,6 +1220,14 @@ declare global {
       mode: MockModelReachabilityMode,
       options?: { residentPubkey?: string; named?: boolean },
     ) => void;
+    /** Move a seeded runtime task on, as the native host reports it, and
+     *  announce the new projection (WP-76). */
+    __BUZZ_E2E_UPDATE_RUNTIME_TASK__?: (
+      taskId: string,
+      patch: Partial<MockRuntimeTaskSeed>,
+    ) => void;
+    /** Task ids the owner asked to open in their app, in order (WP-76). */
+    __BUZZ_E2E_OPENED_RUNTIME_TASKS__?: string[];
     /** A resident asks for a project while the app is open (WP-44). */
     __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (
       seed: MockProjectProposalSeed,
@@ -3669,18 +3695,19 @@ function mockRuntimeTaskProjection(seed: MockRuntimeTaskSeed) {
     summary: seed.summary,
     workingFolder: seed.workingFolder ?? "/synthetic/projects/studio",
     permissionMode: "normal",
-    operation: "new_task",
-    controlOwner: "polyphonic",
+    operation: seed.operation ?? "new_task",
+    controlOwner: seed.controlOwner ?? "polyphonic",
+    targetLabel: seed.targetLabel ?? null,
     state: seed.state,
-    providerSessionId: null,
+    providerSessionId: seed.providerSessionId ?? null,
     currentStep: finished ? null : "Working",
     completedSteps: finished ? 1 : 0,
     steps: [],
     startedAt: seed.startedAt,
     updatedAt: seed.updatedAt ?? seed.completedAt ?? seed.startedAt,
     completedAt: seed.completedAt ?? null,
-    error: null,
-    canRetry: false,
+    error: seed.error ?? null,
+    canRetry: seed.canRetry ?? false,
     retryOfTaskId: null,
     deliveryState: null,
     deliveryCanRetry: false,
@@ -3694,11 +3721,11 @@ function mockRuntimeTaskProposal(seed: MockRuntimeTaskProposalSeed) {
     residentPubkey: seed.residentPubkey,
     runtimeFamily: seed.runtimeFamily,
     summary: seed.summary,
-    operation: "new_task",
-    sourceId: null,
-    sessionId: null,
-    targetLabel: null,
-    targetWorkingFolder: null,
+    operation: seed.operation ?? "new_task",
+    sourceId: seed.sourceId ?? null,
+    sessionId: seed.sessionId ?? null,
+    targetLabel: seed.targetLabel ?? null,
+    targetWorkingFolder: seed.targetWorkingFolder ?? null,
     createdAt: seed.createdAt,
   };
 }
@@ -10937,6 +10964,18 @@ export function maybeInstallE2eTauriMocks() {
     config.mock.stallWebsocketSends = stall;
     if (!stall) mockWebsocketSendMutexWedged = false;
   };
+  window.__BUZZ_E2E_OPENED_RUNTIME_TASKS__ = [];
+  window.__BUZZ_E2E_UPDATE_RUNTIME_TASK__ = (taskId, patch) => {
+    const seed = mockRuntimeTasks.find((task) => task.taskId === taskId);
+    if (!seed) throw new Error(`No mock runtime task ${taskId}.`);
+    Object.assign(seed, patch, {
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    });
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+      "luca://runtime-task",
+      mockRuntimeTaskProjection(seed),
+    );
+  };
   window.__BUZZ_E2E_SET_MODEL_REACHABILITY__ = (mode, options) => {
     const answer = { mode, named: options?.named ?? true };
     if (options?.residentPubkey) {
@@ -14139,8 +14178,42 @@ export function maybeInstallE2eTauriMocks() {
           "luca://runtime-task-proposal-resolved",
           { proposalId: seed.proposalId, conversationId: mockRoomId(seed) },
         );
+        // As the native host does once the open session is found: the
+        // hand-off is saved as sending and announced before delivery waits.
+        if (
+          seed.operation === "send_message" &&
+          (payload as { input?: { approved?: boolean } } | null)?.input
+            ?.approved !== false
+        ) {
+          const now = new Date().toISOString();
+          const task: MockRuntimeTaskSeed = {
+            taskId: seed.handoffTaskId ?? `handoff:${seed.proposalId}`,
+            conversationId: mockRoomId(seed),
+            residentPubkey: seed.residentPubkey,
+            runtimeFamily: seed.runtimeFamily,
+            summary: seed.summary,
+            state: "queued",
+            startedAt: now,
+            updatedAt: now,
+            workingFolder: seed.targetWorkingFolder ?? undefined,
+            operation: "send_message",
+            controlOwner: "native_app",
+            targetLabel: seed.targetLabel ?? null,
+            providerSessionId: seed.providerSessionId ?? null,
+          };
+          mockRuntimeTasks = [task, ...mockRuntimeTasks];
+          window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+            "luca://runtime-task",
+            mockRuntimeTaskProjection(task),
+          );
+        }
         return null;
       }
+      case "open_runtime_task_native_session":
+        window.__BUZZ_E2E_OPENED_RUNTIME_TASKS__?.push(
+          (payload as { taskId?: string } | null)?.taskId ?? "",
+        );
+        return null;
       case "list_project_proposals":
         return mockProjectProposals
           .map((seed) =>

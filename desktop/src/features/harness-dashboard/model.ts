@@ -16,52 +16,135 @@ export type HarnessRowState =
 
 export type HarnessRow = {
   id: string;
+  /** The row's name: a session's own title, else its folder's name. */
   title: string;
+  /** True when the name is a real title, so the folder is worth saying too. */
+  titled: boolean;
+  /** A one-shot run a program started; listed apart, never as open work. */
+  automated: boolean;
   workspace: string;
   workingFolder: string;
   updatedAt: string | null;
   state: HarnessRowState;
-  activity: string;
+  /** The row's one state word, only when there is something to say. */
+  word: string | null;
   session: HarnessSession | null;
   task: RuntimeTaskProjection | null;
 };
 
-/** Lifecycle comes from a receipt or an explicit native live signal, never mtime. */
-export function taskPresentation(task: RuntimeTaskProjection): {
+/** A task the other app runs: Polyphonic only handed it a message. */
+function nativeOwned(task: RuntimeTaskProjection): boolean {
+  return task.controlOwner === "native_app" || task.state === "awaiting_native";
+}
+
+/**
+ * Lifecycle comes from a receipt or an explicit native live signal, never
+ * mtime. The word is a task Polyphonic runs; a message handed to the other
+ * app has none of its own (its session says whether it is open). A running
+ * task that is waiting on the person reads "Needs you", never "Working…".
+ */
+export function taskPresentation(
+  task: RuntimeTaskProjection,
+  needsYou = false,
+): {
   state: HarnessRowState;
-  activity: string;
+  word: string | null;
 } {
-  if (task.controlOwner === "native_app" || task.state === "awaiting_native") {
+  if (task.controlOwner === "native_app" || task.state === "awaiting_native")
     return {
       state:
         task.state === "failed" || task.state === "interrupted"
           ? "failed"
           : "waiting",
-      activity:
-        task.state === "awaiting_native"
-          ? "Queued in the native app · work is not complete"
-          : (task.error ?? "Check progress and approvals in the native app"),
+      word: null,
     };
-  }
   switch (task.state) {
     case "queued":
-      return { state: "working", activity: "Queued" };
     case "active":
-      return {
-        state: "working",
-        activity: task.currentStep ?? "Working in Polyphonic",
-      };
+      return needsYou
+        ? { state: "waiting", word: "Needs you" }
+        : { state: "working", word: "Working…" };
     case "stopping":
-      return { state: "working", activity: "Stopping this task…" };
+      return { state: "working", word: "Stopping…" };
     case "succeeded":
-      return { state: "ready", activity: "Task completed" };
+      return { state: "ready", word: "Finished" };
     case "stopped":
-      return { state: "ready", activity: "Task stopped" };
+      return { state: "ready", word: "Stopped" };
     case "failed":
-      return { state: "failed", activity: task.error ?? "Task failed" };
+      return { state: "failed", word: "Failed" };
     case "interrupted":
-      return { state: "failed", activity: task.error ?? "Task interrupted" };
+      return { state: "failed", word: "Interrupted" };
   }
+}
+
+/**
+ * The live line for a task Polyphonic runs, keeping each state's meaning:
+ * working (with Stop), stopping, finished with its time, stopped, failed.
+ * Null for a message handed to the other app.
+ */
+export function harnessTaskLine(
+  task: RuntimeTaskProjection | null,
+  now = new Date(),
+  needsYou = false,
+): string | null {
+  if (!task || nativeOwned(task)) return null;
+  if (task.state === "succeeded") {
+    const finished = harnessFinishedLabel(task, now);
+    return finished ? `Finished ${finished}` : "Finished";
+  }
+  return taskPresentation(task, needsYou).word;
+}
+
+/**
+ * When a row last changed, the way a chat list says it: today "3:12 pm",
+ * yesterday "Yesterday", this week the weekday, else "Dec 3", and in another
+ * year "Dec 3, 2025".
+ */
+export function harnessTimeLabel(
+  value: string | null,
+  now = new Date(),
+): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const startOfDay = (each: Date) =>
+    new Date(each.getFullYear(), each.getMonth(), each.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days <= 0) {
+    const hours = date.getHours();
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "am" : "pm"}`;
+  }
+  if (days === 1) return "Yesterday";
+  if (days < 7) return date.toLocaleDateString("en-US", { weekday: "long" });
+  // Another year carries its year: "Dec 3, 2025".
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
+/** Two messages say the same when their words match, spacing aside. */
+export function sameHarnessWords(left: string, right: string): boolean {
+  const words = (text: string) => text.trim().replace(/\s+/g, " ");
+  return words(left) === words(right);
+}
+
+/** Where a session's messages were left: at the newest, or at a place. */
+export type HarnessPlace = { atNewest: boolean; scrollTop: number };
+
+/** Only a Codex chat that Polyphonic handed a message can be opened there today. */
+export function canOpenHarnessTask(
+  task: RuntimeTaskProjection | null,
+): task is RuntimeTaskProjection {
+  return Boolean(
+    task &&
+      task.runtimeFamily === "codex" &&
+      task.controlOwner === "native_app" &&
+      task.operation === "send_message" &&
+      task.providerSessionId,
+  );
 }
 
 function workspaceName(folder: string): string {
@@ -70,11 +153,16 @@ function workspaceName(folder: string): string {
   );
 }
 
-/** Only native-resolved task IDs may join a task to a catalogue session. */
+/**
+ * Only native-resolved task IDs may join a task to a catalogue session.
+ * `waitingOnYou` says whether a running task is held for the person (an
+ * approval it asked for); such a task reads "Needs you".
+ */
 export function projectHarnessRows(
   runtimeFamily: HarnessRuntimeFamily,
   catalogue: HarnessSessionList | null,
   tasks: readonly RuntimeTaskProjection[],
+  waitingOnYou: (task: RuntimeTaskProjection) => boolean = () => false,
 ): HarnessRow[] {
   const runtimeTasks = tasks.filter(
     (task) => task.runtimeFamily === runtimeFamily,
@@ -83,49 +171,74 @@ export function projectHarnessRows(
   const joined = new Set<string>();
   const rows: HarnessRow[] = [];
   if (catalogue?.runtimeFamily === runtimeFamily) {
-    for (const session of catalogue.sessions) {
-      const task = session.latestTaskId
-        ? (byTask.get(session.latestTaskId) ?? null)
+    // A message sent into a listed session belongs to that session's row: the
+    // task names the session it was sent to, or shares the other app's own
+    // id with the task the list already joined to it. A task gets a row of
+    // its own only when no listed session holds it.
+    const latest = catalogue.sessions.map((session) =>
+      session.latestTaskId ? (byTask.get(session.latestTaskId) ?? null) : null,
+    );
+    const owner = (task: RuntimeTaskProjection) =>
+      catalogue.sessions.findIndex(
+        (session, index) =>
+          latest[index]?.taskId === task.taskId ||
+          (Boolean(task.targetSessionRef) &&
+            task.targetSessionRef === session.sessionId) ||
+          (Boolean(task.providerSessionId) &&
+            latest[index]?.providerSessionId === task.providerSessionId),
+      );
+    const held = catalogue.sessions.map(() => [] as RuntimeTaskProjection[]);
+    for (const task of runtimeTasks) {
+      const index = owner(task);
+      if (index < 0) continue;
+      joined.add(task.taskId);
+      held[index]?.push(task);
+    }
+    catalogue.sessions.forEach((session, index) => {
+      // The list's own join speaks for the row; before the list knows of a
+      // send, the newest message sent into it does.
+      const task =
+        latest[index] ??
+        [...(held[index] ?? [])].sort((left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt),
+        )[0] ??
+        null;
+      const open = session.liveState === "live" ? "Open now" : null;
+      const presented = task
+        ? taskPresentation(task, waitingOnYou(task))
         : null;
-      if (task) joined.add(task.taskId);
-      const native =
-        session.liveState === "live"
-          ? {
-              state: "unknown" as const,
-              activity: "Open in the native app · progress is native-owned",
-            }
-          : session.liveState === "saved"
-            ? {
-                state: "saved" as const,
-                activity: session.canContinue
-                  ? "Saved session · continue after review"
-                  : (session.reason ?? "Saved session"),
-              }
-            : {
-                state: "unknown" as const,
-                activity: session.reason ?? "Native activity is not available",
-              };
+      const workspace =
+        session.workspace || workspaceName(session.workingFolder);
+      const titled = session.titled === true && Boolean(session.title.trim());
       rows.push({
         id: `session:${session.selectionKey}`,
-        title: session.title,
-        workspace: session.workspace || workspaceName(session.workingFolder),
+        title: titled ? session.title : workspace,
+        titled,
+        automated: session.automated === true,
+        workspace,
         workingFolder: session.workingFolder,
         updatedAt: task?.updatedAt ?? session.updatedAt,
-        ...(task ? taskPresentation(task) : native),
+        state:
+          presented?.state ??
+          (session.liveState === "saved" ? "saved" : "unknown"),
+        word: presented?.word ?? open,
         session,
         task,
       });
-    }
+    });
   }
   for (const task of runtimeTasks) {
     if (joined.has(task.taskId)) continue;
     rows.push({
       id: `task:${task.taskId}`,
+      // The person's own words for the task are its title.
       title: task.summary,
+      titled: true,
+      automated: false,
       workspace: workspaceName(task.workingFolder),
       workingFolder: task.workingFolder,
       updatedAt: task.updatedAt,
-      ...taskPresentation(task),
+      ...taskPresentation(task, waitingOnYou(task)),
       session: null,
       task,
     });
@@ -188,21 +301,15 @@ export function reconcileHarnessSelection(
 /** When a finished task finished, for its record; null while it runs. */
 export function harnessFinishedLabel(
   task: RuntimeTaskProjection | null,
+  now = new Date(),
 ): string | null {
   if (
     !task?.completedAt ||
     !["succeeded", "stopped", "failed", "interrupted"].includes(task.state)
   )
     return null;
-  const date = new Date(task.completedAt);
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : null;
+  const label = harnessTimeLabel(task.completedAt, now);
+  return label === "Yesterday" ? "yesterday" : label || null;
 }
 
 /**

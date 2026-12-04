@@ -630,7 +630,11 @@ test("quiet notice batch dismisses durably without a conveyor belt or task mutat
   ];
   await open(page, { tasks: failures });
   const notice = page.getByTestId("runtime-task-notice");
-  await expect(notice).toContainText("2 tasks need attention");
+  // A hand-off's one place is its row in Current work (WP-76).
+  await expect(notice).toContainText("Claude Code task needs attention");
+  await expect(page.getByTestId("handoff-row-uncertain-two")).toContainText(
+    "Not confirmed",
+  );
   await expect(notice).not.toContainText(failures[0].summary);
   await expect(notice).not.toContainText("Handle approvals");
   await notice
@@ -677,34 +681,33 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
     runtimeFamily: "codex",
     controlOwner: "native_app",
     operation: "send_message",
+    providerSessionId: "4b1c0f9e-1111-4222-8333-944445555666",
     updatedAt: new Date(Date.now() + 1000).toISOString(),
   });
   await emitTask(page, failure);
   const notice = page.getByTestId("runtime-task-notice");
-  await expect(notice).toContainText("Check delivery in Codex");
-  await notice.getByRole("button", { name: "Review task notices" }).click();
-  await expect(notice).toContainText("no automatic retry will run");
+  // A hand-off's one place is its row in Current work (WP-76).
+  const row = page.getByTestId(`handoff-row-${failure.taskId}`);
+  await expect(row).toContainText("Not confirmed");
+  await expect(notice).toHaveCount(0);
   await expect(
-    notice.getByRole("button", { name: "Open in Codex" }),
+    row.getByRole("button", { name: "Open in Codex" }),
   ).toBeVisible();
-  await expect(notice.getByRole("button", { name: "Retry task" })).toHaveCount(
-    0,
-  );
-  await notice.getByRole("button", { name: "Dismiss task notices" }).click();
+  await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await row.getByRole("button", { name: "Dismiss Codex" }).click();
   await emitTask(page, {
     ...failure,
     updatedAt: new Date(Date.now() + 2000).toISOString(),
   });
-  await expect(notice).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  // A different failure after the dismissal shows again, on the row.
   await emitTask(page, {
     ...failure,
     updatedAt: new Date(Date.now() + 3000).toISOString(),
     error: "A different confirmed failure",
   });
-  await expect(notice).toBeVisible();
-  await expect(
-    notice.getByRole("button", { name: "Review task notices" }),
-  ).toHaveAttribute("aria-expanded", "false");
+  await expect(row).toContainText("Not confirmed");
+  await expect(notice).toHaveCount(0);
 });
 
 test("a quiet result-return failure uses the exact delivery retry without rerunning work", async ({
@@ -1127,8 +1130,8 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(
     card.getByText("The exact requested Codex session"),
   ).toBeVisible();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toHaveValue(
+  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
+  await expect(card.getByRole("combobox", { name: "App" })).toHaveValue(
     "codex",
   );
   await expect(
@@ -1141,7 +1144,7 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   await expect(card.getByText("opaque-session-ref")).toHaveCount(0);
   await expect(card).not.toContainText("one result summary");
-  await expect(card).toContainText("Delivery is not work completion");
+  await expect(card).toContainText("Sent isn't done");
   await captureMockState(page, "runtime-task-send-confirmation.png");
   const send = card.getByRole("button", { name: "Send", exact: true });
   await expect(send).toBeEnabled();
@@ -1187,13 +1190,13 @@ test("saved-session continuation offers Continue, not a new task or target overr
     card.getByRole("button", { name: "Continue", exact: true }),
   ).toBeEnabled();
   await expect(card).toContainText(
-    "confirm this exact saved CLI session is not running in another client",
+    "First make sure this session isn't open anywhere else",
   );
   await expect(card).toContainText(
-    "File metadata and Polyphonic's local lease do not prove that it is idle everywhere",
+    "Polyphonic can't tell whether another window is using it",
   );
   await expect(card).toContainText(
-    "authorizes this exact task and one result summary by Luca back into this same conversation",
+    "lets Luca bring one summary of it back to this conversation",
   );
   await captureMockState(page, "runtime-task-continue-confirmation.png");
   await card.getByRole("button", { name: "Continue", exact: true }).click();
@@ -1221,13 +1224,13 @@ test("missing native refs never fall back to the prior task folder", async ({
       targetWorkingFolder: TARGET_FOLDER,
     }),
   );
-  await expect(card.getByRole("alert")).toContainText("no work will be sent");
+  await expect(card.getByRole("alert")).toContainText("nothing will be sent");
   const compact = page.getByTestId("needs-you-proposal-run");
   if (await compact.count()) await expect(compact).toBeDisabled();
   await expect(
     card.getByRole("button", { name: "Send", exact: true }),
   ).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toBeDisabled();
+  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   expect(await responses(page)).toEqual([]);
 });

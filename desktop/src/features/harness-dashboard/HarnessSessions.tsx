@@ -1,22 +1,63 @@
 import * as React from "react";
 import {
-  Check,
   ChevronDown,
-  Circle,
-  Clock3,
+  ChevronRight,
   Folder,
+  Info,
   RefreshCw,
   Search,
 } from "lucide-react";
 
-import { isHarnessRowOpen, type HarnessRow } from "./model";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
+import { harnessTimeLabel, isHarnessRowOpen, type HarnessRow } from "./model";
 
-function updatedLabel(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-    : "";
+const GROUPS = ["Open now", "Earlier", "Automated runs"] as const;
+type HarnessGroup = (typeof GROUPS)[number];
+
+function groupOf(row: HarnessRow): HarnessGroup {
+  return row.automated
+    ? "Automated runs"
+    : isHarnessRowOpen(row)
+      ? "Open now"
+      : "Earlier";
+}
+
+function SessionRow({
+  row,
+  group,
+  selected,
+  onSelect,
+}: {
+  row: HarnessRow;
+  group: HarnessGroup;
+  selected: boolean;
+  onSelect: (id: string) => void;
+}) {
+  // The heading already says it; a row's word says only what it adds.
+  const word = row.word === group ? null : row.word;
+  return (
+    <button
+      className="hws-session-row"
+      type="button"
+      onClick={() => onSelect(row.id)}
+      aria-current={selected ? "true" : undefined}
+    >
+      <span className="hws-session-title">{row.title}</span>
+      <span className="hws-session-meta">
+        {row.titled ? (
+          <span className="hws-session-project">{row.workspace}</span>
+        ) : null}
+        <span title={row.updatedAt ?? undefined}>
+          {harnessTimeLabel(row.updatedAt)}
+        </span>
+        {word ? (
+          <span className="hws-session-word" data-state={row.state}>
+            {word}
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
 }
 
 export function HarnessSessions({
@@ -25,8 +66,8 @@ export function HarnessSessions({
   selectedId,
   loading,
   error,
-  truncated,
   notice,
+  automatedCount,
   unread,
   canStart,
   onSelect,
@@ -38,8 +79,10 @@ export function HarnessSessions({
   selectedId: string | null;
   loading: boolean;
   error: string | null;
-  truncated: boolean;
+  /** Why the list is empty, when it could not be read at all. */
   notice: string | null;
+  /** Automated runs that exist beyond the ones listed. */
+  automatedCount: number;
   /** The native list was not read (failed or never answered): say so. */
   unread: boolean;
   canStart: boolean;
@@ -49,6 +92,9 @@ export function HarnessSessions({
 }) {
   const [query, setQuery] = React.useState("");
   const [filter, setFilter] = React.useState("All sessions");
+  const [automatedOpen, setAutomatedOpen] = React.useState(false);
+  // The foot counts the person's own sessions; automated runs have theirs.
+  const ownCount = rows.filter((row) => !row.automated).length;
   const matches = rows.filter(
     (row) =>
       (filter === "All sessions" || isHarnessRowOpen(row)) &&
@@ -130,69 +176,84 @@ export function HarnessSessions({
             </button>
           </div>
         ) : (
-          ["Open now", "Earlier"].map((group) => {
-            const groupRows = matches.filter(
-              (row) => isHarnessRowOpen(row) === (group === "Open now"),
-            );
-            return groupRows.length ? (
+          GROUPS.map((group) => {
+            const groupRows = matches.filter((row) => groupOf(row) === group);
+            const automated = group === "Automated runs";
+            const count =
+              groupRows.length +
+              (automated && !query && filter === "All sessions"
+                ? automatedCount
+                : 0);
+            if (!count) return null;
+            // While a search is on, every group with a match is open.
+            const searching = query.trim().length > 0;
+            const rowsShown = !automated || automatedOpen || searching;
+            return (
               <section key={group} aria-label={group}>
                 <h2>
-                  {group}
-                  <span>{groupRows.length}</span>
-                </h2>
-                {groupRows.map((row) => (
-                  <button
-                    className="hws-session-row"
-                    type="button"
-                    key={row.id}
-                    onClick={() => onSelect(row.id)}
-                    aria-current={selectedId === row.id ? "true" : undefined}
-                  >
-                    <span className="hws-session-title">
-                      <span className="hws-state-icon" data-state={row.state}>
-                        {row.state === "working" ? (
-                          <span className="hws-running" />
-                        ) : row.state === "waiting" ? (
-                          <Circle size={11} />
-                        ) : row.state === "saved" ? (
-                          <Clock3 size={12} />
-                        ) : row.state === "ready" ? (
-                          <Check size={12} />
-                        ) : (
-                          <Circle size={11} />
-                        )}
-                      </span>
-                      <span>{row.title}</span>
-                    </span>
-                    <span className="hws-session-meta">
-                      <span className="hws-session-project">
-                        {row.workspace}
-                      </span>
-                      <span title={row.updatedAt ?? undefined}>
-                        {updatedLabel(row.updatedAt)}
-                      </span>
-                    </span>
-                    <span
-                      className="hws-session-activity"
-                      data-waiting={row.state === "waiting" || undefined}
+                  {automated ? (
+                    <button
+                      className="hws-group-toggle"
+                      type="button"
+                      aria-expanded={rowsShown}
+                      onClick={() => setAutomatedOpen(!automatedOpen)}
                     >
-                      {row.activity}
-                    </span>
-                  </button>
-                ))}
+                      {rowsShown ? (
+                        <ChevronDown size={12} aria-hidden />
+                      ) : (
+                        <ChevronRight size={12} aria-hidden />
+                      )}
+                      {group}
+                    </button>
+                  ) : (
+                    group
+                  )}
+                  <span>{count}</span>
+                </h2>
+                {rowsShown
+                  ? groupRows.map((row) => (
+                      <SessionRow
+                        key={row.id}
+                        row={row}
+                        group={group}
+                        selected={selectedId === row.id}
+                        onSelect={onSelect}
+                      />
+                    ))
+                  : null}
               </section>
-            ) : null;
+            );
           })
         )}
       </div>
       <div className="hws-catalogue-foot">
-        <span>
-          {rows.length === 1
-            ? "1 session or task receipt"
-            : `${rows.length} sessions & task receipts`}{" "}
-          · On this Mac
-          {truncated ? " · Limited list" : ""}
-        </span>
+        <div className="hws-foot-line">
+          <span>
+            {ownCount === 1 ? "1 session" : `${ownCount} sessions`} · On this
+            Mac
+          </span>
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                className="hws-foot-info"
+                type="button"
+                aria-label="About this list"
+              >
+                <Info size={13} aria-hidden />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              side="top"
+              className="hws-about-list w-64 p-3 text-xs leading-relaxed"
+            >
+              This list shows your latest 50 sessions on this Mac. Polyphonic
+              reads their names and folders, not their conversations, until you
+              open one. Sending a message or continuing a session always takes
+              your own click.
+            </PopoverContent>
+          </Popover>
+        </div>
         {error && rows.length ? (
           // The rows stay; the footer says why and offers the refresh again.
           // The error persists through a retry, so this is announced once.

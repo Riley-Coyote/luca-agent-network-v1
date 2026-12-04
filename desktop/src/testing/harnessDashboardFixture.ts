@@ -40,6 +40,12 @@ export type HarnessDashboardFixture = {
   catalogueError?: string;
   /** While true, a session-list read stays in flight; it answers once cleared. */
   listHeld?: boolean;
+  /** While true, a send stays in flight; it is handled once cleared. */
+  sendHeld?: boolean;
+  /** When set, reading any one session fails with this message. */
+  transcriptError?: string;
+  /** When set, the approvals waiting on the person, as the app lists them. */
+  permissions?: unknown[];
 };
 
 declare global {
@@ -114,6 +120,7 @@ export function createHarnessDashboardFixture(): HarnessDashboardFixture {
             selectionKey: "stable-fixture-claude-live",
             sessionId: HARNESS_FIXTURE_SESSION.liveClaude,
             title: "Review native workspace layout",
+            titled: true,
             workspace: "project",
             workingFolder: HARNESS_FIXTURE_FOLDER,
             updatedAt: AT,
@@ -128,6 +135,7 @@ export function createHarnessDashboardFixture(): HarnessDashboardFixture {
             selectionKey: "stable-fixture-claude-saved",
             sessionId: HARNESS_FIXTURE_SESSION.savedClaude,
             title: "Earlier saved fixture",
+            titled: true,
             workspace: "project",
             workingFolder: HARNESS_FIXTURE_FOLDER,
             updatedAt: "2026-11-06T15:00:00.000Z",
@@ -150,6 +158,7 @@ export function createHarnessDashboardFixture(): HarnessDashboardFixture {
             selectionKey: "stable-fixture-codex-live",
             sessionId: HARNESS_FIXTURE_SESSION.liveCodex,
             title: "Codex native follow-up",
+            titled: true,
             workspace: "project",
             workingFolder: HARNESS_FIXTURE_FOLDER,
             updatedAt: AT,
@@ -283,7 +292,11 @@ export function harnessDashboardFixtureCommand(
         }),
       };
     }
+    case "list_pending_managed_permissions":
+      if (!fixture.permissions) return { handled: false };
+      return result(structuredClone(fixture.permissions));
     case "get_harness_session": {
+      if (fixture.transcriptError) throw new Error(fixture.transcriptError);
       const input = args.input;
       const list = input && fixture.lists[input.runtimeFamily];
       if (
@@ -318,6 +331,27 @@ export function harnessDashboardFixtureCommand(
     case "pick_runtime_task_folder":
       return result(HARNESS_FIXTURE_NEW_FOLDER);
     case "start_runtime_task": {
+      if (fixture.sendHeld) {
+        // Held: the send is handled, as the fixture is then, once released.
+        return {
+          handled: true,
+          value: new Promise((resolve, reject) => {
+            const wait = () => {
+              if (fixture.sendHeld) {
+                setTimeout(wait, 25);
+                return;
+              }
+              try {
+                const answer = harnessDashboardFixtureCommand(command, payload);
+                resolve(answer.handled ? answer.value : null);
+              } catch (error) {
+                reject(error);
+              }
+            };
+            wait();
+          }),
+        };
+      }
       const input = args.input;
       if (
         input?.permissionMode !== "normal" ||
@@ -358,6 +392,10 @@ export function harnessDashboardFixtureCommand(
         controlOwner: native ? "native_app" : "polyphonic",
         targetSessionRef: input.sessionId ?? null,
         targetLabel: session?.title ?? null,
+        // The other app's own id for the chat it was handed, made up here.
+        providerSessionId: native
+          ? "5f0c6e1a-4e2d-4c55-9d1e-6c1e2a3b4c5d"
+          : null,
         currentStep: native
           ? "Accepted by the native inbox; work is not complete"
           : "Reading the requested fixture task",

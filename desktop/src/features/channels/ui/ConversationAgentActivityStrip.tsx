@@ -31,6 +31,12 @@ import {
   runtimeTaskVisible,
 } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { runtimeTasksKey } from "@/features/capabilities/useRuntimeTasks";
+import {
+  RuntimeTaskHandoffAnnouncer,
+  RuntimeTaskHandoffLine,
+  useHandoffAccessibleNames,
+  useRuntimeTaskHandoffRows,
+} from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import {
@@ -711,6 +717,26 @@ export function ConversationAgentActivityStrip({
     () => new Set<string>(),
   );
   const [runtimeNow, setRuntimeNow] = React.useState(() => Date.now());
+  // A message handed to another app's session: its own row here, and its
+  // only place in the conversation (quiet shell only; the classic layout
+  // keeps its receipt).
+  const { dismiss: dismissHandoff, rows: handoffRows } =
+    useRuntimeTaskHandoffRows({
+      channelId,
+      dismissed: dismissedRuntimeTasks,
+      enabled: quietRuntimeTasks,
+      tasks: runtimeTasks,
+    });
+  const dismissRuntimeTask = React.useCallback(
+    (taskId: string) =>
+      setDismissedRuntimeTasks((current) => {
+        const next = new Set(current);
+        next.add(taskId);
+        return next;
+      }),
+    [],
+  );
+  const handoffNames = useHandoffAccessibleNames(handoffRows);
   const visibleRuntimeTasks = runtimeTasks.filter(
     (task) =>
       (!quietRuntimeTasks ||
@@ -929,7 +955,14 @@ export function ConversationAgentActivityStrip({
   const hasWorkTrayContent =
     orderedItems.length > 0 ||
     visibleRuntimeTasks.length > 0 ||
+    handoffRows.length > 0 ||
     permissionActive;
+  // With only hand-offs in the panel there is no line of its own to hold.
+  const innerEmpty =
+    !permissionContent &&
+    !showIdleContent &&
+    visibleRuntimeTasks.length === 0 &&
+    orderedItems.length === 0;
 
   // Permission is the one Work Tray state that cannot wait behind disclosure.
   // Open it in the layout phase so the decision controls are present in the
@@ -996,7 +1029,7 @@ export function ConversationAgentActivityStrip({
       data-active-count={orderedItems.length + visibleRuntimeTasks.length}
       data-expanded={expanded ? "true" : "false"}
       data-state={
-        showIdleContent
+        showIdleContent && handoffRows.length === 0
           ? "typing"
           : hasWorkTrayContent
             ? "active"
@@ -1006,7 +1039,10 @@ export function ConversationAgentActivityStrip({
       }
       data-testid="conversation-activity-shelf"
     >
-      <div className="luca-activity-shelf__inner">
+      <div
+        className="luca-activity-shelf__inner"
+        hidden={innerEmpty && handoffRows.length > 0}
+      >
         {permissionContent &&
         orderedItems.length === 0 &&
         visibleRuntimeTasks.length === 0 ? (
@@ -1027,11 +1063,7 @@ export function ConversationAgentActivityStrip({
           <RuntimeTaskCompactItem
             expanded={expanded}
             onDismiss={() =>
-              setDismissedRuntimeTasks((current) => {
-                const next = new Set(current);
-                next.add(visibleRuntimeTasks[0]?.taskId ?? "");
-                return next;
-              })
+              dismissRuntimeTask(visibleRuntimeTasks[0]?.taskId ?? "")
             }
             onStop={stopRuntimeTask}
             onToggle={() => setExpanded((value) => !value)}
@@ -1121,6 +1153,14 @@ export function ConversationAgentActivityStrip({
           </div>
         ) : null}
       </div>
+      {handoffRows.map((row) => (
+        <RuntimeTaskHandoffLine
+          key={row.taskId}
+          name={handoffNames.get(row.taskId) ?? row.label}
+          onDismiss={dismissHandoff}
+          row={row}
+        />
+      ))}
       {expanded ? (
         <div
           className="luca-work-tray__expanded"
@@ -1226,6 +1266,7 @@ export function ConversationAgentActivityStrip({
       <span aria-live="polite" className="sr-only">
         {liveAnnouncement}
       </span>
+      <RuntimeTaskHandoffAnnouncer key={channelId} rows={handoffRows} />
     </section>
   );
 }

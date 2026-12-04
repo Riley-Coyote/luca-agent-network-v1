@@ -19,6 +19,7 @@ export const MessageComposerToolbar = React.memo(
   function MessageComposerToolbar({
     addButtonRef,
     showAddButton = true,
+    textOnly = false,
     children,
     isSending = false,
     sendDisabled,
@@ -49,6 +50,8 @@ export const MessageComposerToolbar = React.memo(
   }: {
     addButtonRef?: React.Ref<HTMLButtonElement>;
     showAddButton?: boolean;
+    /** Text only: the emoji picker and the microphone are left out. */
+    textOnly?: boolean;
     /**
      * Legacy slot: the forum composer still renders its input inside this
      * row. The message composer no longer does — its card holds the input
@@ -142,7 +145,7 @@ export const MessageComposerToolbar = React.memo(
           </div>
         ) : (
           <>
-            {showAddButton ? (
+            {showAddButton && !textOnly ? (
               <ComposerAddMenu
                 buttonRef={addButtonRef}
                 disabled={composerDisabled}
@@ -156,14 +159,16 @@ export const MessageComposerToolbar = React.memo(
                 onRunTask={onRunTask}
               />
             ) : null}
-            <ComposerEmojiPicker
-              disabled={composerDisabled}
-              onClose={() => editor?.commands.focus()}
-              onEmojiSelect={onEmojiSelect}
-              onOpenChange={onEmojiPickerOpenChange}
-              onTriggerMouseDown={onCaptureSelection}
-              open={isEmojiPickerOpen}
-            />
+            {textOnly ? null : (
+              <ComposerEmojiPicker
+                disabled={composerDisabled}
+                onClose={() => editor?.commands.focus()}
+                onEmojiSelect={onEmojiSelect}
+                onOpenChange={onEmojiPickerOpenChange}
+                onTriggerMouseDown={onCaptureSelection}
+                open={isEmojiPickerOpen}
+              />
+            )}
           </>
         )}
 
@@ -201,34 +206,36 @@ export const MessageComposerToolbar = React.memo(
           </div>
         ) : null}
 
-        <Tooltip disableHoverableContent>
-          <TooltipTrigger asChild>
-            <span className="inline-grid">
-              <Button
-                aria-label={audioButtonLabel}
-                aria-pressed={isRecording}
-                className="size-8 rounded-full"
-                data-testid="record-audio"
-                disabled={
-                  composerDisabled ||
-                  isAudioBusy ||
-                  isUploading ||
-                  !isAudioAvailable
-                }
-                onClick={() => {
-                  if (isRecording) onAudioRecordStop?.();
-                  else void onAudioRecordStart?.();
-                }}
-                size="icon"
-                type="button"
-                variant={isRecording ? "destructive" : "ghost"}
-              >
-                {isRecording ? <Square /> : <Mic />}
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>{audioButtonLabel}</TooltipContent>
-        </Tooltip>
+        {textOnly ? null : (
+          <Tooltip disableHoverableContent>
+            <TooltipTrigger asChild>
+              <span className="inline-grid">
+                <Button
+                  aria-label={audioButtonLabel}
+                  aria-pressed={isRecording}
+                  className="size-8 rounded-full"
+                  data-testid="record-audio"
+                  disabled={
+                    composerDisabled ||
+                    isAudioBusy ||
+                    isUploading ||
+                    !isAudioAvailable
+                  }
+                  onClick={() => {
+                    if (isRecording) onAudioRecordStop?.();
+                    else void onAudioRecordStart?.();
+                  }}
+                  size="icon"
+                  type="button"
+                  variant={isRecording ? "destructive" : "ghost"}
+                >
+                  {isRecording ? <Square /> : <Mic />}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{audioButtonLabel}</TooltipContent>
+          </Tooltip>
+        )}
 
         {postAudioActions}
 

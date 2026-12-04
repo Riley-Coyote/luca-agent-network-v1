@@ -421,6 +421,16 @@ describe("a room's stack (WP-23)", () => {
       roomStackReach({ above: 0, conversation: 760, stackBottom: 100 }).rest,
       88,
     );
+    // An empty conversation has nothing to keep in view: the whole height.
+    assert.deepEqual(
+      roomStackReach({
+        above: 0,
+        conversation: 486,
+        empty: true,
+        stackBottom: 486,
+      }),
+      { rest: 474, whole: 474 },
+    );
   });
 
   it("folds where the rest height can't hold its label and one ask", () => {

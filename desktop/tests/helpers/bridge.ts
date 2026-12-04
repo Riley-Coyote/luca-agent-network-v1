@@ -307,6 +307,13 @@ type MockBridgeOptions = {
     updatedAt?: string;
     completedAt?: string | null;
     workingFolder?: string;
+    /** A hand-off to another app's open session (WP-76). */
+    operation?: "new_task" | "continue_session" | "send_message";
+    controlOwner?: "polyphonic" | "native_app";
+    targetLabel?: string | null;
+    providerSessionId?: string | null;
+    canRetry?: boolean;
+    error?: string | null;
   }>;
   /** Open proposals to run Codex or Claude Code (WP-14); a respond removes
    *  one and announces it. */
@@ -318,6 +325,14 @@ type MockBridgeOptions = {
     runtimeFamily: "codex" | "claude_code";
     summary: string;
     createdAt: string;
+    /** `send_message`: approving it starts a hand-off (WP-76). */
+    operation?: "new_task" | "continue_session" | "send_message";
+    sourceId?: string | null;
+    sessionId?: string | null;
+    targetLabel?: string | null;
+    targetWorkingFolder?: string | null;
+    handoffTaskId?: string;
+    providerSessionId?: string | null;
   }>;
   /** Residents' asks to start a project (WP-44); a finish removes one and
    *  records the answer on `__BUZZ_E2E_PROJECT_ANSWERS__`. */
