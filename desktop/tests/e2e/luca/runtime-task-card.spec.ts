@@ -630,7 +630,11 @@ test("quiet notice batch dismisses durably without a conveyor belt or task mutat
   ];
   await open(page, { tasks: failures });
   const notice = page.getByTestId("runtime-task-notice");
-  await expect(notice).toContainText("2 tasks need attention");
+  // A hand-off's one place is its row in Current work (WP-76).
+  await expect(notice).toContainText("Claude Code task needs attention");
+  await expect(page.getByTestId("handoff-row-uncertain-two")).toContainText(
+    "Not confirmed",
+  );
   await expect(notice).not.toContainText(failures[0].summary);
   await expect(notice).not.toContainText("Handle approvals");
   await notice
@@ -677,34 +681,32 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
     runtimeFamily: "codex",
     controlOwner: "native_app",
     operation: "send_message",
+    providerSessionId: "4b1c0f9e-1111-4222-8333-944445555666",
     updatedAt: new Date(Date.now() + 1000).toISOString(),
   });
   await emitTask(page, failure);
   const notice = page.getByTestId("runtime-task-notice");
-  await expect(notice).toContainText("Check delivery in Codex");
-  await notice.getByRole("button", { name: "Review task notices" }).click();
-  await expect(notice).toContainText("no automatic retry will run");
+  // A hand-off's one place is its row in Current work (WP-76).
+  const row = page.getByTestId(`handoff-row-${failure.taskId}`);
+  await expect(row).toContainText("Not confirmed");
+  await expect(notice).toHaveCount(0);
   await expect(
-    notice.getByRole("button", { name: "Open in Codex" }),
+    row.getByRole("button", { name: "Open in Codex" }),
   ).toBeVisible();
-  await expect(notice.getByRole("button", { name: "Retry task" })).toHaveCount(
-    0,
-  );
-  await notice.getByRole("button", { name: "Dismiss task notices" }).click();
+  await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await row.getByRole("button", { name: "Dismiss Codex" }).click();
   await emitTask(page, {
     ...failure,
     updatedAt: new Date(Date.now() + 2000).toISOString(),
   });
-  await expect(notice).toHaveCount(0);
+  await expect(row).toHaveCount(0);
   await emitTask(page, {
     ...failure,
     updatedAt: new Date(Date.now() + 3000).toISOString(),
     error: "A different confirmed failure",
   });
-  await expect(notice).toBeVisible();
-  await expect(
-    notice.getByRole("button", { name: "Review task notices" }),
-  ).toHaveAttribute("aria-expanded", "false");
+  await expect(row).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
 });
 
 test("a quiet result-return failure uses the exact delivery retry without rerunning work", async ({

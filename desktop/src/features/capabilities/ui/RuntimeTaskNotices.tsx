@@ -11,6 +11,7 @@ import {
   visibleTaskNotices,
   writeTaskNoticeMemory,
 } from "../lib/runtimeTaskNotices";
+import { runtimeTaskNativeHandoff } from "../lib/runtimeTaskPresentation";
 import { RuntimeTaskResultReceipt } from "./RuntimeTaskResultReceipts";
 
 /** One quiet, scoped notice. Opening/closing it never controls execution. */
@@ -48,8 +49,14 @@ export function RuntimeTaskNotices({
     return () => window.removeEventListener("storage", changed);
   }, [scope, storageKey, memory.since]);
 
+  // A hand-off to another app has its row in "Current work" above; it is
+  // not repeated here. The rail still reads it from the shared memory.
   const notices = React.useMemo(
-    () => visibleTaskNotices(tasks, memory),
+    () =>
+      visibleTaskNotices(
+        tasks.filter((task) => !runtimeTaskNativeHandoff(task)),
+        memory,
+      ),
     [tasks, memory],
   );
   const selected =
