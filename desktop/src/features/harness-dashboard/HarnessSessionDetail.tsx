@@ -2,17 +2,19 @@ import * as React from "react";
 import {
   ArrowLeft,
   ArrowUpRight,
-  Copy,
   Folder,
   MoreHorizontal,
   Play,
   Plus,
   Square,
+  X,
 } from "lucide-react";
 
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { ManagedPermissionCard } from "@/features/agents/ui/ManagedPermissionCard";
+import { retainOptimisticSendError } from "@/features/messages/lib/retainedOptimisticSendError";
 import { MessageComposer } from "@/features/messages/ui/MessageComposer";
+import { useComposerHeightPadding } from "@/features/messages/ui/useComposerHeightPadding";
 import {
   RuntimeTaskConfirmationCard,
   type RuntimeTaskConfirmationDetails,
@@ -25,19 +27,52 @@ import type {
 import {
   getRuntimeTaskResult,
   openRuntimeTaskSession,
+  type RuntimeTaskProjection,
   type StartRuntimeTaskInput,
 } from "@/shared/api/tauriRuntimeTasks";
 import type { PendingManagedPermission } from "@/shared/api/types";
+import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
+import { cn } from "@/shared/lib/cn";
 import { Markdown } from "@/shared/ui/markdown";
 import {
+  canOpenHarnessTask,
   canStopHarnessTask,
   harnessComposerAudience,
   harnessDraftKey,
-  harnessFinishedLabel,
+  harnessTaskLine,
   type HarnessRow,
 } from "./model";
 import { useHarnessSnapshot } from "./hooks";
 import { captureHarnessDispatch, type HarnessSnapshot } from "./requestGuard";
+
+/**
+ * A message the person sent from this page, shown as their own bubble from
+ * the moment they press Send until the session's own copy arrives.
+ */
+export type HarnessOwnSend = {
+  id: string;
+  /** The view it was sent from: a session's selection key, or "new". */
+  target: string;
+  text: string;
+  status: "sending" | "delivered" | "failed";
+  /** How many of the session's own turns already read this text at Send. */
+  seen: number;
+};
+
+/** The chat's body type, as a resident's message sets it. */
+const PROSE = "conversation-prose max-w-full text-foreground type-body";
+
+/** The composer's scroll edge under the frame: five blurs and the dim. */
+const SCROLL_EDGE_LAYERS = (
+  <>
+    <span className="luca-scroll-edge-blur" />
+    <span className="luca-scroll-edge-blur" />
+    <span className="luca-scroll-edge-blur" />
+    <span className="luca-scroll-edge-blur" />
+    <span className="luca-scroll-edge-blur" />
+    <span className="luca-scroll-edge-dim" />
+  </>
+);
 
 function keyedItems<T>(items: readonly T[], identity: (item: T) => string) {
   const occurrences = new Map<string, number>();
@@ -47,6 +82,86 @@ function keyedItems<T>(items: readonly T[], identity: (item: T) => string) {
     occurrences.set(id, occurrence + 1);
     return { item, key: `${id}:${occurrence}` };
   });
+}
+
+function sameWords(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/** How many of the person's turns in a read say exactly this. */
+function ownTurnsSaying(
+  transcript: HarnessSessionDetailData | null,
+  text: string,
+): number {
+  const wanted = sameWords(text);
+  return (transcript?.messages ?? []).filter(
+    (message) => message.role === "user" && sameWords(message.text) === wanted,
+  ).length;
+}
+
+function folderName(folder: string): string {
+  return folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
+}
+
+/**
+ * The page opens at the newest message and stays at the bottom while new
+ * ones arrive, unless the person has scrolled up to read.
+ */
+function useStayAtNewest(
+  scrollRef: React.RefObject<HTMLElement | null>,
+  columnRef: React.RefObject<HTMLElement | null>,
+  shown: boolean,
+) {
+  React.useLayoutEffect(() => {
+    void shown;
+    const scroller = scrollRef.current;
+    const column = columnRef.current;
+    if (!scroller || !column) return;
+    let atNewest = true;
+    const toNewest = () => {
+      scroller.scrollTop = scroller.scrollHeight;
+    };
+    const onScroll = () => {
+      atNewest =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32;
+    };
+    toNewest();
+    const observer = new ResizeObserver(() => {
+      if (atNewest) toNewest();
+    });
+    observer.observe(column);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, [scrollRef, columnRef, shown]);
+}
+
+function Turn({
+  own,
+  label,
+  content,
+  children,
+}: {
+  own: boolean;
+  label: string;
+  content: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <article className="hws-turn" data-role={own ? "own" : "other"}>
+      <h3 className="sr-only">{label}</h3>
+      {own ? (
+        <div className="hws-plate">
+          <Markdown className={PROSE} content={content} />
+        </div>
+      ) : (
+        <Markdown className={PROSE} content={content} />
+      )}
+      {children}
+    </article>
+  );
 }
 
 export function HarnessSessionDetail({
@@ -64,9 +179,12 @@ export function HarnessSessionDetail({
   revision,
   canStart,
   targetFresh,
-  listUnread = false,
+  listFailed = false,
+  listReading = false,
   sending,
   pending,
+  notice,
+  ownSends,
   onPickFolder,
   onBack,
   onStart,
@@ -75,6 +193,9 @@ export function HarnessSessionDetail({
   onDispatch,
   onStop,
   onNotice,
+  onOwnSend,
+  onOwnSendSettled,
+  onOwnSendGone,
 }: {
   runtimeFamily: HarnessRuntimeFamily;
   row: HarnessRow | null;
@@ -91,21 +212,30 @@ export function HarnessSessionDetail({
   revision: number;
   canStart: boolean;
   targetFresh: boolean;
-  /** The session list couldn't be read: the line under the composer says
-   *  why it waits. */
-  listUnread?: boolean;
+  /** The session list couldn't be read: the box waits, and says why. */
+  listFailed?: boolean;
+  /** A read of the session list is in flight. */
+  listReading?: boolean;
   sending: boolean;
   pending: readonly PendingManagedPermission[];
+  /** A failure that has no other place to be said, shown above the box. */
+  notice: string;
+  /** What the person sent from this view and the session hasn't shown yet. */
+  ownSends: readonly HarnessOwnSend[];
   onPickFolder: () => void;
   onBack: () => void;
   onStart: () => void;
   onRefresh: () => void;
   onAskLuca?: () => void;
-  onDispatch: (input: StartRuntimeTaskInput) => Promise<void>;
+  onDispatch: (input: StartRuntimeTaskInput) => Promise<RuntimeTaskProjection>;
   onStop: () => void;
   onNotice: (notice: string) => void;
+  onOwnSend: (send: Omit<HarnessOwnSend, "id" | "status">) => string;
+  onOwnSendSettled: (id: string, status: HarnessOwnSend["status"]) => void;
+  onOwnSendGone: (id: string) => void;
 }) {
   const name = runtimeFamily === "codex" ? "Codex" : "Claude Code";
+  const shellFrame = useShellFrameEnabled();
   const fixedAudience = React.useMemo(
     () => harnessComposerAudience(residentPubkey),
     [residentPubkey],
@@ -114,12 +244,14 @@ export function HarnessSessionDetail({
   const [confirmation, setConfirmation] =
     React.useState<RuntimeTaskDraft | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
-  const taskId = row?.task?.taskId ?? null;
+  const scrollRef = React.useRef<HTMLElement | null>(null);
+  const columnRef = React.useRef<HTMLDivElement | null>(null);
+  const dockRef = React.useRef<HTMLDivElement | null>(null);
+  const task = row?.task ?? null;
+  const taskId = task?.taskId ?? null;
   const taskFinished = Boolean(
-    row?.task &&
-      ["succeeded", "stopped", "failed", "interrupted"].includes(
-        row.task.state,
-      ),
+    task &&
+      ["succeeded", "stopped", "failed", "interrupted"].includes(task.state),
   );
   const loadResult = React.useCallback(
     () =>
@@ -134,7 +266,7 @@ export function HarnessSessionDetail({
     enabled: Boolean(taskId && taskFinished),
     load: loadResult,
     key: `task-result:${taskId ?? "none"}`,
-    revision: `${revision}:${row?.task?.updatedAt ?? ""}`,
+    revision: `${revision}:${task?.updatedAt ?? ""}`,
   });
   React.useEffect(() => {
     if (!menu) return;
@@ -155,18 +287,19 @@ export function HarnessSessionDetail({
       document.removeEventListener("keydown", handleEscape);
     };
   }, [menu]);
+  useStayAtNewest(scrollRef, columnRef, Boolean(row || newTask));
+  useComposerHeightPadding(scrollRef, dockRef, newTask ? "new" : row?.id);
 
   const exactSession = row?.session ?? null;
-  const finishedLabel = harnessFinishedLabel(row?.task ?? null);
   const canSend =
     !newTask &&
     Boolean(
       exactSession?.canSend && sourceId && targetFresh && !transcript.error,
     );
   const ownedWorking = Boolean(
-    row?.task &&
-      row.task.controlOwner !== "native_app" &&
-      ["queued", "active", "stopping"].includes(row.task.state),
+    task &&
+      task.controlOwner !== "native_app" &&
+      ["queued", "active", "stopping"].includes(task.state),
   );
   const draftKey = harnessDraftKey(
     runtimeFamily,
@@ -175,6 +308,21 @@ export function HarnessSessionDetail({
     newTask ? "new" : (row?.id ?? "none"),
     ownerScope,
   );
+  const ownTarget = newTask ? "new" : (exactSession?.selectionKey ?? null);
+  // The session's own copy replaces the bubble: never two of one message.
+  const arrived = (send: HarnessOwnSend) =>
+    !newTask &&
+    send.status !== "failed" &&
+    ownTurnsSaying(transcript.value, send.text) > send.seen;
+  const shownSends = ownSends.filter((send) => !arrived(send));
+  const arrivedIds = ownSends
+    .filter(arrived)
+    .map((send) => send.id)
+    .join(" ");
+  React.useEffect(() => {
+    for (const id of arrivedIds.split(" ").filter(Boolean)) onOwnSendGone(id);
+  }, [arrivedIds, onOwnSendGone]);
+
   const capturedSend = React.useRef<Readonly<StartRuntimeTaskInput> | null>(
     null,
   );
@@ -201,10 +349,6 @@ export function HarnessSessionDetail({
               : { sourceId, sessionId: exactSession?.sessionId }),
           })
         : null;
-    if (!capturedSend.current)
-      onNotice(
-        "This exact task source is not ready. Your draft is preserved; nothing was sent.",
-      );
     return null;
   };
   const send = async (
@@ -212,31 +356,26 @@ export function HarnessSessionDetail({
     _mentions: string[],
     mediaTags?: string[][],
   ) => {
+    const target = capturedSend.current;
+    capturedSend.current = null;
+    if (!content.trim()) return;
+    if (mediaTags?.length)
+      throw new Error(
+        "This page takes text only. Remove attachments before sending.",
+      );
+    if (!ownTarget) throw new Error("Nothing is selected to send to.");
+    const own = onOwnSend({
+      target: ownTarget,
+      text: content,
+      seen: ownTurnsSaying(transcript.value, content),
+    });
     try {
-      if (mediaTags?.length)
-        throw new Error(
-          "This runtime workspace accepts text only. Remove attachments before sending.",
-        );
-      const target = capturedSend.current;
-      capturedSend.current = null;
       if (!target)
-        throw new Error(
-          "This exact target is not ready. Your draft is preserved; nothing was sent.",
-        );
-      if (!content.trim()) return;
+        throw new Error("This target is not ready. Nothing was sent.");
       if (newTask) {
         if (!canStart || !folder)
-          throw new Error(
-            "Choose a working folder and verify the runtime connection before sending.",
-          );
-        await onDispatch({
-          ...target,
-          summary: content.trim().slice(0, 160),
-          prompt: content,
-        });
-        return;
-      }
-      if (
+          throw new Error("Choose a folder before sending.");
+      } else if (
         !canSend ||
         !exactSession ||
         !sourceId ||
@@ -244,23 +383,41 @@ export function HarnessSessionDetail({
         target.sessionId !== exactSession.sessionId
       )
         throw new Error(
-          "This exact native session is not ready for a follow-up. Refresh and select it again; nothing was sent.",
+          "This session is not ready for a message. Nothing was sent.",
         );
-      await onDispatch({
+      const started = await onDispatch({
         ...target,
         summary: content.trim().slice(0, 160),
         prompt: content,
       });
-    } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : typeof error === "string"
-            ? error
-            : "This exact task could not be sent. Your draft is preserved.",
+      if (newTask) {
+        // The new task's own record now carries these words.
+        onOwnSendGone(own);
+        return;
+      }
+      onOwnSendSettled(
+        own,
+        started.state === "failed" || started.state === "interrupted"
+          ? "failed"
+          : "delivered",
       );
-      throw error;
+    } catch (error) {
+      onOwnSendSettled(own, "failed");
+      // The bubble keeps the words and owns Try again; the box stays clear.
+      const failure =
+        error instanceof Error
+          ? error
+          : new Error(typeof error === "string" ? error : "Not delivered.");
+      if (conversationId) retainOptimisticSendError(failure, conversationId);
+      throw failure;
     }
+  };
+  const tryAgain = (failed: HarnessOwnSend) => {
+    if (sending) return;
+    onOwnSendGone(failed.id);
+    // The same order as the box: capture this target, then verify and send.
+    captureSend();
+    void send(failed.text, []).catch(() => undefined);
   };
   const reviewContinuation = () => {
     if (
@@ -311,6 +468,17 @@ export function HarnessSessionDetail({
       sessionId: details.sessionId,
     });
   };
+  const openInApp = () => {
+    if (!canOpenHarnessTask(task)) return;
+    void openRuntimeTaskSession(task.taskId).catch((error: unknown) =>
+      onNotice(
+        error instanceof Error
+          ? error.message
+          : `This chat could not be opened in ${name}.`,
+      ),
+    );
+  };
+
   if (!row && !newTask && goneRow)
     return (
       <>
@@ -332,9 +500,11 @@ export function HarnessSessionDetail({
           </div>
         </header>
         <section className="hws-transcript" aria-label="Session messages">
-          <p className="hws-inline-status" role="status">
-            This session is no longer in {name}’s list.
-          </p>
+          <div className="hws-column">
+            <p className="hws-inline-status" role="status">
+              This session is no longer in {name}’s list.
+            </p>
+          </div>
         </section>
       </>
     );
@@ -355,6 +525,46 @@ export function HarnessSessionDetail({
       </div>
     );
 
+  const messages = newTask ? [] : (transcript.value?.messages ?? []);
+  const lastTurn = messages.at(-1);
+  // Something true right now, in this order: a task Polyphonic runs (or how
+  // it ended); else work running in the other app after a delivered message.
+  const taskLine = newTask ? null : harnessTaskLine(task);
+  const nativeRunning =
+    !newTask &&
+    !taskLine &&
+    task?.controlOwner === "native_app" &&
+    task.state === "awaiting_native" &&
+    (shownSends.some((each) => each.status === "delivered") ||
+      lastTurn?.role === "user");
+  const boxShown = newTask || (exactSession?.canSend && !listFailed);
+  const resumeShown =
+    !newTask && exactSession?.canContinue && !ownedWorking && !confirmation;
+  const quietLine = boxShown
+    ? null
+    : resumeShown
+      ? null
+      : exactSession?.canSend && listFailed
+        ? "unread"
+        : !exactSession && taskFinished
+          ? "record"
+          : ownedWorking || confirmation
+            ? null
+            : "other";
+  const folderChip = newTask ? (
+    <button
+      className="hws-folder-picker"
+      type="button"
+      onClick={onPickFolder}
+      disabled={pickingFolder || sending}
+      title={folder || undefined}
+    >
+      <Folder size={13} aria-hidden />
+      <span>{folder ? folderName(folder) : "Choose a folder"}</span>
+    </button>
+  ) : undefined;
+  const canOpen = canOpenHarnessTask(task);
+
   return (
     <>
       <header className="hws-detail-head">
@@ -368,14 +578,14 @@ export function HarnessSessionDetail({
         </button>
         <div>
           <h2>{newTask ? "New task" : row?.title}</h2>
-          <p>
-            <Folder size={12} aria-hidden />
-            {newTask
-              ? folder || "Choose a working folder below"
-              : row?.workingFolder || "Working folder unavailable"}
-          </p>
+          {newTask ? null : (
+            <p>
+              <Folder size={12} aria-hidden />
+              {row?.workingFolder || "Working folder unavailable"}
+            </p>
+          )}
         </div>
-        {!newTask ? (
+        {!newTask && (canOpen || onAskLuca) ? (
           <div className="hws-menu-wrap" ref={menuRef}>
             <button
               className="hws-icon-button"
@@ -388,42 +598,18 @@ export function HarnessSessionDetail({
             </button>
             {menu ? (
               <div className="hws-session-menu">
-                {taskId ? (
+                {canOpen ? (
                   <button
                     type="button"
                     onClick={() => {
                       setMenu(false);
-                      void openRuntimeTaskSession(taskId).catch(
-                        (error: unknown) =>
-                          onNotice(
-                            error instanceof Error
-                              ? error.message
-                              : "This exact native session could not be opened.",
-                          ),
-                      );
+                      openInApp();
                     }}
                   >
                     Open in {name}
                     <ArrowUpRight size={13} aria-hidden />
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenu(false);
-                    void navigator.clipboard
-                      .writeText(exactSession?.selectionKey ?? taskId ?? "")
-                      .then(
-                        () => onNotice("Session reference copied."),
-                        () =>
-                          onNotice(
-                            "The session reference could not be copied.",
-                          ),
-                      );
-                  }}
-                >
-                  Copy session reference <Copy size={13} aria-hidden />
-                </button>
                 {onAskLuca ? (
                   <button
                     type="button"
@@ -440,228 +626,265 @@ export function HarnessSessionDetail({
           </div>
         ) : null}
       </header>
-      {newTask ? (
-        <div className="hws-new-task">
-          <h3>What would you like to work on?</h3>
-          <p>
-            Start a {name} session in the right project. You can follow it here
-            or return to it later.
-          </p>
-          <label>
-            Working folder
-            <button
-              className="hws-folder-picker"
-              type="button"
-              onClick={onPickFolder}
-              disabled={pickingFolder || sending}
-            >
-              <Folder size={14} aria-hidden />
-              {pickingFolder ? "Choosing…" : folder || "Choose a folder…"}
-            </button>
-          </label>
-          <div className="hws-new-options">
-            <span>
-              Model <strong>{name} default</strong>
-            </span>
-            <span>
-              Permissions <strong>Ask when needed</strong>
-            </span>
-          </div>
-        </div>
-      ) : (
+      <div className="hws-conversation">
         <section
           className="hws-transcript"
-          aria-label="Session messages"
+          aria-label={newTask ? "New task" : "Session messages"}
           aria-busy={transcript.loading || taskResult.loading}
+          ref={scrollRef}
         >
-          <div className="hws-transcript-origin">
-            <span>
-              {exactSession
-                ? `From ${name} · ${exactSession.liveState === "live" ? "Native session" : "Saved transcript"}`
-                : "Polyphonic task receipt · not a full session transcript"}
-            </span>
-          </div>
-          {transcript.loading && !transcript.value && exactSession ? (
-            <p className="hws-inline-status" role="status">
-              Reading this session…
-            </p>
-          ) : null}
-          {transcript.error ? (
-            <div className="hws-inline-status hws-inline-error" role="alert">
-              {transcript.error}
-              <button type="button" onClick={onRefresh}>
-                Refresh sessions
-              </button>
-            </div>
-          ) : null}
-          {keyedItems(
-            transcript.value?.messages ?? [],
-            (message) => `${message.role}:${message.text}`,
-          ).map(({ item: message, key }) => (
-            <article
-              className="hws-turn"
-              key={key}
-              data-role={message.role === "user" ? "You" : name}
-            >
-              <h3>{message.role === "user" ? "You" : name}</h3>
-              <Markdown content={message.text} />
-            </article>
-          ))}
-          {transcript.value?.truncated ? (
-            <p className="hws-inline-status">
-              This is a bounded excerpt of the original session.
-            </p>
-          ) : null}
-          {exactSession &&
-          transcript.value &&
-          !transcript.value.messages.length ? (
-            <p className="hws-inline-status">
-              No readable messages are available in this session.
-            </p>
-          ) : null}
-          {!exactSession && row?.task ? (
-            <article className="hws-turn">
-              <h3>Task</h3>
-              <Markdown content={row.task.summary} />
-            </article>
-          ) : null}
-          {taskResult.value?.result && !transcript.value?.messages.length ? (
-            <article className="hws-turn">
-              <h3>{name}</h3>
-              <Markdown content={taskResult.value.result} />
-            </article>
-          ) : null}
-          {taskResult.error ? (
-            <p className="hws-inline-status" role="alert">
-              {taskResult.error}
-            </p>
-          ) : null}
-          {(row?.task?.steps.length ?? 0) > 0 && !exactSession ? (
-            <ol className="hws-task-steps">
-              {keyedItems(row?.task?.steps ?? [], (step) => step.label).map(
-                ({ item: step, key }) => (
-                  <li key={key}>
-                    <span>{step.state === "done" ? "✓" : "·"}</span>
-                    {step.label}
-                  </li>
-                ),
-              )}
-            </ol>
-          ) : null}
-          {row ? (
-            <div className="hws-work-line" role="status">
-              {row.state === "working" ? (
-                <span className="hws-running" />
-              ) : null}
-              {row.activity}
-              {finishedLabel ? ` · finished ${finishedLabel}` : null}
-              {canStopHarnessTask(row.task) ? (
-                <button type="button" onClick={onStop} disabled={sending}>
-                  <Square size={10} aria-hidden />
-                  Stop
+          <div className="hws-column" ref={columnRef}>
+            {newTask ? (
+              shownSends.length ? null : (
+                <h3 className="hws-new-task">
+                  What would you like to work on?
+                </h3>
+              )
+            ) : exactSession ? (
+              transcript.value?.truncated ? (
+                <p className="hws-transcript-origin">
+                  Showing the latest part of this session.
+                </p>
+              ) : null
+            ) : task ? (
+              <p className="hws-transcript-origin">
+                A task’s record, not the whole session.
+              </p>
+            ) : null}
+            {!newTask &&
+            transcript.loading &&
+            !transcript.value &&
+            exactSession ? (
+              <p className="hws-inline-status" role="status">
+                Reading this session…
+              </p>
+            ) : null}
+            {!newTask && transcript.error ? (
+              <div className="hws-inline-status hws-inline-error" role="alert">
+                {transcript.error}
+                <button type="button" onClick={onRefresh}>
+                  Refresh sessions
                 </button>
-              ) : null}
+              </div>
+            ) : null}
+            {keyedItems(
+              messages,
+              (message) => `${message.role}:${message.text}`,
+            ).map(({ item: message, key }) => (
+              <Turn
+                key={key}
+                own={message.role === "user"}
+                label={message.role === "user" ? "You" : name}
+                content={message.text}
+              />
+            ))}
+            {exactSession &&
+            transcript.value &&
+            !transcript.value.messages.length ? (
+              <p className="hws-inline-status">
+                No readable messages are available in this session.
+              </p>
+            ) : null}
+            {!newTask && !exactSession && task ? (
+              <Turn own label="You" content={task.summary} />
+            ) : null}
+            {!newTask &&
+            taskResult.value?.result &&
+            !transcript.value?.messages.length ? (
+              <Turn
+                own={false}
+                label={name}
+                content={taskResult.value.result}
+              />
+            ) : null}
+            {!newTask && taskResult.error ? (
+              <p className="hws-inline-status" role="alert">
+                {taskResult.error}
+              </p>
+            ) : null}
+            {!newTask && (task?.steps.length ?? 0) > 0 && !exactSession ? (
+              <ol className="hws-task-steps">
+                {keyedItems(task?.steps ?? [], (step) => step.label).map(
+                  ({ item: step, key }) => (
+                    <li key={key}>
+                      <span>{step.state === "done" ? "✓" : "·"}</span>
+                      {step.label}
+                    </li>
+                  ),
+                )}
+              </ol>
+            ) : null}
+            {shownSends.map((own) => (
+              <Turn key={own.id} own label="You" content={own.text}>
+                <p
+                  className="hws-own-status"
+                  data-status={own.status}
+                  role={own.status === "failed" ? "alert" : "status"}
+                >
+                  {own.status === "sending"
+                    ? "Sending…"
+                    : own.status === "delivered"
+                      ? "Delivered"
+                      : "Not delivered"}
+                  {own.status === "failed" ? (
+                    <button
+                      type="button"
+                      onClick={() => tryAgain(own)}
+                      disabled={sending}
+                    >
+                      Try again
+                    </button>
+                  ) : null}
+                </p>
+              </Turn>
+            ))}
+          </div>
+        </section>
+        <div className="hws-dock" ref={dockRef}>
+          {/* The chat's own veil: the words fade as they pass under the box. */}
+          <div
+            aria-hidden="true"
+            className={cn(
+              "luca-conversation-veil-bottom absolute inset-x-0 bottom-0 -z-10 h-[calc(100%+3rem)]",
+              shellFrame && "luca-scroll-edge",
+            )}
+          >
+            {shellFrame ? SCROLL_EDGE_LAYERS : null}
+          </div>
+          <div className="hws-dock-column">
+            {pending.length ? (
+              <section
+                className="hws-pending"
+                aria-label="Requests for Luca’s conversation"
+              >
+                <h3>
+                  Requests for Luca’s conversation · not necessarily this
+                  session
+                </h3>
+                {pending.map((permission) => (
+                  <ManagedPermissionCard
+                    key={permission.pendingId}
+                    pending={permission}
+                    compact
+                  />
+                ))}
+              </section>
+            ) : null}
+            {confirmation ? (
+              <div className="hws-confirmation">
+                <RuntimeTaskConfirmationCard
+                  draft={confirmation}
+                  onCancel={() => setConfirmation(null)}
+                  onConfirm={confirmContinuation}
+                  onConfirmed={() => setConfirmation(null)}
+                />
+              </div>
+            ) : null}
+            {taskLine ? (
+              <div className="hws-work-line" role="status">
+                {task?.state === "active" || task?.state === "queued" ? (
+                  <span className="hws-running" />
+                ) : null}
+                {taskLine}
+                {canStopHarnessTask(task) ? (
+                  <button type="button" onClick={onStop} disabled={sending}>
+                    <Square size={10} aria-hidden />
+                    Stop
+                  </button>
+                ) : null}
+              </div>
+            ) : nativeRunning ? (
+              <div className="hws-work-line" role="status">
+                <span className="hws-running" />
+                Running in {name}
+                {canOpen ? (
+                  <button type="button" onClick={openInApp}>
+                    Open
+                    <ArrowUpRight size={12} aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {notice ? (
+              <div className="hws-work-line hws-notice-line" role="status">
+                {notice}
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  onClick={() => onNotice("")}
+                >
+                  <X size={12} aria-hidden />
+                </button>
+              </div>
+            ) : null}
+            {resumeShown ? (
+              <div className="hws-resume">
+                <div>
+                  <h3>Pick up where you left off</h3>
+                  <p>
+                    Review the original folder and native permission policy
+                    before continuing.
+                  </p>
+                </div>
+                <button
+                  className="hws-primary"
+                  type="button"
+                  onClick={reviewContinuation}
+                  disabled={
+                    !targetFresh ||
+                    sending ||
+                    !conversationId ||
+                    !residentPubkey
+                  }
+                >
+                  <Play size={13} aria-hidden />
+                  Continue session
+                </button>
+              </div>
+            ) : quietLine ? (
+              <p className="hws-quiet-line" role="status">
+                {quietLine === "unread" ? (
+                  <>
+                    Can’t reach {name}’s sessions right now.
+                    <button
+                      type="button"
+                      onClick={onRefresh}
+                      disabled={listReading}
+                    >
+                      Try again
+                    </button>
+                  </>
+                ) : quietLine === "record" ? (
+                  `A finished task’s record. Continue it in ${name}.`
+                ) : (
+                  (exactSession?.reason ??
+                  `Messages can’t be sent from here. Continue it in ${name}.`)
+                )}
+              </p>
+            ) : null}
+          </div>
+          {boxShown ? (
+            <div className="hws-composer">
+              <MessageComposer
+                key={draftKey}
+                channelId={conversationId}
+                channelName={name}
+                containerClassName="pointer-events-auto px-0"
+                draftKey={draftKey}
+                fixedAudiencePubkeys={fixedAudience}
+                placeholder={`Message ${name}…`}
+                disabled={newTask ? !canStart || !folder : !canSend}
+                isSending={sending}
+                showTopBorder={false}
+                textOnly
+                toolbarPostAudioActions={folderChip}
+                onCaptureSendContext={captureSend}
+                onSend={send}
+              />
             </div>
           ) : null}
-        </section>
-      )}
-      {pending.length ? (
-        <section
-          className="hws-pending"
-          aria-label="Requests for Luca’s conversation"
-        >
-          <h3>
-            Requests for Luca’s conversation · not necessarily this session
-          </h3>
-          {pending.map((permission) => (
-            <ManagedPermissionCard
-              key={permission.pendingId}
-              pending={permission}
-              compact
-            />
-          ))}
-        </section>
-      ) : null}
-      {confirmation ? (
-        <div className="hws-confirmation">
-          <RuntimeTaskConfirmationCard
-            draft={confirmation}
-            onCancel={() => setConfirmation(null)}
-            onConfirm={confirmContinuation}
-            onConfirmed={() => setConfirmation(null)}
-          />
         </div>
-      ) : null}
-      {!newTask &&
-      exactSession?.canContinue &&
-      !ownedWorking &&
-      !confirmation ? (
-        <div className="hws-resume">
-          <div>
-            <h3>Pick up where you left off</h3>
-            <p>
-              Review the original folder and native permission policy before
-              continuing.
-            </p>
-          </div>
-          <button
-            className="hws-primary"
-            type="button"
-            onClick={reviewContinuation}
-            disabled={
-              !targetFresh || sending || !conversationId || !residentPubkey
-            }
-          >
-            <Play size={13} aria-hidden />
-            Continue session
-          </button>
-        </div>
-      ) : null}
-      {newTask || exactSession?.canSend ? (
-        <div className="hws-composer">
-          <div className="hws-composer-target">
-            <span>
-              {newTask
-                ? folder
-                  ? `New session in ${folder}`
-                  : "Choose a working folder before sending"
-                : `To this exact session · ${row?.workspace}`}
-            </span>
-            <span>{newTask ? "Ask when needed" : "Native-owned routing"}</span>
-          </div>
-          <MessageComposer
-            key={draftKey}
-            channelId={conversationId}
-            channelName={name}
-            draftKey={draftKey}
-            fixedAudiencePubkeys={fixedAudience}
-            placeholder={
-              newTask ? "Describe your task…" : "Message this session…"
-            }
-            disabled={newTask ? !canStart || !folder : !canSend}
-            isSending={sending}
-            showTopBorder={false}
-            onCaptureSendContext={captureSend}
-            onSend={send}
-          />
-          <p className="hws-composer-note">
-            {newTask
-              ? "Send starts this task with normal native permissions."
-              : listUnread
-                ? `Can’t send until ${name}’s sessions are read again.`
-                : `Follow-ups stay in this session. Native approvals and stopping remain in ${name}.`}
-          </p>
-        </div>
-      ) : !newTask && !exactSession?.canContinue ? (
-        <p className="hws-inline-status">
-          {exactSession?.reason ??
-            (ownedWorking
-              ? "Follow progress here. This task is still running."
-              : !exactSession && taskFinished
-                ? `This record has no session to send to. Open it in ${name} to continue.`
-                : "Sending is unavailable for this selection. Choose its exact native session in the catalogue when available.")}
-        </p>
-      ) : null}
+      </div>
     </>
   );
 }

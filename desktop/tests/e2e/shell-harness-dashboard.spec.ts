@@ -418,9 +418,7 @@ test("saved continuation reviews the exact folder and native permission policy b
     workingFolder: HARNESS_FIXTURE_FOLDER,
     permissionMode: "normal",
   });
-  await expect(page.locator(".hws-work-line")).toContainText(
-    "Reading the requested fixture task",
-  );
+  await expect(page.locator(".hws-work-line")).toContainText("Working…");
 });
 
 test("a native follow-up keeps exact references and never reports queue acceptance as completion", async ({
@@ -450,13 +448,34 @@ test("a native follow-up keeps exact references and never reports queue acceptan
     permissionMode: "normal",
     prompt: "Keep this in the same native session.",
   });
-  await expect(page.locator(".hws-work-line")).toContainText(
-    "work is not complete",
-  );
+  // Your words at once, as your own bubble; the other app accepted them.
+  const own = page.locator(".hws-transcript .hws-turn").last();
+  await expect(own).toContainText("Keep this in the same native session.");
+  await expect(own.locator(".hws-own-status")).toHaveText("Delivered");
+  // Its work runs in Codex, which can open that chat; Polyphonic can't stop it.
+  const line = page.locator(".hws-work-line");
+  await expect(line).toContainText("Running in Codex");
+  await expect(line.getByRole("button", { name: "Open" })).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "Stop", exact: true }),
   ).toHaveCount(0);
-  await expect(page.locator(".hws-transcript .hws-turn")).toHaveCount(2);
+  await expect(page.locator(".hws-transcript .hws-turn")).toHaveCount(3);
+  await expect(workspace).not.toContainText("work is not complete");
+  // The session's own copy replaces the bubble: one copy, and the word goes.
+  await page.evaluate(
+    ({ sessionId, text }) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      fixture?.transcripts[sessionId]?.messages.push({ role: "user", text });
+    },
+    {
+      sessionId: HARNESS_FIXTURE_SESSION.liveCodex,
+      text: "Keep this in the same native session.",
+    },
+  );
+  await expect(page.locator(".hws-own-status")).toHaveCount(0, {
+    timeout: 10_000,
+  });
+  await expect(page.locator(".hws-transcript .hws-turn")).toHaveCount(3);
   await workspace.getByRole("button", { name: "Usage", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Observed usage" }),
@@ -474,9 +493,14 @@ test("new tasks use the actual chosen folder and normal permissions", async ({
     .getByRole("button", { name: "New task", exact: true })
     .first()
     .click();
+  await expect(workspace.locator(".hws-folder-picker")).toHaveText(
+    "Choose a folder",
+  );
+  await expect(workspace.getByTestId("send-message")).toBeDisabled();
   await workspace.locator(".hws-folder-picker").click();
-  await expect(workspace.locator(".hws-folder-picker")).toContainText(
-    HARNESS_FIXTURE_NEW_FOLDER,
+  // The chip reads the folder's name; the whole path is its title.
+  await expect(workspace.locator(".hws-folder-picker")).toHaveText(
+    HARNESS_FIXTURE_NEW_FOLDER.split("/").at(-1) ?? "",
   );
   await workspace
     .locator('[contenteditable="true"]')
@@ -589,6 +613,86 @@ test("a selected native reply refreshes automatically while hidden and inactive 
     .poll(() => commandCount(page, "get_harness_session"))
     .toBeGreaterThan(hiddenReads);
   await expect(editor).toContainText("Preserve this draft");
+});
+
+/** Where WP-74's stills go: the run's own folder, or the one it names. */
+function stillPath(name: string) {
+  const folder = process.env.WP74_STILLS;
+  return folder ? `${folder}/${name}` : test.info().outputPath(name);
+}
+
+/** Nothing moving and nothing focused, so two takes can match to the byte. */
+async function settle(page: Page) {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+  });
+  await page.mouse.move(2, 2);
+  await waitForAnimations(page);
+  await page.waitForTimeout(300);
+}
+
+test("Luca's chat composer: the still and the box's distance from the foot", async ({
+  page,
+}) => {
+  const label = process.env.WP74_LABEL ?? "run";
+  await page.setViewportSize({ width: 1311, height: 995 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const conversationId = await boot(page);
+  const toggle = page.getByRole("button", {
+    name: "Switch to dark appearance",
+    exact: true,
+  });
+  if (await toggle.count()) await toggle.click();
+  await page.evaluate((id) => {
+    window.location.hash = `/channels/${id}`;
+  }, conversationId);
+  const overlay = page.getByTestId("channel-composer-overlay");
+  await expect(overlay.getByTestId("message-composer")).toBeVisible();
+  // A chat with words in it, so the box floats at the foot as it does in use.
+  await page.waitForTimeout(800);
+  await page.evaluate(
+    ({ channelId, luca }) => {
+      const emit = (
+        window as typeof window & {
+          __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: (input: unknown) => unknown;
+        }
+      ).__BUZZ_E2E_EMIT_MOCK_MESSAGE__;
+      if (!emit) throw new Error("The mock message emitter is missing.");
+      emit({
+        channelId,
+        content: "Can you look over the quiet-hours note before I send it?",
+        createdAt: 1_796_300_000,
+        id: `${"f".repeat(63)}1`,
+      });
+      emit({
+        channelId,
+        pubkey: luca,
+        content:
+          "Yes. The note reads well. Two small things: the second paragraph says the same thing twice, and the last line promises a date we haven’t agreed.",
+        createdAt: 1_796_300_060,
+        id: `${"f".repeat(63)}2`,
+      });
+    },
+    { channelId: conversationId, luca: HARNESS_FIXTURE_LUCA },
+  );
+  await expect(page.getByTestId("message-row")).toHaveCount(2);
+  await settle(page);
+  const gap = await overlay.evaluate((element) => {
+    const box = element
+      .querySelector('[data-testid="message-composer"]')
+      ?.getBoundingClientRect();
+    return box
+      ? Math.round(
+          (element.getBoundingClientRect().bottom - box.bottom) * 100,
+        ) / 100
+      : null;
+  });
+  console.log(`WP74 luca_chat_box_bottom_gap_px ${label} ${gap}`);
+  await page.screenshot({ path: stillPath(`luca-chat-${label}-1311.png`) });
+  await overlay.screenshot({
+    path: stillPath(`luca-chat-composer-${label}.png`),
+  });
 });
 
 test("Home ignores restored work context from another owner or relay scope", async ({

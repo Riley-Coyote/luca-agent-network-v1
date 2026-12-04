@@ -8,7 +8,10 @@ import {
   harnessConnectionReason,
   harnessConnectionView,
   harnessFinishedLabel,
+  harnessTaskLine,
   harnessTaskUsage,
+  harnessTimeLabel,
+  canOpenHarnessTask,
   isHarnessRowOpen,
   projectHarnessRows,
   reconcileHarnessSelection,
@@ -96,7 +99,7 @@ describe("harness workspace projection", () => {
       [],
     );
     assert.equal(row.state, "saved");
-    assert.match(row.activity, /Saved session/);
+    assert.equal(row.word, null);
     assert.equal(isHarnessRowOpen(row), false);
   });
 
@@ -113,6 +116,111 @@ describe("harness workspace projection", () => {
       [],
     );
     assert.equal(isHarnessRowOpen(live), true);
+    assert.equal(live.word, "Open now");
+  });
+
+  it("names a row by its real title, else by its folder, never a made-up name (WP-74)", () => {
+    const [untitled, titled, automated] = projectHarnessRows(
+      "claude_code",
+      catalogue([
+        session({
+          title: "Claude Code session 95695a4c",
+          workspace: "",
+          workingFolder: "/synthetic/quiet-hours",
+          updatedAt: "2026-11-07T10:03:00Z",
+        }),
+        session({
+          selectionKey: "titled",
+          title: "Fix the quiet hours",
+          titled: true,
+          updatedAt: "2026-11-07T10:02:00Z",
+        }),
+        session({
+          selectionKey: "automated",
+          automated: true,
+          liveState: "live",
+          updatedAt: "2026-11-07T10:01:00Z",
+        }),
+      ]),
+      [],
+    );
+    assert.equal(untitled.title, "quiet-hours");
+    assert.equal(untitled.titled, false);
+    assert.equal(titled.title, "Fix the quiet hours");
+    assert.equal(titled.titled, true);
+    assert.equal(automated.automated, true);
+    assert.equal(untitled.automated, false);
+  });
+
+  it("says when, the way a chat list does (WP-74)", () => {
+    const now = new Date(2026, 11, 4, 15, 30);
+    const at = (day, hour, minute) =>
+      new Date(2026, 11, day, hour, minute).toISOString();
+    assert.equal(harnessTimeLabel(at(4, 15, 12), now), "3:12 pm");
+    assert.equal(harnessTimeLabel(at(4, 0, 5), now), "12:05 am");
+    assert.equal(harnessTimeLabel(at(3, 9, 0), now), "Yesterday");
+    assert.equal(
+      harnessTimeLabel(at(1, 9, 0), now),
+      new Date(2026, 11, 1).toLocaleDateString("en-US", { weekday: "long" }),
+    );
+    assert.equal(
+      harnessTimeLabel(at(20, 9, 0).replace("-12-", "-11-"), now),
+      "Nov 20",
+    );
+    assert.equal(harnessTimeLabel(null, now), "");
+    assert.equal(harnessTimeLabel("never", now), "");
+  });
+
+  it("draws the live line only for a task Polyphonic runs (WP-74)", () => {
+    const now = new Date(2026, 11, 4, 15, 30);
+    assert.equal(harnessTaskLine(task(), now), "Working…");
+    assert.equal(
+      harnessTaskLine(task({ state: "stopping" }), now),
+      "Stopping…",
+    );
+    assert.equal(
+      harnessTaskLine(
+        task({
+          state: "succeeded",
+          completedAt: new Date(2026, 11, 4, 15, 12).toISOString(),
+        }),
+        now,
+      ),
+      "Finished 3:12 pm",
+    );
+    assert.equal(harnessTaskLine(task({ state: "stopped" }), now), "Stopped");
+    assert.equal(
+      harnessTaskLine(task({ state: "interrupted" }), now),
+      "Failed",
+    );
+    assert.equal(
+      harnessTaskLine(
+        task({ state: "awaiting_native", controlOwner: "native_app" }),
+        now,
+      ),
+      null,
+    );
+    assert.equal(harnessTaskLine(null, now), null);
+  });
+
+  it("offers Open only where the other app can open that chat today (WP-74)", () => {
+    const handed = task({
+      runtimeFamily: "codex",
+      controlOwner: "native_app",
+      operation: "send_message",
+      state: "awaiting_native",
+    });
+    assert.equal(canOpenHarnessTask(handed), true);
+    assert.equal(
+      canOpenHarnessTask({ ...handed, providerSessionId: null }),
+      false,
+    );
+    assert.equal(
+      canOpenHarnessTask({ ...handed, runtimeFamily: "claude_code" }),
+      false,
+    );
+    assert.equal(canOpenHarnessTask(task()), false);
+    assert.equal(canOpenHarnessTask(null), false);
   });
 
   it("shows only the selected runtime and keeps similarly named targets separate", () => {
@@ -134,7 +242,7 @@ describe("harness workspace projection", () => {
     );
     assert.equal(rows.length, 1);
     assert.equal(rows[0].task.taskId, "task-a");
-    assert.equal(rows[0].activity, "Stopping this task…");
+    assert.equal(rows[0].word, "Stopping…");
   });
 
   it("preserves row and draft identity when dispatch leases rotate", () => {
@@ -319,7 +427,7 @@ describe("harness workspace projection", () => {
       controlOwner: "native_app",
     });
     assert.equal(taskPresentation(native).state, "waiting");
-    assert.match(taskPresentation(native).activity, /not complete/);
+    assert.equal(taskPresentation(native).word, null);
     assert.equal(canStopHarnessTask(native), false);
     assert.equal(canStopHarnessTask(task()), true);
     assert.equal(canStopHarnessTask(task({ state: "stopping" })), false);

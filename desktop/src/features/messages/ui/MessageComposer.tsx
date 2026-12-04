@@ -200,6 +200,12 @@ type MessageComposerProps = {
     id: string;
   } | null;
   showTopBorder?: boolean;
+  /**
+   * A box that takes text only: the attach menu, the emoji picker and the
+   * microphone are left out, files are not taken by drop or paste, and the
+   * row under the box is drawn only while it still holds a control.
+   */
+  textOnly?: boolean;
   toolbarExtraActions?: React.ReactNode;
   toolbarPostAudioActions?: React.ReactNode;
   toolbarTrailingActions?: React.ReactNode;
@@ -237,6 +243,7 @@ function MessageComposerImpl({
   replyTarget = null,
   mediaController,
   showTopBorder = false,
+  textOnly = false,
   toolbarExtraActions,
   toolbarPostAudioActions,
   toolbarTrailingActions,
@@ -376,7 +383,7 @@ function MessageComposerImpl({
   // markdown into the Tiptap editor when media upload completes.
   const internalMedia = useMediaUpload();
   const media = mediaController ?? internalMedia;
-  const ownsDropZone = mediaController === undefined;
+  const ownsDropZone = mediaController === undefined && !textOnly;
   const audioRecorder = useAudioAttachmentRecorder({
     disabled: disabled || media.isUploading,
     uploadFile: media.uploadFile,
@@ -1323,6 +1330,8 @@ function MessageComposerImpl({
   // ── Media paste + ⌘K link shortcut via Tiptap editorProps ──────────
   const uploadFileRef = React.useRef(media.uploadFile);
   uploadFileRef.current = media.uploadFile;
+  const textOnlyRef = React.useRef(textOnly);
+  textOnlyRef.current = textOnly;
 
   React.useEffect(() => {
     if (!richText.editor) return;
@@ -1338,7 +1347,7 @@ function MessageComposerImpl({
           const items = Array.from(event.clipboardData?.items ?? []);
           const mediaItem = items.find((item) => item.kind === "file");
           if (mediaItem) {
-            const file = mediaItem.getAsFile();
+            const file = textOnlyRef.current ? null : mediaItem.getAsFile();
             if (file) {
               void uploadFileRef.current(file);
             }
@@ -1670,20 +1679,24 @@ function MessageComposerImpl({
             />
 
             <div className="luca-composer-controls">
-              <ComposerAddMenu
-                buttonRef={contextAddButtonRef}
-                disabled={disabled}
-                isUploading={media.isUploading}
-                onCaptureSelection={handleCaptureSelection}
-                onFormattingToggle={handleFormattingToggle}
-                onOpenCapabilities={() => setIsCapabilityPaletteOpen(true)}
-                onOpenContext={
-                  conversationContext ? () => setIsContextOpen(true) : undefined
-                }
-                onOpenMentionPicker={openMentionPicker}
-                onPaperclip={handlePaperclipClick}
-                onRunTask={beginRuntimeTask}
-              />
+              {textOnly ? null : (
+                <ComposerAddMenu
+                  buttonRef={contextAddButtonRef}
+                  disabled={disabled}
+                  isUploading={media.isUploading}
+                  onCaptureSelection={handleCaptureSelection}
+                  onFormattingToggle={handleFormattingToggle}
+                  onOpenCapabilities={() => setIsCapabilityPaletteOpen(true)}
+                  onOpenContext={
+                    conversationContext
+                      ? () => setIsContextOpen(true)
+                      : undefined
+                  }
+                  onOpenMentionPicker={openMentionPicker}
+                  onPaperclip={handlePaperclipClick}
+                  onRunTask={beginRuntimeTask}
+                />
+              )}
               <div className="luca-composer-field flex min-w-0 flex-1 items-end gap-2">
                 {/* biome-ignore lint/a11y/noStaticElementInteractions: keydown handler bridges Tiptap editor to autocomplete and submit */}
                 <div
@@ -1717,36 +1730,42 @@ function MessageComposerImpl({
               </div>
             </div>
           </form>
-          <MessageComposerToolbar
-            addButtonRef={contextAddButtonRef}
-            showAddButton={false}
-            composerDisabled={disabled}
-            editor={richText.editor}
-            extraActions={toolbarExtraActions}
-            postAudioActions={toolbarPostAudioActions}
-            trailingActions={toolbarTrailingActions}
-            formattingDisabled={disabled}
-            isEmojiPickerOpen={isEmojiPickerOpen}
-            isFormattingOpen={isFormattingOpen}
-            isUploading={media.isUploading}
-            audioRecordingElapsedSeconds={audioRecorder.elapsedSeconds}
-            audioRecordingStatus={audioRecorder.status}
-            onCaptureSelection={handleCaptureSelection}
-            onAudioRecordCancel={audioRecorder.cancel}
-            onAudioRecordStart={audioRecorder.start}
-            onAudioRecordStop={audioRecorder.stop}
-            onEmojiPickerOpenChange={setIsEmojiPickerOpen}
-            onEmojiSelect={insertEmoji}
-            onFormattingToggle={handleFormattingToggle}
-            onLinkButton={linkEditor.openFromToolbar}
-            onOpenContext={
-              conversationContext ? () => setIsContextOpen(true) : undefined
-            }
-            onOpenMentionPicker={openMentionPicker}
-            onOpenCapabilities={() => setIsCapabilityPaletteOpen(true)}
-            onRunTask={beginRuntimeTask}
-            onPaperclip={handlePaperclipClick}
-          />
+          {textOnly &&
+          !toolbarExtraActions &&
+          !toolbarPostAudioActions &&
+          !toolbarTrailingActions ? null : (
+            <MessageComposerToolbar
+              addButtonRef={contextAddButtonRef}
+              showAddButton={false}
+              textOnly={textOnly}
+              composerDisabled={disabled}
+              editor={richText.editor}
+              extraActions={toolbarExtraActions}
+              postAudioActions={toolbarPostAudioActions}
+              trailingActions={toolbarTrailingActions}
+              formattingDisabled={disabled}
+              isEmojiPickerOpen={isEmojiPickerOpen}
+              isFormattingOpen={isFormattingOpen}
+              isUploading={media.isUploading}
+              audioRecordingElapsedSeconds={audioRecorder.elapsedSeconds}
+              audioRecordingStatus={audioRecorder.status}
+              onCaptureSelection={handleCaptureSelection}
+              onAudioRecordCancel={audioRecorder.cancel}
+              onAudioRecordStart={audioRecorder.start}
+              onAudioRecordStop={audioRecorder.stop}
+              onEmojiPickerOpenChange={setIsEmojiPickerOpen}
+              onEmojiSelect={insertEmoji}
+              onFormattingToggle={handleFormattingToggle}
+              onLinkButton={linkEditor.openFromToolbar}
+              onOpenContext={
+                conversationContext ? () => setIsContextOpen(true) : undefined
+              }
+              onOpenMentionPicker={openMentionPicker}
+              onOpenCapabilities={() => setIsCapabilityPaletteOpen(true)}
+              onRunTask={beginRuntimeTask}
+              onPaperclip={handlePaperclipClick}
+            />
+          )}
         </div>
       </footer>
 

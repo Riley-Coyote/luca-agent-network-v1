@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Plus, RefreshCw, X } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
@@ -23,7 +23,10 @@ import {
 } from "@/shared/api/tauriRuntimeTasks";
 import { HarnessConnection, HarnessUsage } from "./HarnessInformation";
 import { HarnessSessions } from "./HarnessSessions";
-import { HarnessSessionDetail } from "./HarnessSessionDetail";
+import {
+  HarnessSessionDetail,
+  type HarnessOwnSend,
+} from "./HarnessSessionDetail";
 import {
   forgetHarnessOpen,
   readHarnessOpen,
@@ -123,6 +126,8 @@ function HarnessWorkspaceScope({
     Boolean(initialTaskId || initialSessionId),
   );
   const [notice, setNotice] = React.useState("");
+  const [ownSends, setOwnSends] = React.useState<readonly HarnessOwnSend[]>([]);
+  const ownSendCount = React.useRef(0);
   const [sendingKeys, setSendingKeys] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -163,12 +168,19 @@ function HarnessWorkspaceScope({
     previousSelection.current?.id === selectedId
       ? previousSelection.current
       : null;
-  // One piece of work keeps one view: a session row and its task are the same.
+  // One piece of work keeps one view: a session row and the task Polyphonic
+  // runs in it are the same. A message handed to the other app is not a new
+  // piece of work, so the session's view stays put when one is sent.
   const detailKey = newTask
     ? "new"
-    : current?.task
+    : current?.task && current.task.controlOwner !== "native_app"
       ? `task:${current.task.taskId}`
       : (current?.id ?? selectedId ?? "none");
+  // A failure said above the box belongs to the view it happened in.
+  React.useEffect(() => {
+    void detailKey;
+    setNotice("");
+  }, [detailKey]);
   const runtimeTasks = React.useMemo(
     () => tasks.filter((task) => task.runtimeFamily === runtimeFamily),
     [runtimeFamily, tasks],
@@ -203,6 +215,9 @@ function HarnessWorkspaceScope({
       !data.catalogue.loading &&
       (data.catalogue.error || !data.catalogue.value),
   );
+  // A failed read stays failed through its retry, so the box doesn't flicker.
+  const listFailed =
+    catalogueUnread || Boolean(homeReady && data.catalogue.error);
   const targetFresh =
     homeReady && !data.catalogue.error && !data.catalogue.loading;
   const pending = allPending.filter(
@@ -319,7 +334,35 @@ function HarnessWorkspaceScope({
     },
     [queryClient],
   );
-  const dispatch = async (input: StartRuntimeTaskInput) => {
+  const addOwnSend = React.useCallback(
+    (send: Omit<HarnessOwnSend, "id" | "status">) => {
+      ownSendCount.current += 1;
+      const id = `own-${ownSendCount.current}`;
+      setOwnSends((sends) => [...sends, { ...send, id, status: "sending" }]);
+      return id;
+    },
+    [],
+  );
+  const settleOwnSend = React.useCallback(
+    (id: string, status: HarnessOwnSend["status"]) =>
+      setOwnSends((sends) =>
+        sends.map((send) => (send.id === id ? { ...send, status } : send)),
+      ),
+    [],
+  );
+  const dropOwnSend = React.useCallback(
+    (id: string) =>
+      setOwnSends((sends) => sends.filter((send) => send.id !== id)),
+    [],
+  );
+  const ownTarget = newTask ? "new" : (current?.session?.selectionKey ?? null);
+  const viewSends = React.useMemo(
+    () => ownSends.filter((send) => send.target === ownTarget),
+    [ownSends, ownTarget],
+  );
+  const dispatch = async (
+    input: StartRuntimeTaskInput,
+  ): Promise<RuntimeTaskProjection> => {
     const expected = currentSelection;
     if (
       !isHarnessSelectionCurrent(
@@ -360,29 +403,9 @@ function HarnessWorkspaceScope({
             projectHarnessRows(runtimeFamily, null, [task])[0] ?? null;
           setNewTask(false);
         }
-        setNotice(
-          input.operation === "send_message"
-            ? "Follow-up queued for this exact native session. Delivery is not work completion."
-            : "Task started. Switching views will not stop it.",
-        );
         data.refresh();
       }
-    } catch (error) {
-      if (
-        isHarnessSelectionCurrent(
-          expected,
-          selectionRef.current,
-          mounted.current,
-        )
-      )
-        setNotice(
-          error instanceof Error
-            ? error.message
-            : typeof error === "string"
-              ? error
-              : "The task could not start. Your draft is preserved.",
-        );
-      throw error;
+      return task;
     } finally {
       sendingRef.current.delete(expected);
       if (mounted.current) setSendingKeys(new Set(sendingRef.current));
@@ -440,14 +463,6 @@ function HarnessWorkspaceScope({
     try {
       const stopped = await cancelRuntimeTask(task.taskId);
       if (mounted.current) cacheTask(stopped);
-      if (
-        isHarnessSelectionCurrent(
-          expected,
-          selectionRef.current,
-          mounted.current,
-        )
-      )
-        setNotice("Stop requested for this task only.");
     } catch (error) {
       if (mounted.current)
         setNotice(
@@ -460,14 +475,26 @@ function HarnessWorkspaceScope({
       if (mounted.current) setSendingKeys(new Set(sendingRef.current));
     }
   };
+  // The line under the name is drawn only when something is wrong, or while
+  // nothing is known yet. A check in flight never replaces a known answer.
   const connectionState =
-    connection.state === "checking"
-      ? "Checking connection…"
-      : connection.state === "unchecked"
-        ? "Connection not checked"
-        : ready
-          ? "On this Mac · Ready for new tasks"
-          : "Connection needs attention";
+    connection.state === "checking" ? (
+      "Checking…"
+    ) : connection.state === "unchecked" ? (
+      <>
+        Couldn’t check the connection
+        <button
+          className="hws-state-action"
+          type="button"
+          onClick={data.refresh}
+          disabled={data.connections.loading}
+        >
+          Try again
+        </button>
+      </>
+    ) : connection.state === "attention" ? (
+      "Connection needs attention"
+    ) : null;
 
   return (
     <section
@@ -507,34 +534,11 @@ function HarnessWorkspaceScope({
             </button>
           ))}
         </nav>
-        <button
-          className="hws-account"
-          type="button"
-          onClick={() => setView("Usage")}
-        >
-          Local usage · account allowance unavailable
-        </button>
       </div>
       {!homeReady ? (
         <div className="hws-connection-warning" role="status">
           Luca’s conversation is loading. Existing tasks continue; new work is
           unavailable until its exact conversation is ready.
-        </div>
-      ) : connection.state === "attention" ? (
-        <div className="hws-connection-warning">
-          <span>{name} needs attention. Saved sessions stay here.</span>
-          <button type="button" onClick={() => setView("Connection")}>
-            Review connection <ArrowUpRight size={13} aria-hidden />
-          </button>
-        </div>
-      ) : connection.state === "unchecked" ? (
-        <div className="hws-connection-warning">
-          <span>
-            Couldn’t check {name}’s connection. Saved sessions stay here.
-          </span>
-          <button type="button" onClick={data.refresh}>
-            Try again <RefreshCw size={13} aria-hidden />
-          </button>
         </div>
       ) : null}
       {view === "Sessions" ? (
@@ -545,8 +549,12 @@ function HarnessWorkspaceScope({
             selectedId={newTask ? null : (current?.id ?? selectedId)}
             loading={data.catalogue.loading}
             error={data.catalogue.error}
-            truncated={data.catalogue.value?.truncated ?? false}
-            notice={data.catalogue.value?.notice ?? null}
+            notice={
+              data.catalogue.value && !data.catalogue.value.sourceId
+                ? data.catalogue.value.notice
+                : null
+            }
+            automatedCount={data.catalogue.value?.automatedCount ?? 0}
             unread={catalogueUnread}
             canStart={canStart}
             onSelect={selectSession}
@@ -574,9 +582,12 @@ function HarnessWorkspaceScope({
                 revision={data.revision}
                 canStart={canStart}
                 targetFresh={targetFresh}
-                listUnread={catalogueUnread}
+                listFailed={listFailed}
+                listReading={data.catalogue.loading}
                 sending={sendingKeys.has(currentSelection)}
                 pending={pending}
+                notice={notice}
+                ownSends={viewSends}
                 onPickFolder={() => void chooseFolder()}
                 onBack={() => setMobileDetail(false)}
                 onStart={startNew}
@@ -599,6 +610,9 @@ function HarnessWorkspaceScope({
                 onDispatch={dispatch}
                 onStop={() => void stopSelected()}
                 onNotice={setNotice}
+                onOwnSend={addOwnSend}
+                onOwnSendSettled={settleOwnSend}
+                onOwnSendGone={dropOwnSend}
               />
             </div>
           </section>
@@ -631,18 +645,6 @@ function HarnessWorkspaceScope({
           onSettings={() => void navigation.goSettings("mcp")}
         />
       )}
-      {notice ? (
-        <div className="hws-notice" role="status">
-          <span>{notice}</span>
-          <button
-            type="button"
-            aria-label="Dismiss notice"
-            onClick={() => setNotice("")}
-          >
-            <X size={14} aria-hidden />
-          </button>
-        </div>
-      ) : null}
     </section>
   );
 }
