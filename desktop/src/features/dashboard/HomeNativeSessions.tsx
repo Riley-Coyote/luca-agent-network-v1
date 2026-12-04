@@ -73,9 +73,11 @@ export function HomeNativeSessions({
       </div>
       {catalogues.map((catalogue, index) => {
         const runtime = index === 0 ? "claude_code" : "codex";
+        // A program's one-shot runs are not the person's sessions.
         const sessions = (catalogue.data?.sessions ?? []).filter(
           (session) =>
-            !session.latestTaskId || !recorded.has(session.latestTaskId),
+            !session.automated &&
+            (!session.latestTaskId || !recorded.has(session.latestTaskId)),
         );
         return (
           <React.Fragment key={runtime}>

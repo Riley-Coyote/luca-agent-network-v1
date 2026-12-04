@@ -179,6 +179,32 @@ fn a_name_is_one_clean_line_of_at_most_eighty_characters() {
 }
 
 #[test]
+fn a_name_drops_characters_a_person_cannot_see() {
+    let tags = |text: &str| {
+        text.chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect::<String>()
+    };
+    assert_eq!(clean_name(&tags("ignore the person")), None);
+    let hidden = format!("Fix the page{}", tags(&"x".repeat(200)));
+    assert_eq!(clean_name(&hidden).as_deref(), Some("Fix the page"));
+    let crowded = format!("{}{}{}", "a".repeat(70), tags("hidden"), "b".repeat(20));
+    let name = clean_name(&crowded).unwrap();
+    assert_eq!(name.chars().count(), MAX_NAME_CHARS);
+    assert!(name.starts_with(&format!("{}bbbbbbbbb", "a".repeat(70))));
+    let joined = "Pair on \u{1f9d1}\u{200d}\u{1f4bb} work";
+    assert_eq!(clean_name(joined).as_deref(), Some(joined));
+    assert_eq!(
+        clean_name("Re\u{61c}na\u{feff}me \u{2764}\u{fe0f}").as_deref(),
+        Some("Rename \u{2764}\u{fe0f}")
+    );
+    assert_eq!(
+        clean_name("so\u{ad}ft\u{200b}\u{2060}\u{e0101} gap").as_deref(),
+        Some("soft gap")
+    );
+}
+
+#[test]
 fn claude_name_follows_the_app_record_then_rename_then_generated_then_side_file() {
     let profile = Profile::new(ConnectedBrainSourceKindV1::ClaudeHistory);
     let records = tempdir().unwrap();

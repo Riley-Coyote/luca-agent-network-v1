@@ -58,7 +58,7 @@ pub(super) fn clean_name(raw: &str) -> Option<String> {
     let spaced = raw
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_direction_control(*c))
+        .filter(|c| !c.is_control() && !is_hidden_format(*c))
         .collect::<String>();
     let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
@@ -77,9 +77,24 @@ pub(super) fn clean_name(raw: &str) -> Option<String> {
     Some(cut)
 }
 
-/// Characters that reorder the text around them, so a name cannot disguise another.
-fn is_direction_control(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+/// Invisible characters a person cannot see but a model reads, or that reorder the text around them.
+fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
 }
 
 /// Codex keeps a generated name, and a title made of the first words of the
