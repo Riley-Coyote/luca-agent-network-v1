@@ -133,6 +133,7 @@ function HarnessWorkspaceScope({
   const lastKnownConnections = React.useRef<
     readonly RuntimeConnectionStatusV1[] | null
   >(null);
+  const lastCheckFailed = React.useRef(false);
   const deepLink = JSON.stringify([initialTaskId, initialSessionId]);
   const appliedDeepLink = React.useRef<string | null>(null);
   // An address that names nothing reopens what was last open on this page.
@@ -175,6 +176,14 @@ function HarnessWorkspaceScope({
   // A failed or empty check never erases this page's last real answer.
   if (harnessConnectionKnown(runtimeFamily, data.connections.value))
     lastKnownConnections.current = data.connections.value;
+  // A check that finished without an answer, while the last good one shows.
+  // It stays through a retry and goes when a check answers.
+  if (!data.connections.loading)
+    lastCheckFailed.current =
+      Boolean(data.connections.error) ||
+      !harnessConnectionKnown(runtimeFamily, data.connections.value);
+  const showingLastAnswer =
+    lastCheckFailed.current && lastKnownConnections.current !== null;
   const connections = harnessConnectionKnown(
     runtimeFamily,
     data.connections.value,
@@ -610,6 +619,7 @@ function HarnessWorkspaceScope({
         <HarnessConnection
           runtimeFamily={runtimeFamily}
           connections={connections}
+          showingLastAnswer={showingLastAnswer}
           loading={data.connections.loading}
           error={
             connection.state === "unchecked" ? data.connections.error : null

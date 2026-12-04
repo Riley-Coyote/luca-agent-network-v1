@@ -193,7 +193,22 @@ export function HarnessSessions({
           · On this Mac
           {truncated ? " · Limited list" : ""}
         </span>
-        {unread ? (
+        {error && rows.length ? (
+          // The rows stay; the footer says why and offers the refresh again.
+          // The error persists through a retry, so this is announced once.
+          <div className="hws-foot-failure">
+            <p role="alert">
+              Couldn’t read {name}’s sessions.
+              <span className="sr-only"> {error}</span>
+            </p>
+            <button type="button" onClick={onRefresh} disabled={loading}>
+              Try again
+            </button>
+            <p className="hws-foot-reason" title={error} aria-hidden>
+              {error}
+            </p>
+          </div>
+        ) : unread ? (
           <p role="status">Couldn’t read {name}’s sessions.</p>
         ) : notice ? (
           <p>{notice}</p>

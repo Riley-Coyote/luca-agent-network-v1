@@ -38,6 +38,8 @@ export type HarnessDashboardFixture = {
   api?: { connected: boolean } | { error: string };
   /** When set, reading the native session list fails with this message. */
   catalogueError?: string;
+  /** While true, a session-list read stays in flight; it answers once cleared. */
+  listHeld?: boolean;
 };
 
 declare global {
@@ -255,10 +257,31 @@ export function harnessDashboardFixtureCommand(
         ? { handled: false }
         : answer(fixture.api);
     case "list_harness_sessions": {
-      if (fixture.catalogueError) throw new Error(fixture.catalogueError);
-      if (!args.runtimeFamily || !fixture.lists[args.runtimeFamily])
-        throw new Error("Unknown fixture runtime.");
-      return result(fixture.lists[args.runtimeFamily]);
+      const read = () => {
+        if (fixture.catalogueError) throw new Error(fixture.catalogueError);
+        if (!args.runtimeFamily || !fixture.lists[args.runtimeFamily])
+          throw new Error("Unknown fixture runtime.");
+        return structuredClone(fixture.lists[args.runtimeFamily]);
+      };
+      if (!fixture.listHeld) return result(read());
+      // Held: the read answers, from the fixture as it is then, once released.
+      return {
+        handled: true,
+        value: new Promise((resolve, reject) => {
+          const wait = () => {
+            if (fixture.listHeld) {
+              setTimeout(wait, 25);
+              return;
+            }
+            try {
+              resolve(read());
+            } catch (error) {
+              reject(error);
+            }
+          };
+          wait();
+        }),
+      };
     }
     case "get_harness_session": {
       const input = args.input;
