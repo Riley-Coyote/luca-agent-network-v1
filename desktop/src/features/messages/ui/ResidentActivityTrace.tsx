@@ -31,6 +31,12 @@ export type ResidentActivityTraceProps = {
   showIdentity?: boolean;
   /** Preserve the enclosing row's profile popover when displaying its name. */
   identityNode?: React.ReactNode;
+  /**
+   * The desktop's own check says this Mac can't reach the model. The phrase
+   * becomes this sentence and the mark rests until a check or a frame says
+   * otherwise (WP-73).
+   */
+  modelUnreachableLabel?: string | null;
 };
 
 /** One replacement, in place: out for half of it, in for the other half. */
@@ -158,9 +164,17 @@ export function ResidentActivityTrace({
   stopping = false,
   showIdentity = false,
   identityNode,
+  modelUnreachableLabel = null,
 }: ResidentActivityTraceProps) {
   const live = trace.status === "working";
-  const { animate, elementRef, now } = useVisibleActivityClock(live);
+  const {
+    animate: clockAnimate,
+    elementRef,
+    now,
+  } = useVisibleActivityClock(live);
+  // Nothing is arriving while the model can't be reached: no shimmer, no pour.
+  const waiting = live && modelUnreachableLabel !== null;
+  const animate = clockAnimate && !waiting;
   const {
     conversationId,
     residentPubkey,
@@ -217,6 +231,7 @@ export function ResidentActivityTrace({
   // Riley, 2026-09-15: one plain phrase, and it changes as the step changes.
   // Not the runtime's thought header, not its narration, not its arguments.
   const phrase =
+    (live ? modelUnreachableLabel : null) ??
     namedTool ??
     activityPhrase({
       step: latestActivity
@@ -266,6 +281,7 @@ export function ResidentActivityTrace({
       data-activity-trace={trace.dispatchReceiptId}
       data-activity-state={trace.status}
       data-activity-animating={animate ? "true" : "false"}
+      data-activity-waiting={waiting ? "model" : undefined}
       data-activity-settling={
         !live && settlingReceipt === trace.dispatchReceiptId
           ? "true"
@@ -281,6 +297,7 @@ export function ResidentActivityTrace({
         <div className="resident-activity-header">
           <span className="resident-activity-indicator" aria-hidden="true">
             <SandpileActivityIndicator
+              active={!waiting}
               seed={`${residentPubkey}:activity`}
               size="100%"
             />
@@ -299,7 +316,13 @@ export function ResidentActivityTrace({
                 {shownPhrase}
               </Shimmer>
             ) : (
-              <span className="resident-activity-status-text">
+              <span
+                className={
+                  waiting
+                    ? "resident-activity-status-text text-ink-muted"
+                    : "resident-activity-status-text"
+                }
+              >
                 {shownPhrase}
               </span>
             )}

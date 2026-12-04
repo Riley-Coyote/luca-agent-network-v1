@@ -1192,6 +1192,10 @@ declare global {
     /** Add and publish one owner-authored exchange head after startup. */
     __BUZZ_E2E_EMIT_MOCK_EXCHANGE__?: (input: MockExchangeSeed) => string;
     __BUZZ_E2E_EMIT_TAURI_EVENT__?: (event: string, payload: unknown) => void;
+    /** How the desktop's model reachability check answers (WP-73). */
+    __BUZZ_E2E_SET_MODEL_REACHABILITY__?: (
+      mode: "reachable" | "unreachable" | "unknown" | "hang" | "throw",
+    ) => void;
     /** A resident asks for a project while the app is open (WP-44). */
     __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (
       seed: MockProjectProposalSeed,
@@ -1715,6 +1719,13 @@ const STARTER_WELCOME_CHANNEL_NAME = "welcome-everyone";
 // the lost flag set by `mock.identityLost`. Reset to false on each fresh page
 // load (module re-evaluation), so tests start in a clean state.
 let mockIdentityLostCleared = false;
+/** The desktop's model reachability check (WP-73); a spec sets it. */
+let mockModelReachability:
+  | "reachable"
+  | "unreachable"
+  | "unknown"
+  | "hang"
+  | "throw" = "unknown";
 // Same pattern for `mock.identityLocked`.
 let mockIdentityLockedCleared = false;
 
@@ -10908,6 +10919,9 @@ export function maybeInstallE2eTauriMocks() {
     config.mock.stallWebsocketSends = stall;
     if (!stall) mockWebsocketSendMutexWedged = false;
   };
+  window.__BUZZ_E2E_SET_MODEL_REACHABILITY__ = (mode) => {
+    mockModelReachability = mode;
+  };
   window.__BUZZ_E2E_SET_OPERATIONAL_STATUSES__ = (statuses) => {
     const activeConfig = getConfig();
     if (activeConfig?.mock)
@@ -14013,6 +14027,16 @@ export function maybeInstallE2eTauriMocks() {
         return structuredClone(activeConfig?.mock?.activityTraces ?? []);
       case "list_managed_conversation_operational_status":
         return activeConfig?.mock?.managedOperationalStatuses ?? [];
+      // The browser preview never opens a socket: a spec says how the check
+      // answers, and "unknown" (which changes nothing) is the default.
+      case "probe_model_reachability":
+        if (mockModelReachability === "hang") return new Promise(() => {});
+        if (mockModelReachability === "throw")
+          throw new Error("Model reachability check failed.");
+        return {
+          status: mockModelReachability,
+          provider: mockModelReachability === "unknown" ? null : "Claude",
+        };
       case "list_pending_managed_permissions":
         return activeConfig?.mock?.managedPermissions ?? [];
       // Authoritative snapshots: empty for ordinary mock conversations, the

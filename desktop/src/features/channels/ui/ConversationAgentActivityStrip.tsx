@@ -107,6 +107,9 @@ type ActivityShelfItem = {
    *  behind it: there is no honest clock to start, so none is shown. */
   startedAt: number | null;
   steps: readonly ManagedTurnActivityStep[];
+  /** Live, but this Mac can't reach its model (WP-73): the line states that
+   *  outcome at rest, the way an attention line does, instead of a wait. */
+  waitingOnModel: boolean;
 };
 
 /** A resident is still working; nothing has settled and nothing has failed. */
@@ -509,7 +512,7 @@ function ActivityItem({
   replacement?: boolean;
 }) {
   const terminal = isTerminalConversationActivity(item.state);
-  const live = isLiveState(item.state);
+  const live = isLiveState(item.state) && !item.waitingOnModel;
   const step = currentActivityStep(item.steps);
   return (
     <div
@@ -519,6 +522,7 @@ function ActivityItem({
         replacement && "luca-activity-item--replacement",
       )}
       data-activity-state={item.state}
+      data-activity-waiting={item.waitingOnModel ? "model" : undefined}
       data-resident-pubkey={item.key}
       data-testid={`resident-activity-${item.key}`}
     >
@@ -894,6 +898,7 @@ export function ConversationAgentActivityStrip({
                 processActivity?.phase ?? "thinking",
                 processActivity?.failure ?? null,
                 processActivity?.handoffTargetName ?? null,
+                processActivity?.modelUnreachable ?? null,
               )?.label ?? null),
         dismissUiKey:
           isDismissableState(state) && processActivity?.uiKey
@@ -901,6 +906,8 @@ export function ConversationAgentActivityStrip({
             : null,
         startedAt: processActivity?.startedAt ?? null,
         steps: processActivity?.steps ?? EMPTY_STEPS,
+        waitingOnModel:
+          isLiveState(state) && Boolean(processActivity?.modelUnreachable),
       });
     }
     return items;
@@ -1007,11 +1014,12 @@ export function ConversationAgentActivityStrip({
     [stopResidents, stoppableItems],
   );
   React.useEffect(() => {
+    // A can't-reach line is announced by the row it sits beside; counting it
+    // here would say "started" when it appears and "replied" when it clears.
     const current = new Map(
-      orderedItems.map((item) => [
-        item.key,
-        { name: item.name, state: item.state },
-      ]),
+      orderedItems
+        .filter((item) => !item.waitingOnModel)
+        .map((item) => [item.key, { name: item.name, state: item.state }]),
     );
     const previous =
       announcedChannelId.current === channelId
@@ -1234,7 +1242,11 @@ export function ConversationAgentActivityStrip({
               <section className="luca-work-tray__run" key={item.key}>
                 <div className="luca-work-tray__run-heading">
                   <span>{item.name}</span>
-                  <span>{conversationActivityLabel(item.state)}</span>
+                  <span>
+                    {item.waitingOnModel && item.detail
+                      ? item.detail
+                      : conversationActivityLabel(item.state)}
+                  </span>
                 </div>
                 {item.steps.length > 0 ? (
                   <div className="luca-activity-steps__list">

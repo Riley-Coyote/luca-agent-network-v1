@@ -76,6 +76,7 @@ function hydrateManagedMessage(
       handoffTargetName,
       finalMessageId: turn.finalMessageId,
       finalReconciliation: visibleReconciliation,
+      modelUnreachable: turn.modelUnreachable,
       phase: turn.phase,
       streaming,
       uiKey: turn.uiKey,

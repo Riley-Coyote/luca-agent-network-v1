@@ -5,6 +5,7 @@ import type {
 import type {
   ManagedActivityKind,
   ManagedActivityStatus,
+  ManagedModelUnreachable,
   ManagedPresentationDisplayPhase,
   ManagedPresentationFailure,
   ManagedTurnActivityStep,
@@ -30,12 +31,29 @@ export type ManagedOperationalCopy = {
  * owner has something to do that the button cannot do for them: the resident is
  * not merely stopped, its setup is wrong. That half is kept and the redundant
  * half dropped. Say the outcome; let the control offer the action.
+ *
+ * `modelUnreachable` is the desktop's own check, not the runtime's word: while
+ * a silent turn's model can't be reached from this Mac the live row says so,
+ * and a turn that then dies says why instead of blaming the resident.
  */
 export function managedOperationalCopy(
   phase: ManagedPresentationDisplayPhase,
   failure: ManagedPresentationFailure | null,
   handoffTargetName: string | null = null,
+  modelUnreachable: ManagedModelUnreachable | null = null,
 ): ManagedOperationalCopy | null {
+  const modelName = modelUnreachable
+    ? (modelUnreachable.provider ?? "the model")
+    : null;
+  if (
+    modelName &&
+    (phase === "thinking" || phase === "working" || phase === "writing")
+  ) {
+    return {
+      label: `Can’t reach ${modelName} · Still trying`,
+      tone: "attention",
+    };
+  }
   if (phase === "finalizing") {
     return { label: "Finalizing response", tone: "quiet" };
   }
@@ -61,7 +79,9 @@ export function managedOperationalCopy(
       };
     case "runtime":
       return {
-        label: "Resident stopped unexpectedly",
+        label: modelName
+          ? `Couldn’t reach ${modelName} · Check your connection`
+          : "Resident stopped unexpectedly",
         tone: "attention",
       };
     default:
