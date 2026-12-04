@@ -32,10 +32,11 @@ const CLAUDE = TEST_IDENTITIES.alice.pubkey;
 const T0 = new Date("2026-12-03T22:00:00.000Z");
 const STILLS =
   process.env.WP73_STILLS ??
-  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73b";
+  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73c";
 
 const CANT_REACH = "Can’t reach Claude · Still trying";
 const THINKING = "Thinking";
+const WRITING = "Writing";
 const COULDNT_REACH = "Couldn’t reach Claude · Check your connection";
 
 type Mode = "reachable" | "unreachable" | "unknown" | "hang" | "throw";
@@ -508,7 +509,7 @@ test("the ending is honest: a failure after can't-reach says so, with Retry", as
   expect(errors).toEqual([]);
 });
 
-test("a turn that had begun writing: the status line says it, alone, then ends honestly", async ({
+test("a turn that had begun writing: the tail line says it alone, the header drops its word until it clears, then ends honestly", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -517,10 +518,20 @@ test("a turn that had begun writing: the status line says it, alone, then ends h
   const turn = await startTurn(page, "Write the summary.");
   await emit(turn, "public_chunk", { public_chunk: "The summary so far" });
   await expect(responseRow(page)).toContainText("The summary so far");
+  await expect(rowWord(page)).toHaveText(WRITING);
+  const nameTop = async () =>
+    (await responseRow(page).getByText("Claude Code").first().boundingBox())?.y;
+  const topBefore = await nameTop();
   await silence(turn, 20_000);
-  // Text has begun: the status line says it; the header keeps its phase.
+  // Text has begun: the tail line says it, and the header says nothing of
+  // its own beside it. Name, elapsed time and Stop stay.
   await expect(statusLine(page)).toHaveText(CANT_REACH);
-  await expect(rowWord(page)).not.toContainText("reach");
+  await expect(rowWord(page)).toHaveText("");
+  await expect(responseRow(page)).not.toContainText(WRITING);
+  await expect(responseRow(page)).toContainText("Claude Code");
+  await expect(responseRow(page)).toContainText(/\d+s/);
+  // The word steps aside without moving the row.
+  expect(await nameTop()).toBe(topBefore);
   await expect(shelfLine(page)).toHaveCount(0);
   await saidOnce(page, "reach");
   await expect(
@@ -529,6 +540,15 @@ test("a turn that had begun writing: the status line says it, alone, then ends h
   expect(await markMoving(page)).toBe(false);
   await still(page, "02-cant-reach-begun-writing");
 
+  // A good check clears it: the header's word is back, the tail line goes.
+  await setCheck(page, "reachable");
+  await silence(turn, 15_000);
+  await expect(statusLine(page)).toHaveCount(0);
+  await expect(rowWord(page)).toHaveText(WRITING);
+  expect(await timesShown(page, "reach")).toBe(0);
+  expect(await markMoving(page)).toBe(true);
+
+  // It fails within the grace after clearing, so the ending still says why.
   await fail(turn);
   await expect(statusLine(page)).toHaveText(COULDNT_REACH);
   await expect(shelfLine(page)).toHaveText(COULDNT_REACH);

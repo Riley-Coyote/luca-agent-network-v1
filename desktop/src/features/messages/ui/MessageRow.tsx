@@ -883,7 +883,9 @@ export const MessageRow = React.memo(
           </span>
         ) : null}
         {statusMetadataNode}
-        {activityWord ? (
+        {/* While the tail line says the model can't be reached, the header
+            keeps no word of its own: one status statement per row. */}
+        {activityWord && (stopping || !statusLineModelUnreachable) ? (
           <span
             className={
               headerShowsModelCopy && !stopping

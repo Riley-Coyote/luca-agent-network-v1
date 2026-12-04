@@ -39,7 +39,9 @@ export type ResidentActivityTraceProps = {
   waitingOnModel?: boolean;
   /**
    * The sentence to say in place of the phrase, when this header is where the
-   * row says it (no reply text yet). Null leaves the phrase as it is.
+   * row says it (no reply text yet). While waiting with no sentence here, the
+   * row's tail line is saying it, so the header drops its phrase: one status
+   * statement per row. It comes back when the wait clears.
    */
   modelUnreachableLabel?: string | null;
 };
@@ -237,7 +239,7 @@ export function ResidentActivityTrace({
   // Riley, 2026-09-15: one plain phrase, and it changes as the step changes.
   // Not the runtime's thought header, not its narration, not its arguments.
   const phrase =
-    (waiting ? modelUnreachableLabel : null) ??
+    (waiting ? (modelUnreachableLabel ?? "") : null) ??
     namedTool ??
     activityPhrase({
       step: latestActivity
@@ -329,7 +331,9 @@ export function ResidentActivityTrace({
                     : "resident-activity-status-text"
                 }
               >
-                {shownPhrase}
+                {/* An empty phrase still holds its line, so the header does
+                    not shift when the word steps aside. */}
+                {shownPhrase || <span aria-hidden="true">{" "}</span>}
               </span>
             )}
           </div>
