@@ -117,6 +117,7 @@ export function HarnessUsage({
 export function HarnessConnection({
   runtimeFamily,
   connections,
+  showingLastAnswer = false,
   loading,
   error,
   apiConnected,
@@ -125,6 +126,8 @@ export function HarnessConnection({
 }: {
   runtimeFamily: HarnessRuntimeFamily;
   connections: readonly RuntimeConnectionStatusV1[];
+  /** The latest check didn't answer; these rows are the last good answer. */
+  showingLastAnswer?: boolean;
   loading: boolean;
   error: string | null;
   apiConnected: boolean | null;
@@ -168,15 +171,28 @@ export function HarnessConnection({
               {harnessConnectionReason(runtime) ? (
                 <p>{harnessConnectionReason(runtime)}</p>
               ) : null}
+              {showingLastAnswer ? (
+                <p className="hws-connection-stale" role="status">
+                  Couldn’t check just now. Showing the last answer.
+                </p>
+              ) : null}
             </div>
-            {runtime.readiness === "ready" &&
-            runtime.authentication === "ready" ? (
-              <Check size={17} aria-label="Ready" />
-            ) : (
-              <button type="button" onClick={onSettings}>
-                Review <ArrowUpRight size={13} aria-hidden />
-              </button>
-            )}
+            <div className="hws-settings-actions">
+              {showingLastAnswer ? (
+                <button type="button" onClick={onRefresh} disabled={loading}>
+                  <RefreshCw size={13} aria-hidden />
+                  Try again
+                </button>
+              ) : null}
+              {runtime.readiness === "ready" &&
+              runtime.authentication === "ready" ? (
+                <Check size={17} aria-label="Ready" />
+              ) : (
+                <button type="button" onClick={onSettings}>
+                  Review <ArrowUpRight size={13} aria-hidden />
+                </button>
+              )}
+            </div>
           </div>
         ))
       ) : (

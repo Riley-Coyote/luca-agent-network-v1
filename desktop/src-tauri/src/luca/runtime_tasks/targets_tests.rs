@@ -7,9 +7,12 @@ use super::*;
 #[path = "native_policy_tests.rs"]
 mod native_policy_tests;
 
+/// A test's hook, run with each listed file's path before its metadata read.
+type ListedMetadataHook = Option<Box<dyn FnMut(&Path)>>;
+
 thread_local! {
     /// A test's chance to change the source between the walk and a file's read.
-    static BEFORE_LISTED_METADATA: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+    static BEFORE_LISTED_METADATA: std::cell::RefCell<ListedMetadataHook> =
         std::cell::RefCell::new(None);
 }
 

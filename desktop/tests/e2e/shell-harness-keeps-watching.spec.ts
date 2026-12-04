@@ -1173,3 +1173,241 @@ test("through the rail: after a community switch nothing is restored", async ({
     "true",
   );
 });
+
+// ── Round five ─────────────────────────────────────────────────────────────
+
+const LEFT_TITLE = "Review native workspace layout";
+const LEFT_KEY = "stable-fixture-claude-live";
+const GONE_SENTENCE = "This session is no longer in Claude Code’s list.";
+
+/** While away: the session leaves (or the read fails), and the list is stale. */
+async function changeWhileAway(
+  page: Page,
+  change: { remove?: boolean; fail?: string; hold?: boolean },
+) {
+  await page.evaluate(
+    async ({ key, remove, fail, hold }) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (!fixture) throw new Error("Fixture is missing.");
+      if (remove)
+        fixture.lists.claude_code.sessions =
+          fixture.lists.claude_code.sessions.filter(
+            (session) => session.selectionKey !== key,
+          );
+      if (fail) fixture.catalogueError = fail;
+      fixture.listHeld = Boolean(hold);
+      // The remembered list is old by now: coming back reads it fresh.
+      await (
+        window as typeof window & {
+          __BUZZ_E2E_QUERY_CLIENT__?: {
+            invalidateQueries: (input: { queryKey: string[] }) => Promise<void>;
+          };
+        }
+      ).__BUZZ_E2E_QUERY_CLIENT__?.invalidateQueries({
+        queryKey: ["harness-sessions"],
+      });
+    },
+    { key: LEFT_KEY, ...change },
+  );
+}
+
+async function releaseList(page: Page) {
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.listHeld = false;
+  });
+}
+
+test("guard: a session that left while you were away is called gone only after a fresh read answers without it", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  await row(page, LEFT_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(LEFT_TITLE);
+  const before = await commandCount(page, "list_harness_sessions");
+  await awayThroughTheRail(page, () =>
+    changeWhileAway(page, { remove: true, hold: true }),
+  );
+  // The fresh read is in flight: the remembered copy alone says nothing.
+  await expect
+    .poll(() => commandCount(page, "list_harness_sessions"))
+    .toBeGreaterThan(before);
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(LEFT_TITLE);
+  await page.waitForTimeout(400);
+  await expect(workspace.getByText(GONE_SENTENCE)).toHaveCount(0);
+  await expect(row(page, LEFT_TITLE)).toHaveAttribute("aria-current", "true");
+  // It answers without the session: now it says so, title kept.
+  await releaseList(page);
+  await expect(row(page, LEFT_TITLE)).toHaveCount(0);
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(LEFT_TITLE);
+  await expect(workspace.locator(".hws-session-detail")).toContainText(
+    GONE_SENTENCE,
+  );
+});
+
+test("guard: when the fresh read on coming back fails, the session stays as it was", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  await row(page, LEFT_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(LEFT_TITLE);
+  const before = await commandCount(page, "list_harness_sessions");
+  await awayThroughTheRail(page, () =>
+    changeWhileAway(page, {
+      remove: true,
+      fail: "The connected session catalogue changed while listing.",
+    }),
+  );
+  await expect
+    .poll(() => commandCount(page, "list_harness_sessions"))
+    .toBeGreaterThan(before);
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "Couldn’t read Claude Code’s sessions.",
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(LEFT_TITLE);
+  await expect(workspace.getByText(GONE_SENTENCE)).toHaveCount(0);
+  await expect(row(page, LEFT_TITLE)).toHaveAttribute("aria-current", "true");
+});
+
+const LIST_REASON =
+  "The connected session catalogue changed while listing, so this read stopped before it reached every saved session on this Mac.";
+
+test("a failed list read that keeps its rows says why, with its own Try again", async ({
+  page,
+}) => {
+  const report = watchConsole(page, "list failure");
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  await expect(row(page, LEFT_TITLE)).toHaveCount(1);
+  await page.evaluate((reason) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.catalogueError = reason;
+  }, LIST_REASON);
+  await workspace.getByRole("button", { name: "Refresh sessions" }).click();
+  const foot = workspace.locator(".hws-catalogue-foot");
+  await expect(foot).toContainText("Couldn’t read Claude Code’s sessions.");
+  // The rows stay; the list's own error block does not replace them.
+  await expect(row(page, LEFT_TITLE)).toHaveCount(1);
+  await expect(workspace.locator(".hws-empty-list")).toHaveCount(0);
+  // Try again beside the line: the refresh's own action.
+  const retry = foot.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeEnabled();
+  // The reason: one faint line, cut with an ellipsis, the full text kept.
+  const reason = foot.locator(".hws-foot-reason");
+  await expect(reason).toHaveText(LIST_REASON);
+  await expect(reason).toHaveAttribute("title", LIST_REASON);
+  const cut = await reason.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      whiteSpace: style.whiteSpace,
+      textOverflow: style.textOverflow,
+      cut: element.scrollWidth > element.clientWidth,
+    };
+  });
+  expect(cut.whiteSpace).toBe("nowrap");
+  expect(cut.textOverflow).toBe("ellipsis");
+  expect(cut.cut).toBe(true);
+  // Announced once: one alert, with the reason in it.
+  const alerts = page
+    .getByRole("alert")
+    .filter({ hasText: "Couldn’t read Claude Code’s sessions." });
+  await expect(alerts).toHaveCount(1);
+  await expect(alerts.first()).toContainText(
+    "Couldn’t read Claude Code’s sessions.",
+  );
+  await expect(alerts.first()).toContainText(LIST_REASON);
+  await waitForAnimations(page);
+  await page.mouse.move(1000, 400);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-list-footer-failed-read.png"),
+  });
+  // Reaching Try again by keyboard shows the whole reason.
+  await retry.focus();
+  await expect(reason).toHaveCSS("white-space", "normal");
+  // While reading, Try again waits; the line stays.
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.listHeld = true;
+  });
+  await retry.click();
+  await expect(retry).toBeDisabled();
+  await expect(foot).toContainText("Couldn’t read Claude Code’s sessions.");
+  // A good read: the line, its Try again and the reason go.
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (!fixture) return;
+    fixture.catalogueError = undefined;
+    fixture.listHeld = false;
+  });
+  await expect(foot).not.toContainText("Couldn’t read");
+  await expect(foot.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(reason).toHaveCount(0);
+  expect(report()).toEqual([]);
+});
+
+for (const failure of ["failed", "empty"] as const) {
+  test(`the Connection tab: a ${failure} check after a good one keeps the answer and says so`, async ({
+    page,
+  }) => {
+    await boot(page, (fixture) => {
+      seenState(fixture);
+      fixture.connections = [READY_CLAUDE];
+    });
+    const workspace = await openClaudePage(page);
+    const heading = workspace.locator(".hws-heading");
+    const banner = workspace.locator(".hws-connection-warning");
+    await workspace
+      .getByRole("button", { name: "Connection", exact: true })
+      .click();
+    const runtime = workspace
+      .locator(".hws-information .hws-settings-row")
+      .filter({ hasText: "Ready for new tasks" });
+    const line = "Couldn’t check just now. Showing the last answer.";
+    await expect(runtime).toHaveCount(1);
+    await expect(runtime).not.toContainText(line);
+    await expect(heading).toContainText("Ready for new tasks");
+    // The next check doesn't answer.
+    await page.evaluate((how) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture)
+        fixture.connections =
+          how === "empty" ? [] : { error: "runtime discovery failed" };
+    }, failure);
+    const before = await commandCount(page, "list_runtime_connection_status");
+    await workspace
+      .getByRole("button", { name: "Refresh", exact: true })
+      .click();
+    await expect
+      .poll(() => commandCount(page, "list_runtime_connection_status"))
+      .toBeGreaterThan(before);
+    // The row keeps the last good answer, with one line and Try again.
+    await expect(runtime).toContainText(line);
+    await expect(runtime).toContainText("Ready for new tasks");
+    const retry = runtime.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeEnabled();
+    // No header or banner change for this case.
+    await expect(heading).toContainText("Ready for new tasks");
+    await expect(heading).not.toContainText("not checked");
+    await expect(banner).toHaveCount(0);
+    if (failure === "failed") {
+      await waitForAnimations(page);
+      await page.mouse.move(1000, 800);
+      await page.screenshot({
+        path: test.info().outputPath("wp72-connection-failed-after-good.png"),
+      });
+    }
+    // A check that answers: the line goes.
+    await page.evaluate((ready) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.connections = [ready];
+    }, READY_CLAUDE);
+    await retry.click();
+    await expect(runtime).not.toContainText(line);
+    await expect(
+      runtime.getByRole("button", { name: "Try again" }),
+    ).toHaveCount(0);
+    await expect(heading).toContainText("Ready for new tasks");
+  });
+}
