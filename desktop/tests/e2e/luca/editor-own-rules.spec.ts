@@ -8,12 +8,12 @@ import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
 /**
  * WP-78 · the editor keeps its own rules.
  *
- * The editor library adds its base sheet to the page and takes it away when
- * one editor is destroyed while it sees no other. The app keeps the same sheet
- * itself, so a message box keeps spaces and line breaks whatever the library
- * does. Switching chats keeps the same editor (measured: `remounted` stays
- * false on every switch), so this cannot force that moment; the hand-off
- * spec's failed-send test is the flow that met it before the app's copy.
+ * The editor library adds its base sheet to the page as
+ * `<style data-tiptap-style>` (@tiptap/core createStyleTag) and takes it away
+ * when one editor is destroyed while it sees no other. The app carries the
+ * same sheet itself, so the message box is right even when the library's is
+ * gone. This takes the library's sheet off before the first key: ProseMirror
+ * checks the editor's white-space on its first input, once per editor.
  */
 
 const DM_ID = "f48efb06-0c93-5025-aac9-2e646bb6bfa8";
@@ -56,56 +56,27 @@ async function open(page: Page, warnings: string[]) {
   });
 }
 
-/** Marks the editor showing now, and reports whether the last mark is gone
- *  (a new editor mounted) and whether the library's own sheet is on the page. */
-async function markEditor(page: Page, name: string) {
-  return page.evaluate((mark) => {
-    const editors = [...document.querySelectorAll<HTMLElement>(".tiptap")];
-    const remounted = !editors.some((editor) => editor.dataset.wp78);
-    for (const editor of editors) editor.dataset.wp78 = mark;
-    return {
-      editors: editors.length,
-      remounted,
-      librarySheet: Boolean(document.querySelector("style[data-tiptap-style]")),
-    };
-  }, name);
-}
-
-test("the message box keeps two spaces and a pasted line break after switching chats, with no white-space warning", async ({
+test("the message box keeps spaces, line breaks and its other rules with the library's sheet gone", async ({
   page,
 }) => {
   const warnings: string[] = [];
   await open(page, warnings);
-  const input = page.getByTestId("message-input");
-  await input.click();
-  await page.keyboard.type("first box");
-  const switches: Array<Record<string, unknown>> = [];
-  await markEditor(page, "start");
-  for (let round = 1; round <= 4; round += 1) {
-    for (const channel of ["general", "random", "alice-tyler"]) {
-      if (channel === "alice-tyler")
-        await page.evaluate((id) => {
-          window.location.hash = `#/channels/${id}`;
-        }, DM_ID);
-      else
-        await page
-          .getByRole("button", { name: new RegExp(`^${channel}(, unread)?$`) })
-          .click();
-      await expect(page.getByTestId("message-input")).toBeVisible();
-      await page.getByTestId("message-input").click();
-      await page.keyboard.type("x");
-      switches.push({
-        round,
-        channel,
-        ...(await markEditor(page, `${round}-${channel}`)),
-      });
-    }
-  }
-  await page.getByTestId("message-input").click();
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.press("Backspace");
+  const editor = page.locator(".tiptap").first();
+  await expect(editor).toBeVisible();
+
+  // Before any typing: take the library's own sheet off the page.
+  const removed = await page.evaluate(() => {
+    const sheets = [...document.querySelectorAll("style[data-tiptap-style]")];
+    for (const sheet of sheets) sheet.remove();
+    return sheets.length;
+  });
+  expect(removed, "the library's sheet was on the page to remove").toBe(1);
+  await expect(page.locator("style[data-tiptap-style]")).toHaveCount(0);
+
+  // The first input: two spaces, then a pasted two-line text.
+  await editor.click();
   await page.keyboard.type("two  spaces");
-  await page.getByTestId("message-input").evaluate((element) => {
+  await editor.evaluate((element) => {
     const data = new DataTransfer();
     data.setData("text/plain", "pasted first line\npasted second line");
     element.dispatchEvent(
@@ -116,24 +87,40 @@ test("the message box keeps two spaces and a pasted line break after switching c
       }),
     );
   });
-  const editor = page.locator(".tiptap").first();
-  const result = await editor.evaluate((element) => ({
-    whiteSpace: getComputedStyle(element).whiteSpace,
-    text: element.textContent ?? "",
-    paragraphs: element.querySelectorAll("p").length,
-    breaks: element.querySelectorAll("br:not(.ProseMirror-trailingBreak)")
-      .length,
-    librarySheet: Boolean(document.querySelector("style[data-tiptap-style]")),
-  }));
+  await expect(editor).toContainText("pasted second line");
+
+  const result = await editor.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      whiteSpace: style.whiteSpace,
+      fontVariantLigatures: style.fontVariantLigatures,
+      text: element.textContent ?? "",
+      paragraphs: element.querySelectorAll("p").length,
+      breaks: element.querySelectorAll("br:not(.ProseMirror-trailingBreak)")
+        .length,
+      librarySheets: document.querySelectorAll("style[data-tiptap-style]")
+        .length,
+    };
+  });
   writeFileSync(
     `${RESULTS}/editor-own-rules-${SIDE}.json`,
-    JSON.stringify({ result, warnings, switches }, null, 2),
+    JSON.stringify({ removed, result, warnings }, null, 2),
   );
-  expect(result.whiteSpace).toBe("break-spaces");
-  expect(result.text).toContain("two  spaces");
-  expect(result.text).toContain("pasted first line");
-  expect(result.text).toContain("pasted second line");
-  // The pasted line break is kept: two blocks, or a break between them.
-  expect(result.paragraphs + result.breaks).toBeGreaterThanOrEqual(2);
-  expect(warnings).toEqual([]);
+  expect.soft(result.librarySheets, "the library's sheet stayed off").toBe(0);
+  expect
+    .soft(result.whiteSpace, "the editor keeps spaces and breaks as typed")
+    .toBe("break-spaces");
+  expect
+    .soft(result.text, "both typed spaces are kept")
+    .toContain("two  spaces");
+  expect
+    .soft(
+      result.paragraphs + result.breaks,
+      "the pasted line break is kept: two blocks, or a break between them",
+    )
+    .toBeGreaterThanOrEqual(2);
+  expect
+    .soft(result.fontVariantLigatures, "the sheet's other rules still apply")
+    .toBe("none");
+  expect.soft(warnings, "no white-space warning in the console").toEqual([]);
 });
