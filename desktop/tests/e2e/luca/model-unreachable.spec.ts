@@ -810,6 +810,45 @@ test("two residents, only one unreachable: only that one changes", async ({
   expect(errors).toEqual([]);
 });
 
+/** How the runtime answers Stop: never yet, "already ended", a failure, or a
+ *  real stop that ends the turn. */
+async function answerStopWith(
+  page: Page,
+  answer: "hang" | "already_terminal" | "fail" | "ends_turn",
+) {
+  await page.evaluate((mode) => {
+    const host = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args?: unknown) => Promise<unknown>;
+      };
+    };
+    const original = host.__TAURI_INTERNALS__.invoke.bind(
+      host.__TAURI_INTERNALS__,
+    );
+    host.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "cancel_managed_turn") return original(command, args);
+      if (mode === "hang") return new Promise(() => {});
+      if (mode === "fail")
+        throw new Error("The resident could not be stopped.");
+      const input = args as {
+        dispatchReceiptId: string | null;
+        residentPubkey: string;
+        sessionEpoch: number | null;
+      };
+      return {
+        status:
+          mode === "ends_turn"
+            ? "restarted_after_control_failure"
+            : "already_terminal",
+        dispatchReceiptId: input.dispatchReceiptId,
+        residentPubkey: input.residentPubkey,
+        sessionEpoch: input.sessionEpoch ?? 0,
+        controlEventId: null,
+      };
+    };
+  }, answer);
+}
+
 test("Stop takes over: the words go at once and no more checks run", async ({
   page,
 }) => {
@@ -821,20 +860,7 @@ test("Stop takes over: the words go at once and no more checks run", async ({
   await expect(rowWord(page)).toHaveText(CANT_REACH);
   const callsAtStop = await checkCalls(page);
   // Hold the cancel in flight, as a runtime that has not confirmed yet does.
-  await page.evaluate(() => {
-    const host = window as unknown as {
-      __TAURI_INTERNALS__: {
-        invoke: (command: string, args?: unknown) => Promise<unknown>;
-      };
-    };
-    const original = host.__TAURI_INTERNALS__.invoke.bind(
-      host.__TAURI_INTERNALS__,
-    );
-    host.__TAURI_INTERNALS__.invoke = async (command, args) => {
-      if (command === "cancel_managed_turn") return new Promise(() => {});
-      return original(command, args);
-    };
-  });
+  await answerStopWith(page, "hang");
 
   await responseRow(page)
     .getByRole("button", { name: /^Stop / })
@@ -859,4 +885,62 @@ test("Stop takes over: the words go at once and no more checks run", async ({
   expect(await checkCalls(page)).toBe(callsAtStop);
   expect(await timesShown(page, "reach")).toBe(0);
   expect(errors).toEqual([]);
+});
+
+for (const answer of ["already_terminal", "fail"] as const) {
+  test(`a Stop that does not end the turn (${answer}): the check starts over once the row stops saying it is stopping`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await open(page, errors);
+    await setCheck(page, "unreachable");
+    const turn = await startTurn(page, "Keep going after Stop.");
+    await silence(turn, 20_000);
+    await expect(rowWord(page)).toHaveText(CANT_REACH);
+    await answerStopWith(page, answer);
+    const callsAtStop = await checkCalls(page);
+
+    await responseRow(page)
+      .getByRole("button", { name: /^Stop / })
+      .click();
+    await settle(page);
+
+    // The Stop came back without ending the turn: no cancelled frame ever
+    // arrives, the stopping state runs out, and the row says Stop again. The
+    // check starts over as if the turn had just gone silent: nothing before
+    // the count and two failed tests.
+    await silence(turn, 13_000);
+    await expect(
+      responseRow(page).getByRole("button", { name: /^Stop / }),
+    ).toBeVisible();
+    expect(await checkCalls(page)).toBe(callsAtStop);
+    await expect(rowWord(page)).toHaveText(THINKING);
+    await silence(turn, 9_000);
+    expect(await checkCalls(page)).toBe(callsAtStop + 2);
+    await expect(rowWord(page)).toHaveText(CANT_REACH);
+    await saidOnce(page, "reach");
+    // The Stop's own outcome may say so in a toast or in the console; the
+    // row's words are what this test is about.
+    expect(errors.filter((line) => line.startsWith("pageerror"))).toEqual([]);
+  });
+}
+
+test("a Stop that ends the turn resumes nothing", async ({ page }) => {
+  const errors: string[] = [];
+  await open(page, errors);
+  await setCheck(page, "unreachable");
+  const turn = await startTurn(page, "Stop for good.");
+  await silence(turn, 20_000);
+  await expect(rowWord(page)).toHaveText(CANT_REACH);
+  await answerStopWith(page, "ends_turn");
+  const callsAtStop = await checkCalls(page);
+
+  await responseRow(page)
+    .getByRole("button", { name: /^Stop / })
+    .click();
+  await settle(page);
+  await silence(turn, 40_000);
+  expect(await checkCalls(page)).toBe(callsAtStop);
+  expect(await timesShown(page, "reach")).toBe(0);
+  expect(errors.filter((line) => line.startsWith("pageerror"))).toEqual([]);
 });

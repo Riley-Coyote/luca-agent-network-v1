@@ -921,6 +921,25 @@ export function standDownManagedModelReachability(uiKey: string): void {
   stageTurnPublication({ ...current, modelUnreachable: null });
 }
 
+/**
+ * The row no longer says it is stopping (WP-73): the Stop ran out, failed, or
+ * found the turn already ended on the runtime's side. A turn still in flight
+ * is watched again as if it had just gone silent; an ended turn stays as it
+ * is.
+ */
+export function resumeManagedModelReachability(uiKey: string): void {
+  const turn = turns.get(uiKey);
+  if (
+    !turn ||
+    terminalUiKeys.has(uiKey) ||
+    turn.deadlineAt === null ||
+    turn.finalMessageId !== null
+  ) {
+    return;
+  }
+  reachability.watch(uiKey, turn.residentPubkey, Date.now());
+}
+
 export async function ensureManagedPresentationListener(): Promise<void> {
   if (unlisten || listenerPromise) return listenerPromise ?? Promise.resolve();
   listenerPromise = listen<RawManagedPresentationFrame>(
