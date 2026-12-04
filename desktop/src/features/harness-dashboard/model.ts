@@ -3,6 +3,7 @@ import type {
   HarnessSession,
   HarnessSessionList,
 } from "@/shared/api/tauriHarnessDashboard";
+import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 
 export type HarnessRowState =
@@ -154,7 +155,11 @@ export function findInitialHarnessRow(
   );
 }
 
-/** A receipt can acquire its original session after discovery catches up. */
+/**
+ * A receipt can acquire its original session after discovery catches up, and
+ * a session row and its task are one thing for selection: when one leaves the
+ * list, the other keeps the selection.
+ */
 export function reconcileHarnessSelection(
   rows: readonly HarnessRow[],
   selectedId: string | null,
@@ -164,14 +169,91 @@ export function reconcileHarnessSelection(
   const exact = rows.find((row) => row.id === selectedId);
   if (exact) return exact;
   if (previous?.id !== selectedId) return null;
+  const taskId = previous.task?.taskId ?? previous.session?.latestTaskId;
   return (
     rows.find(
       (row) =>
-        (previous.session &&
-          row.session?.selectionKey === previous.session.selectionKey) ||
-        (previous.task && row.task?.taskId === previous.task.taskId),
-    ) ?? null
+        previous.session &&
+        row.session?.selectionKey === previous.session.selectionKey,
+    ) ??
+    rows.find(
+      (row) =>
+        Boolean(taskId) &&
+        (row.task?.taskId === taskId || row.session?.latestTaskId === taskId),
+    ) ??
+    null
   );
+}
+
+/** When a finished task finished, for its record; null while it runs. */
+export function harnessFinishedLabel(
+  task: RuntimeTaskProjection | null,
+): string | null {
+  if (
+    !task?.completedAt ||
+    !["succeeded", "stopped", "failed", "interrupted"].includes(task.state)
+  )
+    return null;
+  const date = new Date(task.completedAt);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : null;
+}
+
+/**
+ * What the page may say about a runtime's connection. Only a real answer with
+ * a row for this runtime is known; a failed or empty check is "unchecked",
+ * never "needs attention".
+ */
+export type HarnessConnectionView =
+  | { state: "checking" }
+  | { state: "unchecked" }
+  | { state: "ready"; runtimes: RuntimeConnectionStatusV1[] }
+  | { state: "attention"; runtimes: RuntimeConnectionStatusV1[] };
+
+/** True when an answer says something about this runtime. */
+export function harnessConnectionKnown(
+  runtimeFamily: HarnessRuntimeFamily,
+  answer: readonly RuntimeConnectionStatusV1[] | null,
+): boolean {
+  return Boolean(answer?.some((each) => each.runtimeId === runtimeFamily));
+}
+
+export function harnessConnectionView(
+  runtimeFamily: HarnessRuntimeFamily,
+  answer: readonly RuntimeConnectionStatusV1[] | null,
+  loading: boolean,
+): HarnessConnectionView {
+  const runtimes = (answer ?? []).filter(
+    (each) => each.runtimeId === runtimeFamily,
+  );
+  if (!runtimes.length) return { state: loading ? "checking" : "unchecked" };
+  return runtimes.some(
+    (each) => each.readiness === "ready" && each.authentication === "ready",
+  )
+    ? { state: "ready", runtimes }
+    : { state: "attention", runtimes };
+}
+
+/** The reason in words for a runtime that is not ready, never blank. */
+export function harnessConnectionReason(
+  runtime: RuntimeConnectionStatusV1,
+): string | null {
+  if (runtime.readiness === "ready" && runtime.authentication === "ready")
+    return null;
+  if (runtime.reason) return runtime.reason;
+  if (runtime.authentication === "required")
+    return `Sign in to ${runtime.label} on this Mac.`;
+  if (runtime.readiness === "unavailable")
+    return `${runtime.label} wasn’t found on this Mac.`;
+  if (runtime.authentication === "unknown")
+    return `${runtime.label} didn’t answer the sign-in check.`;
+  return `${runtime.label} reported a problem without a reason.`;
 }
 
 export function harnessDraftKey(

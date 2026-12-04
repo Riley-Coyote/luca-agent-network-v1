@@ -1,7 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowUpRight, Plus, X } from "lucide-react";
+import { ArrowUpRight, Plus, RefreshCw, X } from "lucide-react";
 
 import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
@@ -13,6 +12,7 @@ import {
 } from "@/features/capabilities/useAllRuntimeTasks";
 import { mergeRuntimeTasks } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import type { HarnessRuntimeFamily } from "@/shared/api/tauriHarnessDashboard";
+import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import {
   cancelRuntimeTask,
   listAllRuntimeTasks,
@@ -24,10 +24,17 @@ import {
 import { HarnessConnection, HarnessUsage } from "./HarnessInformation";
 import { HarnessSessions } from "./HarnessSessions";
 import { HarnessSessionDetail } from "./HarnessSessionDetail";
+import {
+  forgetHarnessOpen,
+  readHarnessOpen,
+  rememberHarnessOpen,
+} from "./lastOpen";
 import { useHarnessTranscript, useHarnessWorkspaceData } from "./hooks";
 import {
   findInitialHarnessRow,
   canStopHarnessTask,
+  harnessConnectionKnown,
+  harnessConnectionView,
   projectHarnessRows,
   reconcileHarnessSelection,
   type HarnessRow,
@@ -45,6 +52,9 @@ export type HarnessWorkspaceContext = {
   taskId?: string;
 };
 
+/** What is open, as the page's address carries it: a task, else a session. */
+export type HarnessWorkspaceSelection = { task?: string; session?: string };
+
 export type HarnessWorkspaceProps = {
   runtimeFamily: HarnessRuntimeFamily;
   conversationId: string | null;
@@ -53,6 +63,11 @@ export type HarnessWorkspaceProps = {
   initialTaskId?: string;
   initialSessionId?: string;
   onAskLuca?: (context: HarnessWorkspaceContext) => void;
+  /**
+   * Told what is open, so the page's address can carry it: leaving the page
+   * and coming back (back and forward) opens the same record.
+   */
+  onSelectionChange?: (selection: HarnessWorkspaceSelection) => void;
 };
 
 /** The approved harness workspace, backed only by native sessions and real tasks. */
@@ -79,11 +94,11 @@ function HarnessWorkspaceScope({
   initialTaskId,
   initialSessionId,
   onAskLuca,
+  onSelectionChange,
 }: HarnessWorkspaceProps) {
   const name = runtimeFamily === "codex" ? "Codex" : "Claude Code";
   const queryClient = useQueryClient();
   const navigation = useAppNavigation();
-  const reduced = useReducedMotion();
   const tasks = useAllRuntimeTasks();
   const taskSnapshot = useQuery({
     queryKey: ALL_RUNTIME_TASKS_KEY,
@@ -115,8 +130,15 @@ function HarnessWorkspaceScope({
   const mounted = React.useRef(true);
   const selectionRef = React.useRef("none");
   const previousSelection = React.useRef<HarnessRow | null>(null);
+  const lastKnownConnections = React.useRef<
+    readonly RuntimeConnectionStatusV1[] | null
+  >(null);
   const deepLink = JSON.stringify([initialTaskId, initialSessionId]);
   const appliedDeepLink = React.useRef<string | null>(null);
+  // An address that names nothing reopens what was last open on this page.
+  const restoring = React.useRef(
+    initialTaskId || initialSessionId ? null : readHarnessOpen(runtimeFamily),
+  );
   const rows = React.useMemo(
     () => projectHarnessRows(runtimeFamily, data.catalogue.value, tasks),
     [runtimeFamily, data.catalogue.value, tasks],
@@ -132,19 +154,46 @@ function HarnessWorkspaceScope({
     ? "new"
     : (current?.id ?? selectedId ?? "none");
   selectionRef.current = currentSelection;
+  // What was open and has left the list keeps its place, and says so.
+  const goneRow =
+    !newTask &&
+    !current &&
+    selectedId &&
+    previousSelection.current?.id === selectedId
+      ? previousSelection.current
+      : null;
+  // One piece of work keeps one view: a session row and its task are the same.
+  const detailKey = newTask
+    ? "new"
+    : current?.task
+      ? `task:${current.task.taskId}`
+      : (current?.id ?? selectedId ?? "none");
   const runtimeTasks = React.useMemo(
     () => tasks.filter((task) => task.runtimeFamily === runtimeFamily),
     [runtimeFamily, tasks],
   );
-  const connections = data.connections.value ?? [];
-  const ready = connections.some(
-    (runtime) =>
-      runtime.runtimeId === runtimeFamily &&
-      runtime.readiness === "ready" &&
-      runtime.authentication === "ready",
+  // A failed or empty check never erases this page's last real answer.
+  if (harnessConnectionKnown(runtimeFamily, data.connections.value))
+    lastKnownConnections.current = data.connections.value;
+  const connections = harnessConnectionKnown(
+    runtimeFamily,
+    data.connections.value,
+  )
+    ? (data.connections.value ?? [])
+    : (lastKnownConnections.current ?? data.connections.value ?? []);
+  const connection = harnessConnectionView(
+    runtimeFamily,
+    connections,
+    data.connections.loading,
   );
+  const ready = connection.state === "ready";
   const homeReady = Boolean(conversationId && residentPubkey);
-  const canStart = ready && homeReady && !data.connections.error;
+  const canStart = ready && homeReady;
+  const catalogueUnread = Boolean(
+    homeReady &&
+      !data.catalogue.loading &&
+      (data.catalogue.error || !data.catalogue.value),
+  );
   const targetFresh =
     homeReady && !data.catalogue.error && !data.catalogue.loading;
   const pending = allPending.filter(
@@ -194,8 +243,51 @@ function HarnessWorkspaceScope({
     if (!newTask && current && current.id !== selectedId)
       setSelectedId(current.id);
   }, [current, newTask, selectedId]);
+  // The address carries what is open; a task outlives its session row.
+  const openTask = newTask ? undefined : current?.task?.taskId;
+  const openSession =
+    newTask || openTask ? undefined : current?.session?.selectionKey;
+  React.useEffect(() => {
+    if (!onSelectionChange || (!openTask && !openSession)) return;
+    const link = JSON.stringify([openTask, openSession]);
+    if (link === deepLink || link === appliedDeepLink.current) return;
+    appliedDeepLink.current = link;
+    onSelectionChange(openTask ? { task: openTask } : { session: openSession });
+  }, [deepLink, onSelectionChange, openSession, openTask]);
+  React.useEffect(() => {
+    if (openTask || openSession)
+      rememberHarnessOpen(
+        runtimeFamily,
+        openTask ? { task: openTask } : { session: openSession },
+      );
+  }, [openSession, openTask, runtimeFamily]);
+  const listSettled =
+    homeReady &&
+    !data.catalogue.loading &&
+    Boolean(data.catalogue.value || data.catalogue.error) &&
+    !taskSnapshot.isPending;
+  React.useEffect(() => {
+    const wanted = restoring.current;
+    if (!wanted) return;
+    const found = findInitialHarnessRow(rows, wanted.task, wanted.session);
+    if (found) {
+      restoring.current = null;
+      selectionRef.current = found.id;
+      previousSelection.current = found;
+      setSelectedId(found.id);
+      setNewTask(false);
+      setMobileDetail(true);
+      return;
+    }
+    // Gone: open on the welcome text and forget it, never "no longer listed".
+    if (listSettled) {
+      restoring.current = null;
+      forgetHarnessOpen(runtimeFamily);
+    }
+  }, [listSettled, rows, runtimeFamily]);
 
   const selectSession = (id: string) => {
+    restoring.current = null;
     selectionRef.current = id;
     previousSelection.current = rows.find((row) => row.id === id) ?? null;
     setSelectedId(id);
@@ -203,6 +295,7 @@ function HarnessWorkspaceScope({
     setMobileDetail(true);
   };
   const startNew = () => {
+    restoring.current = null;
     selectionRef.current = "new";
     setView("Sessions");
     setNewTask(true);
@@ -359,10 +452,10 @@ function HarnessWorkspaceScope({
     }
   };
   const connectionState =
-    data.connections.loading && !connections.length
+    connection.state === "checking"
       ? "Checking connection…"
-      : data.connections.error
-        ? "Connection could not be verified"
+      : connection.state === "unchecked"
+        ? "Connection not checked"
         : ready
           ? "On this Mac · Ready for new tasks"
           : "Connection needs attention";
@@ -418,23 +511,34 @@ function HarnessWorkspaceScope({
           Luca’s conversation is loading. Existing tasks continue; new work is
           unavailable until its exact conversation is ready.
         </div>
-      ) : !ready && !data.connections.loading ? (
+      ) : connection.state === "attention" ? (
         <div className="hws-connection-warning">
           <span>{name} needs attention. Saved sessions stay here.</span>
           <button type="button" onClick={() => setView("Connection")}>
             Review connection <ArrowUpRight size={13} aria-hidden />
           </button>
         </div>
+      ) : connection.state === "unchecked" ? (
+        <div className="hws-connection-warning">
+          <span>
+            Couldn’t check {name}’s connection. Saved sessions stay here.
+          </span>
+          <button type="button" onClick={data.refresh}>
+            Try again <RefreshCw size={13} aria-hidden />
+          </button>
+        </div>
       ) : null}
       {view === "Sessions" ? (
         <div className="hws-workspace">
           <HarnessSessions
+            name={name}
             rows={rows}
             selectedId={newTask ? null : (current?.id ?? selectedId)}
             loading={data.catalogue.loading}
             error={data.catalogue.error}
             truncated={data.catalogue.value?.truncated ?? false}
             notice={data.catalogue.value?.notice ?? null}
+            unread={catalogueUnread}
             canStart={canStart}
             onSelect={selectSession}
             onStart={startNew}
@@ -444,57 +548,50 @@ function HarnessWorkspaceScope({
             className="hws-session-detail"
             aria-label={newTask ? "New task" : "Selected session"}
           >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                className="hws-detail-inner"
-                key={currentSelection}
-                initial={{ opacity: reduced ? 1 : 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: reduced ? 1 : 0 }}
-                transition={{ duration: reduced ? 0 : 0.12 }}
-              >
-                <HarnessSessionDetail
-                  runtimeFamily={runtimeFamily}
-                  row={current}
-                  sourceId={data.catalogue.value?.sourceId ?? null}
-                  newTask={newTask}
-                  folder={folder}
-                  pickingFolder={pickingFolder}
-                  conversationId={conversationId}
-                  residentPubkey={residentPubkey}
-                  ownerScope={ownerScope}
-                  transcript={transcript}
-                  visible={data.visible}
-                  revision={data.revision}
-                  canStart={canStart}
-                  targetFresh={targetFresh}
-                  sending={sendingKeys.has(currentSelection)}
-                  pending={pending}
-                  onPickFolder={() => void chooseFolder()}
-                  onBack={() => setMobileDetail(false)}
-                  onStart={startNew}
-                  onRefresh={data.refresh}
-                  onAskLuca={
-                    onAskLuca && current
-                      ? () =>
-                          onAskLuca({
-                            title: current.title,
-                            runtimeFamily,
-                            ...(current.session
-                              ? { sessionId: current.session.sessionId }
-                              : {}),
-                            ...(current.task
-                              ? { taskId: current.task.taskId }
-                              : {}),
-                          })
-                      : undefined
-                  }
-                  onDispatch={dispatch}
-                  onStop={() => void stopSelected()}
-                  onNotice={setNotice}
-                />
-              </motion.div>
-            </AnimatePresence>
+            {/* The view is on the page with the click; the fade is CSS decoration. */}
+            <div className="hws-detail-inner" key={detailKey}>
+              <HarnessSessionDetail
+                runtimeFamily={runtimeFamily}
+                row={current}
+                goneRow={goneRow}
+                sourceId={data.catalogue.value?.sourceId ?? null}
+                newTask={newTask}
+                folder={folder}
+                pickingFolder={pickingFolder}
+                conversationId={conversationId}
+                residentPubkey={residentPubkey}
+                ownerScope={ownerScope}
+                transcript={transcript}
+                revision={data.revision}
+                canStart={canStart}
+                targetFresh={targetFresh}
+                listUnread={catalogueUnread}
+                sending={sendingKeys.has(currentSelection)}
+                pending={pending}
+                onPickFolder={() => void chooseFolder()}
+                onBack={() => setMobileDetail(false)}
+                onStart={startNew}
+                onRefresh={data.refresh}
+                onAskLuca={
+                  onAskLuca && current
+                    ? () =>
+                        onAskLuca({
+                          title: current.title,
+                          runtimeFamily,
+                          ...(current.session
+                            ? { sessionId: current.session.sessionId }
+                            : {}),
+                          ...(current.task
+                            ? { taskId: current.task.taskId }
+                            : {}),
+                        })
+                    : undefined
+                }
+                onDispatch={dispatch}
+                onStop={() => void stopSelected()}
+                onNotice={setNotice}
+              />
+            </div>
           </section>
         </div>
       ) : view === "Usage" ? (
@@ -514,7 +611,9 @@ function HarnessWorkspaceScope({
           runtimeFamily={runtimeFamily}
           connections={connections}
           loading={data.connections.loading}
-          error={data.connections.error}
+          error={
+            connection.state === "unchecked" ? data.connections.error : null
+          }
           apiConnected={
             data.api.error ? null : (data.api.value?.connected ?? null)
           }

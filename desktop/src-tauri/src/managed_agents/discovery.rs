@@ -1097,7 +1097,32 @@ pub(crate) fn is_npm_global_install(cmd: &str) -> bool {
 /// background threads to prevent pipe-buffer deadlock. On timeout the child is
 /// killed and `Unknown` is returned; no orphaned threads or processes are left
 /// behind. Returns `Unknown` on timeout.
-fn probe_auth_status(binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
+fn probe_auth_status(runtime_id: &str, binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
+    let status = run_auth_probe(binary_path, probe_args);
+    // One line per check: the runtime and the outcome, never what it printed.
+    let outcome = match &status.0 {
+        AuthStatus::LoggedIn => "signed in",
+        AuthStatus::LoggedOut | AuthStatus::ConfigInvalid { .. } => "signed out",
+        AuthStatus::NotApplicable | AuthStatus::Unknown => match status.1 {
+            ProbeEnd::TimedOut => "timed out",
+            ProbeEnd::Answered | ProbeEnd::CouldNotRun => "could not run",
+        },
+    };
+    luca_log!(
+        info,
+        "[runtime-discovery] {runtime_id}: sign-in check: {outcome}"
+    );
+    status.0
+}
+
+/// How an auth probe ended, for the one-line log; never its output.
+enum ProbeEnd {
+    Answered,
+    TimedOut,
+    CouldNotRun,
+}
+
+fn run_auth_probe(binary_path: &Path, probe_args: &[&str]) -> (AuthStatus, ProbeEnd) {
     use crate::managed_agents::readiness::cli_probe;
 
     let augmented_path = cli_probe::augmented_path();
@@ -1114,7 +1139,7 @@ fn probe_auth_status(binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
 
     let mut child = match command.spawn() {
         Ok(c) => c,
-        Err(_) => return AuthStatus::Unknown,
+        Err(_) => return (AuthStatus::Unknown, ProbeEnd::CouldNotRun),
     };
 
     // Drain stdout/stderr on background threads to prevent pipe-buffer deadlock.
@@ -1157,7 +1182,7 @@ fn probe_auth_status(binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
             let _ = wait_thread.join();
             let _ = stdout_thread.join();
             let _ = stderr_thread.join();
-            return AuthStatus::Unknown;
+            return (AuthStatus::Unknown, ProbeEnd::TimedOut);
         }
         match rx.recv_timeout(Duration::from_millis(100).min(remaining)) {
             Ok(Ok(status)) => break status,
@@ -1165,13 +1190,13 @@ fn probe_auth_status(binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
                 let _ = wait_thread.join();
                 let _ = stdout_thread.join();
                 let _ = stderr_thread.join();
-                return AuthStatus::Unknown;
+                return (AuthStatus::Unknown, ProbeEnd::CouldNotRun);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = stdout_thread.join();
                 let _ = stderr_thread.join();
-                return AuthStatus::Unknown;
+                return (AuthStatus::Unknown, ProbeEnd::CouldNotRun);
             }
         }
     };
@@ -1180,13 +1205,14 @@ fn probe_auth_status(binary_path: &Path, probe_args: &[&str]) -> AuthStatus {
     let _ = stdout_thread.join();
     let stderr_bytes = stderr_thread.join().unwrap_or_default();
 
-    match cli_probe::classify_probe_output(&stderr_bytes, exit_status.success()) {
+    let status = match cli_probe::classify_probe_output(&stderr_bytes, exit_status.success()) {
         cli_probe::ProbeOutcome::LoggedIn => AuthStatus::LoggedIn,
         cli_probe::ProbeOutcome::LoggedOut => AuthStatus::LoggedOut,
         cli_probe::ProbeOutcome::ConfigInvalid { stderr_excerpt } => AuthStatus::ConfigInvalid {
             diagnostic: stderr_excerpt,
         },
-    }
+    };
+    (status, ProbeEnd::Answered)
 }
 
 pub fn command_availability(command: &str) -> CommandAvailabilityInfo {
@@ -1569,10 +1595,11 @@ pub fn discover_acp_runtimes() -> Vec<AcpRuntimeCatalogEntry> {
                 .path
                 .or_else(|| resolve_command(probe_args[0]))?;
             let probe_args_owned: Vec<String> = probe_args.iter().map(|s| s.to_string()).collect();
+            let runtime_id = partial.runtime.id;
 
             let handle = std::thread::spawn(move || {
                 let refs: Vec<&str> = probe_args_owned.iter().map(String::as_str).collect();
-                probe_auth_status(&binary_path, &refs)
+                probe_auth_status(runtime_id, &binary_path, &refs)
             });
             Some((idx, handle))
         })

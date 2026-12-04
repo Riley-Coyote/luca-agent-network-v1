@@ -7,6 +7,21 @@ use super::*;
 #[path = "native_policy_tests.rs"]
 mod native_policy_tests;
 
+thread_local! {
+    /// A test's chance to change the source between the walk and a file's read.
+    static BEFORE_LISTED_METADATA: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Called by the listing walk, in tests only, just before a file's metadata read.
+pub(super) fn before_listed_metadata(path: &Path) {
+    BEFORE_LISTED_METADATA.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
+}
+
 const SESSION_ID: &str = "9ab62e3b-f826-4f2f-8e04-b06975506abc";
 const OTHER_ID: &str = "8ed9b580-60ea-40d7-b1f0-67c2730bdff3";
 
@@ -943,4 +958,28 @@ fn listing_requires_current_matching_source_and_limit_at_most_fifty() {
         list_connected_session_targets(&disconnected, "codex", &HashSet::new(), 1),
         "disconnected",
     );
+}
+
+#[test]
+fn a_session_file_that_vanishes_mid_walk_is_skipped_and_the_list_still_answers() {
+    let fixture = Fixture::new(ConnectedBrainSourceKindV1::CodexHistory);
+    set_modified(&fixture.path(), 100);
+    let (vanishing, _) = add_listing_codex_file(&fixture, OTHER_ID, 200);
+    let newest_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let (_, newest_ref) = add_listing_codex_file(&fixture, newest_id, 300);
+    let target = vanishing.clone();
+    BEFORE_LISTED_METADATA.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+            if path == target {
+                let _ = fs::remove_file(path);
+            }
+        }));
+    });
+    let listed = list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50);
+    BEFORE_LISTED_METADATA.with(|hook| *hook.borrow_mut() = None);
+    let listed = listed.expect("one vanished file must not fail the whole list");
+    assert!(!vanishing.exists());
+    assert_eq!(listed.candidates.len(), 2);
+    assert_eq!(listed.candidates[0].session_ref, newest_ref);
+    assert_eq!(listed.candidates[1].session_ref, fixture.session_ref);
 }

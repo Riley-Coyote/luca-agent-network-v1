@@ -196,8 +196,18 @@ pub(super) fn list_connected_session_targets(
             if excluded.contains(&id.hyphenated().to_string()) {
                 return Ok(false);
             }
-            let metadata = fs::symlink_metadata(path)
-                .map_err(|_| "The connected session catalogue changed while listing.".to_owned())?;
+            #[cfg(test)]
+            tests::before_listed_metadata(path);
+            // A session file that vanished since the directory read (a native
+            // session ending or being rewritten) is skipped, like an unreadable
+            // candidate below; any other failure still fails the list closed.
+            let metadata = match fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => {
+                    return Err("The connected session catalogue changed while listing.".to_owned())
+                }
+            };
             if metadata.is_file() {
                 files.push(TargetFileMetadataV1 {
                     relative_locator: locator.to_owned(),

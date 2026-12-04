@@ -38,6 +38,7 @@ import { resetRuntimeSessionContextHandoff } from "@/features/runtime-sessions/r
 import { resetShellStatus } from "@/app/shell/shellStatus";
 import { resetMnemosPlace } from "@/features/mnemos/placeStore";
 import { resetHomeAway } from "@/features/dashboard/homeAway";
+import { resetHarnessOpen } from "@/features/harness-dashboard/lastOpen";
 
 import {
   initFirstCommunity,
@@ -81,6 +82,7 @@ function resetCommunityState(): void {
   resetMindPageTitle();
   resetMnemosPlace();
   resetHomeAway();
+  resetHarnessOpen();
 }
 
 type CommunityInitResult =

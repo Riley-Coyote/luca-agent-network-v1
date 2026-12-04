@@ -29,6 +29,15 @@ export type HarnessDashboardFixture = {
   tasks: RuntimeTaskProjection[];
   results: Record<string, string>;
   nextTask: number;
+  /**
+   * The status command's answer for this run, in its own shape. Left out, the
+   * bridge's stock answer stands; `{ error }` makes the command fail.
+   */
+  connections?: unknown[] | { error: string };
+  /** The Claude API lookup's answer; `{ error }` makes it fail. */
+  api?: { connected: boolean } | { error: string };
+  /** When set, reading the native session list fails with this message. */
+  catalogueError?: string;
 };
 
 declare global {
@@ -231,8 +240,22 @@ export function harnessDashboardFixtureCommand(
       structuredClone(task),
     );
   };
+  const answer = (value: unknown): FixtureResponse => {
+    if (value && typeof value === "object" && "error" in value)
+      throw new Error(String((value as { error: unknown }).error));
+    return result(value);
+  };
   switch (command) {
+    case "list_runtime_connection_status":
+      return fixture.connections === undefined
+        ? { handled: false }
+        : answer(fixture.connections);
+    case "get_claude_api_connection":
+      return fixture.api === undefined
+        ? { handled: false }
+        : answer(fixture.api);
     case "list_harness_sessions": {
+      if (fixture.catalogueError) throw new Error(fixture.catalogueError);
       if (!args.runtimeFamily || !fixture.lists[args.runtimeFamily])
         throw new Error("Unknown fixture runtime.");
       return result(fixture.lists[args.runtimeFamily]);

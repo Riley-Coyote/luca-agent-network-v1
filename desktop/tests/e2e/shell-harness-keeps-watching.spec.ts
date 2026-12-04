@@ -1,0 +1,1175 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import { installMockBridge } from "../helpers/bridge";
+import { FEATURE_OVERRIDES_STORAGE_KEY } from "../helpers/features";
+import { waitForAnimations } from "../helpers/animations";
+import {
+  createHarnessDashboardFixture,
+  HARNESS_FIXTURE_FOLDER,
+  HARNESS_FIXTURE_LUCA,
+  type HarnessDashboardFixture,
+} from "../../src/testing/harnessDashboardFixture";
+import { HARNESS_FIXTURE_LONG_RESULT } from "../../src/testing/harnessLongResult";
+
+/**
+ * WP-72: the Claude Code page keeps what you were watching. The state seen in
+ * the real window on Dec 3: no native sessions, an empty status answer, and
+ * one finished Claude Code task that has a provider session id and no native
+ * session row.
+ */
+
+const FINISHED = "fixture-claude-finished";
+const FINISHED_TITLE = "Long-term design for the quiet-hours bug";
+const FINISHED_RESULT =
+  "The quiet-hours design is written up, with the two open questions listed at the end.";
+const READY_CLAUDE = {
+  statusId: "claude",
+  runtimeId: "claude_code",
+  label: "Claude Code",
+  executable: "/usr/local/bin/claude",
+  version: null,
+  readiness: "ready",
+  authentication: "ready",
+  lastVerifiedAt: "2026-12-03T16:00:00Z",
+  reason: null,
+};
+
+test.use({
+  viewport: { width: 1316, height: 917 },
+  colorScheme: "dark",
+  trace: "off",
+  video: "off",
+});
+
+type Fixture = HarnessDashboardFixture;
+type Shape = (fixture: Fixture) => void;
+
+function finishedTask(fixture: Fixture) {
+  const base = fixture.tasks[0];
+  return {
+    ...base,
+    taskId: FINISHED,
+    summary: FINISHED_TITLE,
+    state: "succeeded" as const,
+    providerSessionId: "4f1c2a9e-provider-session",
+    currentStep: null,
+    startedAt: "2026-12-03T15:40:00.000Z",
+    updatedAt: "2026-12-03T16:12:00.000Z",
+    completedAt: "2026-12-03T16:12:00.000Z",
+  };
+}
+
+/** The state seen: no native sessions, an empty status answer, one finished task. */
+const seenState: Shape = (fixture) => {
+  fixture.tasks = [finishedTask(fixture)];
+  fixture.results = { [FINISHED]: FINISHED_RESULT };
+  fixture.lists.claude_code.sessions = [];
+  fixture.connections = [];
+};
+
+/**
+ * The owner's screen on Dec 3 (WP-72 item 6): a native Claude Code session
+ * open now, whose provider session is a running Polyphonic task's, drawn with
+ * the task's step and Stop; six other open sessions; a capped list of 48.
+ */
+const OWNER_TASK = "fixture-owner-task";
+const OWNER_SESSION = "fixture-session-owner-live";
+const OWNER_TITLE = "Claude Code session 60455e83";
+const OWNER_LIVE_MESSAGE =
+  "Root cause holds up in the engine’s own code. Now checking what writes into a job, and the other places that read the environment.";
+const OWNER_FINAL_MESSAGE =
+  "Done. The design note is written, with the two open questions at the end.";
+const ownerScreen: Shape = (fixture) => {
+  const at = "2026-12-03T22:10:00.000Z";
+  const base = fixture.lists.claude_code.sessions[0];
+  if (!base) throw new Error("Fixture session is missing.");
+  const live = (index: number) => ({
+    ...base,
+    selectionKey: `stable-owner-live-${index}`,
+    sessionId: `fixture-session-owner-other-${index}`,
+    title: `Claude Code session other${index}`,
+    workspace: "prompt-ghost",
+    latestTaskId: null,
+    updatedAt: at,
+  });
+  const saved = (index: number) => ({
+    ...base,
+    selectionKey: `stable-owner-saved-${index}`,
+    sessionId: `fixture-session-owner-saved-${index}`,
+    title: `Claude Code session saved${index}`,
+    routing: "saved_claude" as const,
+    liveState: "saved" as const,
+    canSend: false,
+    canContinue: true,
+    latestTaskId: null,
+    updatedAt: `2026-11-${String(10 + (index % 18)).padStart(2, "0")}T10:00:00.000Z`,
+  });
+  fixture.lists.claude_code = {
+    ...fixture.lists.claude_code,
+    truncated: true,
+    notice:
+      "Current-profile metadata only; recent saved files do not prove live work. Selections expire after five minutes.",
+    sessions: [
+      {
+        ...base,
+        selectionKey: "stable-owner-session",
+        sessionId: OWNER_SESSION,
+        title: OWNER_TITLE,
+        workspace: "luca-agent-network-v1",
+        workingFolder: "/synthetic/harness/luca-agent-network-v1",
+        latestTaskId: OWNER_TASK,
+        updatedAt: at,
+      },
+      ...[1, 2, 3, 4, 5, 6].map(live),
+      ...Array.from({ length: 40 }, (_, index) => saved(index + 1)),
+    ],
+  };
+  fixture.transcripts[OWNER_SESSION] = {
+    sessionId: OWNER_SESSION,
+    title: OWNER_TITLE,
+    messages: [{ role: "assistant", text: OWNER_LIVE_MESSAGE }],
+    truncated: true,
+    usage: null,
+  };
+  fixture.tasks = [
+    {
+      ...fixture.tasks[0],
+      taskId: OWNER_TASK,
+      summary: "Fable: long-term design for the Mnemos quiet-hours bug",
+      workingFolder: "/synthetic/harness/luca-agent-network-v1",
+      providerSessionId: "60455e83-provider-session",
+      currentStep: "Editing files",
+      startedAt: "2026-12-03T21:40:00.000Z",
+      updatedAt: at,
+    },
+    {
+      ...finishedTask(fixture),
+      taskId: "fixture-owner-earlier",
+      summary: "An earlier finished task",
+    },
+  ];
+  fixture.results = {
+    [OWNER_TASK]:
+      "The design note is written, with the two open questions at the end.",
+  };
+  fixture.connections = [];
+};
+
+/**
+ * How the owner's session can look at the finish, from the code:
+ * "saved": it stays and turns saved; "dropped": the capped walk or a file
+ * being rewritten leaves it out (targets.rs); "failed": the list read fails
+ * because a file changed while listing; "renewed": its short-lived id is
+ * reissued after the five-minute lease.
+ */
+type OwnerFinish = "saved" | "dropped" | "failed" | "renewed";
+async function finishOwnerTask(page: Page, how: OwnerFinish) {
+  await page.evaluate(
+    ({ how, task, session, final }) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      const record = fixture?.tasks.find((each) => each.taskId === task);
+      if (!fixture || !record) throw new Error("Owner fixture is missing.");
+      const list = fixture.lists.claude_code;
+      const owner = list.sessions.find((each) => each.sessionId === session);
+      const transcript = fixture.transcripts[session];
+      if (transcript)
+        transcript.messages.push({ role: "assistant", text: final });
+      if (owner) {
+        owner.liveState = "saved";
+        owner.routing = "saved_claude";
+        owner.canSend = false;
+        owner.canContinue = true;
+      }
+      if (how === "dropped")
+        list.sessions = list.sessions.filter((each) => each !== owner);
+      if (how === "failed")
+        fixture.catalogueError =
+          "The connected session catalogue changed while listing.";
+      if (how === "renewed" && owner && transcript) {
+        const renewed = `${session}-renewed`;
+        owner.sessionId = renewed;
+        fixture.transcripts[renewed] = { ...transcript, sessionId: renewed };
+        delete fixture.transcripts[session];
+      }
+      const at = new Date(Date.parse(record.updatedAt) + 60_000).toISOString();
+      Object.assign(record, {
+        state: "succeeded",
+        currentStep: null,
+        updatedAt: at,
+        completedAt: at,
+      });
+      window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+        "luca://runtime-task",
+        structuredClone(record),
+      );
+    },
+    {
+      how,
+      task: OWNER_TASK,
+      session: OWNER_SESSION,
+      final: OWNER_FINAL_MESSAGE,
+    },
+  );
+}
+
+async function boot(
+  page: Page,
+  shape?: Shape,
+  afterBridge?: (page: Page) => Promise<void>,
+) {
+  const fixture = createHarnessDashboardFixture();
+  shape?.(fixture);
+  await page.addInitScript(
+    ({ fixture, key }) => {
+      window.__BUZZ_E2E_HARNESS_DASHBOARD__ = fixture;
+      const previous = JSON.parse(localStorage.getItem(key) ?? "{}");
+      localStorage.setItem(
+        key,
+        JSON.stringify({ ...previous, "shell-frame": true }),
+      );
+      // A window in the background runs no animation frames. The gate stands in
+      // for it; motion reads this function once, when it loads.
+      const real = window.requestAnimationFrame.bind(window);
+      const frames = { paused: false };
+      Object.assign(window, { __WP72_FRAMES__: frames });
+      window.requestAnimationFrame = (callback) =>
+        frames.paused ? 0 : real(callback);
+    },
+    { fixture, key: FEATURE_OVERRIDES_STORAGE_KEY },
+  );
+  await installMockBridge(page, {
+    managedAgents: [
+      {
+        pubkey: HARNESS_FIXTURE_LUCA,
+        name: "Luca",
+        personaId: "builtin:fizz",
+        status: "running",
+        channelNames: ["general"],
+      },
+    ],
+  });
+  await afterBridge?.(page);
+  await page.goto("/#/dashboard");
+  await expect(page.getByTestId("home-dashboard")).toBeVisible();
+  await page.evaluate(async (pubkey) => {
+    const runtime = window as typeof window & {
+      __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: (
+        command: string,
+        input: unknown,
+      ) => Promise<unknown>;
+      __BUZZ_E2E_QUERY_CLIENT__?: {
+        invalidateQueries: (input: { queryKey: string[] }) => Promise<void>;
+      };
+    };
+    if (!runtime.__BUZZ_E2E_INVOKE_MOCK_COMMAND__)
+      throw new Error("Mock native bridge is unavailable.");
+    await runtime.__BUZZ_E2E_INVOKE_MOCK_COMMAND__("open_dm", {
+      pubkeys: [pubkey],
+    });
+    await runtime.__BUZZ_E2E_QUERY_CLIENT__?.invalidateQueries({
+      queryKey: ["channels"],
+    });
+  }, HARNESS_FIXTURE_LUCA);
+  const toggle = page.getByRole("button", {
+    name: "Switch to dark appearance",
+    exact: true,
+  });
+  if (await toggle.count()) await toggle.click();
+}
+
+async function openClaudePage(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = "/apps/claude";
+  });
+  const workspace = page.getByTestId("harness-workspace");
+  await expect(workspace).toBeVisible();
+  // Luca's conversation is found: the page can act for it.
+  await expect(
+    workspace.getByText("Luca’s conversation is loading.", { exact: false }),
+  ).toHaveCount(0);
+  return workspace;
+}
+
+function row(page: Page, title: string) {
+  return page
+    .locator(".hws-catalogue")
+    .getByRole("button", { name: new RegExp(title) });
+}
+
+async function commandCount(page: Page, command: string) {
+  return page.evaluate(
+    (wanted) =>
+      (
+        (window as typeof window & { __BUZZ_E2E_COMMANDS__?: string[] })
+          .__BUZZ_E2E_COMMANDS__ ?? []
+      ).filter((entry) => entry === wanted).length,
+    command,
+  );
+}
+
+/** The window goes to the background: hidden, and no animation frames. */
+async function background(page: Page, hidden: boolean) {
+  await page.evaluate((hidden) => {
+    (
+      window as typeof window & { __WP72_FRAMES__: { paused: boolean } }
+    ).__WP72_FRAMES__.paused = true;
+    if (!hidden) return;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => true,
+    });
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+}
+
+/** The app hears of a task's change the way it does from the native side. */
+async function finishTask(
+  page: Page,
+  taskId: string,
+  change: { result: string; dropSessions?: boolean },
+) {
+  await page.evaluate(
+    ({ taskId, change }) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      const task = fixture?.tasks.find(
+        (candidate) => candidate.taskId === taskId,
+      );
+      if (!fixture || !task) throw new Error("Fixture task is missing.");
+      const at = new Date(Date.parse(task.updatedAt) + 60_000).toISOString();
+      Object.assign(task, {
+        state: "succeeded",
+        currentStep: null,
+        providerSessionId: task.providerSessionId ?? "9b2e-provider-session",
+        updatedAt: at,
+        completedAt: at,
+      });
+      fixture.results[taskId] = change.result;
+      if (change.dropSessions) fixture.lists.claude_code.sessions = [];
+      window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.(
+        "luca://runtime-task",
+        structuredClone(task),
+      );
+    },
+    { taskId, change },
+  );
+}
+
+/** Console warnings and errors, kept verbatim for the report. */
+function watchConsole(page: Page, label: string) {
+  const lines: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning" || message.type() === "error")
+      lines.push(`${message.type()}: ${message.text()}`);
+  });
+  page.on("pageerror", (error) => lines.push(`pageerror: ${error.message}`));
+  return () => {
+    for (const line of lines) console.log(`CONSOLE [${label}] ${line}`);
+    console.log(`CONSOLE [${label}] ${lines.length} warnings and errors`);
+    return lines;
+  };
+}
+
+test("the seen state: a finished task with no native row opens its record", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const consoleLines = watchConsole(page, "seen state");
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await expect(row(page, FINISHED_TITLE)).toBeVisible();
+  await row(page, FINISHED_TITLE).click();
+  await expect(row(page, FINISHED_TITLE)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  await expect(workspace.locator(".hws-detail-head")).toContainText(
+    HARNESS_FIXTURE_FOLDER,
+  );
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    /Task completed · finished /,
+  );
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-finished-task-open.png"),
+  });
+  consoleLines();
+  expect(errors).toEqual([]);
+});
+
+test("the selected view is on the page right after the click, with frames stopped", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  await openClaudePage(page);
+  await expect(row(page, FINISHED_TITLE)).toBeVisible();
+  const heading = await page.evaluate(async (title) => {
+    (
+      window as typeof window & { __WP72_FRAMES__: { paused: boolean } }
+    ).__WP72_FRAMES__.paused = true;
+    const button = [
+      ...document.querySelectorAll<HTMLButtonElement>(".hws-session-row"),
+    ].find((each) => each.textContent?.includes(title));
+    if (!button) throw new Error("The finished row is missing.");
+    button.click();
+    // One task later, with no animation frame in between.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return document.querySelector(".hws-detail-head h2")?.textContent ?? null;
+  }, FINISHED_TITLE);
+  expect(heading).toBe(FINISHED_TITLE);
+  // Frames stay stopped: the record is readable without them.
+  await expect(page.locator(".hws-transcript")).toContainText(FINISHED_RESULT);
+  await expect(
+    page.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+});
+
+test("with reduced motion the selected view is there at once", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await boot(page, seenState);
+  await openClaudePage(page);
+  await expect(row(page, FINISHED_TITLE)).toBeVisible();
+  const heading = await page.evaluate(async (title) => {
+    const button = [
+      ...document.querySelectorAll<HTMLButtonElement>(".hws-session-row"),
+    ].find((each) => each.textContent?.includes(title));
+    button?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return document.querySelector(".hws-detail-head h2")?.textContent ?? null;
+  }, FINISHED_TITLE);
+  expect(heading).toBe(FINISHED_TITLE);
+});
+
+test("a running task stays open when it finishes in a background window, with its result", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Check workspace keyboard access";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Reading the focused fixture",
+  );
+  await background(page, true);
+  await finishTask(page, "fixture-claude-working", {
+    result: "Keyboard access checked: every control is reachable.",
+    dropSessions: true,
+  });
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Keyboard access checked",
+  );
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-pane-after-finish.png"),
+  });
+});
+
+test("a native session row for the task can leave the list; the task stays open, frames stopped", async ({
+  page,
+}) => {
+  await boot(page, (fixture) => {
+    const live = fixture.lists.claude_code.sessions[0];
+    if (live) live.latestTaskId = "fixture-claude-working";
+  });
+  const workspace = await openClaudePage(page);
+  const title = "Review native workspace layout";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await background(page, false);
+  await finishTask(page, "fixture-claude-working", {
+    result: "Layout reviewed in the native session.",
+    dropSessions: true,
+  });
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    "Check workspace keyboard access",
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Layout reviewed in the native session.",
+  );
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+});
+
+test("a selected session that leaves the list keeps its title and says so", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Review native workspace layout";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (!fixture) throw new Error("Fixture is missing.");
+    fixture.lists.claude_code.sessions =
+      fixture.lists.claude_code.sessions.filter(
+        (session) => session.selectionKey !== "stable-fixture-claude-live",
+      );
+  });
+  await workspace.getByRole("button", { name: "Refresh sessions" }).click();
+  await expect(row(page, title)).toHaveCount(0);
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-session-detail")).toContainText(
+    "This session is no longer in Claude Code’s list.",
+  );
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+});
+
+test("the connection says only what is known", async ({ page }) => {
+  // Something is wrong and the app knows what.
+  await boot(page, (fixture) => {
+    fixture.connections = [
+      {
+        ...READY_CLAUDE,
+        readiness: "ready",
+        authentication: "required",
+        lastVerifiedAt: null,
+        reason: "Claude Code is signed out on this Mac.",
+      },
+    ];
+  });
+  const workspace = await openClaudePage(page);
+  const heading = workspace.locator(".hws-heading");
+  const banner = workspace.locator(".hws-connection-warning");
+  await expect(heading).toContainText("Connection needs attention");
+  await expect(banner).toContainText(
+    "Claude Code needs attention. Saved sessions stay here.",
+  );
+  await workspace
+    .getByRole("button", { name: "Connection", exact: true })
+    .click();
+  await expect(workspace.locator(".hws-information")).toContainText(
+    "Claude Code is signed out on this Mac.",
+  );
+
+  // Ready: no banner.
+  await page.evaluate((ready) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.connections = [ready];
+  }, READY_CLAUDE);
+  await workspace.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(heading).toContainText("Ready for new tasks");
+  await expect(banner).toHaveCount(0);
+
+  // A failed check after a good one keeps the good one.
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.connections = { error: "runtime discovery failed" };
+  });
+  const before = await commandCount(page, "list_runtime_connection_status");
+  await workspace.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect
+    .poll(() => commandCount(page, "list_runtime_connection_status"))
+    .toBeGreaterThan(before);
+  await expect(heading).toContainText("Ready for new tasks");
+  await expect(banner).toHaveCount(0);
+  // So does an empty one.
+  await page.evaluate(() => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.connections = [];
+  });
+  await workspace.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect
+    .poll(() => commandCount(page, "list_runtime_connection_status"))
+    .toBeGreaterThan(before + 1);
+  await expect(heading).toContainText("Ready for new tasks");
+  await expect(banner).toHaveCount(0);
+});
+
+for (const failure of ["empty", "failed"] as const) {
+  test(`a ${failure} check says the connection was not checked, and Try again checks again`, async ({
+    page,
+  }) => {
+    await boot(page, (fixture) => {
+      seenState(fixture);
+      fixture.connections =
+        failure === "empty" ? [] : { error: "runtime discovery failed" };
+      fixture.api =
+        failure === "empty" ? { connected: false } : { error: "unreadable" };
+    });
+    const workspace = await openClaudePage(page);
+    const heading = workspace.locator(".hws-heading");
+    const banner = workspace.locator(".hws-connection-warning");
+    await expect(heading).toContainText("Connection not checked");
+    await expect(heading).not.toContainText("needs attention");
+    await expect(banner).toContainText(
+      "Couldn’t check Claude Code’s connection. Saved sessions stay here.",
+    );
+    await expect(banner).not.toContainText("needs attention");
+    await workspace
+      .getByRole("button", { name: "Connection", exact: true })
+      .click();
+    await expect(heading).toContainText("Connection not checked");
+    const before = await commandCount(page, "list_runtime_connection_status");
+    await page.evaluate((ready) => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.connections = [ready];
+    }, READY_CLAUDE);
+    await banner
+      .getByRole("button", { name: "Try again", exact: true })
+      .click();
+    await expect
+      .poll(() => commandCount(page, "list_runtime_connection_status"))
+      .toBeGreaterThan(before);
+    await expect(heading).toContainText("Ready for new tasks");
+    await expect(banner).toHaveCount(0);
+  });
+}
+
+test("a page opened while the window is hidden still reads its sessions and status", async ({
+  page,
+}) => {
+  await boot(page, (fixture) => {
+    fixture.tasks = [finishedTask(fixture)];
+    fixture.results = { [FINISHED]: FINISHED_RESULT };
+    fixture.lists.claude_code.sessions = [];
+    // Every answer of the real list carries this note.
+    fixture.lists.claude_code.notice =
+      "Current-profile metadata only; recent saved files do not prove live work.";
+    fixture.connections = [READY_CLAUDE];
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => true,
+    });
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const workspace = await openClaudePage(page);
+  const heading = workspace.locator(".hws-heading");
+  await expect(heading).toContainText("Ready for new tasks");
+  await expect(heading).not.toContainText("needs attention");
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "Current-profile metadata only",
+  );
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "1 session or task receipt",
+  );
+  expect(await commandCount(page, "list_harness_sessions")).toBeGreaterThan(0);
+  expect(await commandCount(page, "get_claude_api_connection")).toBeGreaterThan(
+    0,
+  );
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+});
+
+test("a sessions read that fails says so in the footer", async ({ page }) => {
+  await boot(page, (fixture) => {
+    seenState(fixture);
+    fixture.connections = [READY_CLAUDE];
+    fixture.catalogueError = "The native session list could not be read.";
+  });
+  const workspace = await openClaudePage(page);
+  const foot = workspace.locator(".hws-catalogue-foot");
+  await expect(foot).toContainText("Couldn’t read Claude Code’s sessions.");
+  await expect(foot).not.toContainText("1 sessions");
+  // The task's record does not depend on the native list.
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+});
+
+/** Leave the page for a chat, the way a person does, then come back. */
+async function goToChat(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = "/channels/9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
+  });
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+}
+
+test("a finished record is still open after leaving for a chat and coming back", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await goToChat(page);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  await expect(row(page, FINISHED_TITLE)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+test("a task that finishes while you are in a chat is open, finished, when you come back", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Check workspace keyboard access";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Reading the focused fixture",
+  );
+  await goToChat(page);
+  await finishTask(page, "fixture-claude-working", {
+    result: "Finished while you were reading the chat.",
+  });
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Finished while you were reading the chat.",
+  );
+});
+
+test("back and forward keep the open record", async ({ page }) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await goToChat(page);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await page.goForward();
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+  await page.goBack();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  // A fresh app start opens with nothing selected unless a link names one.
+  await page.evaluate(() => {
+    window.location.hash = "/dashboard";
+  });
+  await page.reload();
+  await expect(page.getByTestId("home-dashboard")).toBeVisible();
+  await page.evaluate(() => {
+    window.location.hash = "/apps/claude";
+  });
+  await expect(workspace).toBeVisible();
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toBeVisible();
+});
+
+test("a real-sized result reads like a message and scrolls inside the pane", async ({
+  page,
+}) => {
+  const consoleLines = watchConsole(page, "long result");
+  await boot(page, (fixture) => {
+    seenState(fixture);
+    fixture.results = { [FINISHED]: HARNESS_FIXTURE_LONG_RESULT };
+  });
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  const transcript = workspace.locator(".hws-transcript");
+  await expect(transcript).toContainText("What was wrong");
+  // Rendered as markdown, the way a message is: no raw markers on the page.
+  await expect(
+    transcript.locator("h2", { hasText: "What was wrong" }),
+  ).toHaveCount(1);
+  await expect(transcript.locator("strong").first()).toContainText(
+    "Quiet hours now hold",
+  );
+  await expect(transcript.locator("pre code")).toContainText("isQuiet");
+  await expect(transcript.locator("ol").last()).toContainText(
+    "should the default choice",
+  );
+  expect(await transcript.innerText()).not.toContain("## ");
+  expect(await transcript.innerText()).not.toContain("**");
+  // It scrolls inside the pane; the page itself does not grow.
+  const sizes = await transcript.evaluate((element) => ({
+    scroll: element.scrollHeight,
+    client: element.clientHeight,
+    overflow: getComputedStyle(element).overflowY,
+    pageScroll: document.documentElement.scrollHeight,
+    pageHeight: window.innerHeight,
+  }));
+  expect(sizes.scroll).toBeGreaterThan(sizes.client);
+  expect(sizes.overflow).toBe("auto");
+  expect(sizes.pageScroll).toBeLessThanOrEqual(sizes.pageHeight);
+  // Nothing is clipped sideways.
+  const clipped = await transcript.evaluate(
+    (element) =>
+      [...element.querySelectorAll<HTMLElement>("p, li, pre, h2, h3")].filter(
+        (each) =>
+          each.getBoundingClientRect().right >
+          element.getBoundingClientRect().right + 1,
+      ).length,
+  );
+  expect(clipped).toBe(0);
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-long-result-top.png"),
+  });
+  await transcript.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const finishedLine = workspace.locator(".hws-work-line");
+  await expect(finishedLine).toBeInViewport();
+  await expect(finishedLine).toContainText(/Task completed · finished /);
+  await expect(
+    transcript.locator("li", { hasText: "keep the saved place" }),
+  ).toBeInViewport();
+  const bottom = workspace.locator(
+    ".hws-session-detail > .hws-detail-inner > .hws-inline-status",
+  );
+  await expect(bottom).toBeInViewport();
+  await page.screenshot({
+    path: test.info().outputPath("wp72-long-result-end.png"),
+  });
+  consoleLines();
+});
+
+test("a finished record with no session says where to continue", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(
+    workspace.getByText(
+      "This record has no session to send to. Open it in Claude Code to continue.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(workspace).not.toContainText(
+    "Sending is unavailable for this selection",
+  );
+});
+
+test("the Connection tab says a failed check in its own row, with Try again", async ({
+  page,
+}) => {
+  await boot(page, (fixture) => {
+    seenState(fixture);
+    fixture.connections = { error: "runtime discovery failed" };
+  });
+  const workspace = await openClaudePage(page);
+  await workspace
+    .getByRole("button", { name: "Connection", exact: true })
+    .click();
+  const information = workspace.locator(".hws-information");
+  // No orphan line floating above the rows.
+  await expect(information.locator(":scope > .hws-inline-status")).toHaveCount(
+    0,
+  );
+  const claudeRow = information
+    .locator(".hws-settings-row")
+    .filter({ hasText: "Claude Code on this Mac" });
+  await expect(claudeRow).toContainText("Couldn’t check this connection.");
+  await expect(claudeRow).toContainText("runtime discovery failed");
+  await expect(claudeRow).not.toContainText("Refresh to try again");
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-connection-not-checked.png"),
+  });
+  const before = await commandCount(page, "list_runtime_connection_status");
+  await page.evaluate((ready) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (fixture) fixture.connections = [ready];
+  }, READY_CLAUDE);
+  await claudeRow
+    .getByRole("button", { name: "Try again", exact: true })
+    .click();
+  await expect
+    .poll(() => commandCount(page, "list_runtime_connection_status"))
+    .toBeGreaterThan(before);
+  await expect(workspace.locator(".hws-heading")).toContainText(
+    "Ready for new tasks",
+  );
+});
+
+async function openOwnerScreen(page: Page) {
+  await boot(page, ownerScreen);
+  const workspace = await openClaudePage(page);
+  await row(page, OWNER_TITLE).click();
+  const detail = workspace.locator(".hws-session-detail");
+  // As on the owner's screen: the live excerpt, the task's step with Stop,
+  // and the composer for this exact session.
+  await expect(detail.locator(".hws-detail-head h2")).toHaveText(OWNER_TITLE);
+  await expect(detail).toContainText(OWNER_LIVE_MESSAGE);
+  await expect(detail).toContainText("This is a bounded excerpt");
+  await expect(detail.locator(".hws-work-line")).toContainText("Editing files");
+  await expect(
+    detail.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeVisible();
+  await expect(detail).toContainText("To this exact session");
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "48 sessions & task receipts · On this Mac · Limited list",
+  );
+  return { workspace, detail };
+}
+
+test("the owner's screen: when the list read fails at the finish, the session he watched stays, in the list and the pane", async ({
+  page,
+}) => {
+  const { workspace, detail } = await openOwnerScreen(page);
+  await finishOwnerTask(page, "failed");
+  await expect(detail.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  // The row he had open is still in the list, still selected.
+  await expect(row(page, OWNER_TITLE)).toHaveAttribute("aria-current", "true");
+  await expect(
+    workspace.locator(".hws-catalogue .hws-session-row"),
+  ).toHaveCount(48);
+  await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
+    "Couldn’t read Claude Code’s sessions.",
+  );
+  // The pane is still that session, now with its final message.
+  await expect(detail.locator(".hws-detail-head h2")).toHaveText(OWNER_TITLE);
+  await expect(detail).toContainText(OWNER_FINAL_MESSAGE);
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toHaveCount(0);
+  // The waiting composer stays, disabled, and the pane's own line under it
+  // says why it waits.
+  const composer = detail.getByTestId("message-composer");
+  await expect(composer).toBeVisible();
+  await expect(composer.locator("[contenteditable='false']")).toHaveCount(1);
+  const note = detail.locator(".hws-composer-note");
+  await expect(note).toHaveText(
+    "Can’t send until Claude Code’s sessions are read again.",
+  );
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: test.info().outputPath("wp72-owner-pane-after-finish.png"),
+  });
+  // The next good read brings it back by itself.
+  await page.evaluate((session) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    if (!fixture) throw new Error("Fixture is missing.");
+    fixture.catalogueError = undefined;
+    const owner = fixture.lists.claude_code.sessions.find(
+      (each) => each.sessionId === session,
+    );
+    if (owner)
+      Object.assign(owner, {
+        liveState: "live",
+        routing: "claude_live",
+        canSend: true,
+        canContinue: false,
+      });
+  }, OWNER_SESSION);
+  await workspace.getByRole("button", { name: "Refresh sessions" }).click();
+  await expect(note).toHaveText(
+    "Follow-ups stay in this session. Native approvals and stopping remain in Claude Code.",
+  );
+  await expect(composer.locator("[contenteditable='true']")).toHaveCount(1);
+});
+
+for (const how of ["saved", "renewed", "dropped"] as const) {
+  test(`the owner's screen: the work stays open when the session is ${how} at the finish`, async ({
+    page,
+  }) => {
+    const { workspace, detail } = await openOwnerScreen(page);
+    await finishOwnerTask(page, how);
+    await expect(detail.locator(".hws-work-line")).toContainText(
+      "Task completed",
+    );
+    if (how === "dropped") {
+      // Nothing existing can read one session outside the latest list, so
+      // the selection is handed to the task's record, with its result.
+      await expect(detail.locator(".hws-detail-head h2")).toHaveText(
+        "Fable: long-term design for the Mnemos quiet-hours bug",
+      );
+      await expect(detail).toContainText(
+        "The design note is written, with the two open questions at the end.",
+      );
+    } else {
+      await expect(detail.locator(".hws-detail-head h2")).toHaveText(
+        OWNER_TITLE,
+      );
+      await expect(detail).toContainText(OWNER_FINAL_MESSAGE);
+    }
+    await expect(
+      workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+    ).toHaveCount(0);
+  });
+}
+
+/** Leave for a chat and come back, both through the rail. */
+async function awayThroughTheRail(page: Page, whileAway?: () => Promise<void>) {
+  await page.getByTestId("rail-message-luca").click();
+  await expect(page.getByTestId("harness-workspace")).toHaveCount(0);
+  await whileAway?.();
+  await page
+    .getByTestId("rail-home-app:claude")
+    .getByRole("button", { name: /^Claude Code/ })
+    .click();
+  await expect(page.getByTestId("harness-workspace")).toBeVisible();
+}
+
+test("through the rail: a finished record is open again when you come back", async ({
+  page,
+}) => {
+  await boot(page, seenState);
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  await awayThroughTheRail(page);
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    FINISHED_RESULT,
+  );
+  // The address names it again.
+  await expect.poll(() => page.url()).toContain(`task=${FINISHED}`);
+});
+
+test("through the rail: a task that finished while you were away is open, finished", async ({
+  page,
+}) => {
+  await boot(page);
+  const workspace = await openClaudePage(page);
+  const title = "Check workspace keyboard access";
+  await row(page, title).click();
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Reading the focused fixture",
+  );
+  await awayThroughTheRail(page, () =>
+    finishTask(page, "fixture-claude-working", {
+      result: "Finished while you were in Luca’s chat.",
+    }),
+  );
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
+  await expect(workspace.locator(".hws-work-line")).toContainText(
+    "Task completed",
+  );
+  await expect(workspace.locator(".hws-transcript")).toContainText(
+    "Finished while you were in Luca’s chat.",
+  );
+});
+
+test("through the rail: after a community switch nothing is restored", async ({
+  page,
+}) => {
+  // A second community beside the mock's own, added after the bridge's seed
+  // (which writes the list), with every write of the active one recorded.
+  await boot(page, seenState, (target) =>
+    target.addInitScript(() => {
+      const list = JSON.parse(
+        localStorage.getItem("buzz-communities") ?? "[]",
+      ) as Array<{ id: string; pubkey?: string }>;
+      if (!list.some((each) => each.id === "wp72-other"))
+        list.push({
+          id: "wp72-other",
+          name: "Other",
+          relayUrl: "ws://localhost:3001",
+          addedAt: "2026-12-03T00:00:00.000Z",
+          pubkey: list[0]?.pubkey,
+        } as { id: string; pubkey?: string });
+      localStorage.setItem("buzz-communities", JSON.stringify(list));
+      const writes: string[] = [];
+      Object.assign(window, { __WP72_ACTIVE_WRITES__: writes });
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === "buzz-active-community-id") writes.push(value);
+        return setItem.call(this, key, value);
+      };
+      // Luca's personal-home gate sends the app straight back home after any
+      // switch. The home follows the active community here (the same seam as
+      // the avatar spec), so the switch lands and the community remounts.
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key: string) {
+        return getItem.call(
+          this,
+          key === "luca-personal-home-tenancy.v1"
+            ? "buzz-active-community-id"
+            : key,
+        );
+      };
+    }),
+  );
+  const home = await page.evaluate(() =>
+    localStorage.getItem("buzz-active-community-id"),
+  );
+  if (!home) throw new Error("The seeded community is missing.");
+  const active = () =>
+    page.evaluate(() => localStorage.getItem("buzz-active-community-id"));
+  const workspace = await openClaudePage(page);
+  await row(page, FINISHED_TITLE).click();
+  await expect(workspace.locator(".hws-detail-head h2")).toHaveText(
+    FINISHED_TITLE,
+  );
+  // Switch away through the avatar's menu, let it land, then switch back.
+  const gate = page.getByTestId("community-switch-gate");
+  await page.getByTestId("shell-profile-avatar-button").click();
+  await page.getByTestId("shell-community-switch-wp72-other").click();
+  await expect.poll(active).toBe("wp72-other");
+  await expect(gate).toHaveCount(0, { timeout: 15_000 });
+  await page.getByTestId("shell-profile-avatar-button").click();
+  await page.getByTestId(`shell-community-switch-${home}`).click();
+  await expect.poll(active).toBe(home);
+  await expect(gate).toHaveCount(0, { timeout: 15_000 });
+  expect(
+    await page.evaluate(
+      () =>
+        (window as typeof window & { __WP72_ACTIVE_WRITES__?: string[] })
+          .__WP72_ACTIVE_WRITES__,
+    ),
+  ).toEqual(["wp72-other", home]);
+  // Back home, away from the page, then in through the rail.
+  await page.evaluate(() => {
+    window.location.hash = "/dashboard";
+  });
+  await expect(workspace).toHaveCount(0);
+  await page
+    .getByTestId("rail-home-app:claude")
+    .getByRole("button", { name: /^Claude Code/ })
+    .click();
+  await expect(workspace).toBeVisible();
+  await expect(
+    workspace.getByRole("heading", { name: "Your Claude Code workspace" }),
+  ).toBeVisible();
+  await expect(page).not.toHaveURL(/task=/);
+  await expect(row(page, FINISHED_TITLE)).not.toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
