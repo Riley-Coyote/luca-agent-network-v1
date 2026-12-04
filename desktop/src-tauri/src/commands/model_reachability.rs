@@ -41,8 +41,16 @@ const ANTHROPIC_HOST: &str = "api.anthropic.com";
 const HTTPS_PORT: u16 = 443;
 /// The provider's plain name, said only for Anthropic's own address.
 const CLAUDE_PROVIDER: &str = "Claude";
-/// A launcher with any of these routes its traffic elsewhere first.
-const PROXY_KEYS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+/// A launcher with any of these routes its traffic elsewhere first. The plain
+/// HTTP keys count too: the runtime falls back to them for secure traffic.
+const PROXY_KEYS: [&str; 6] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 /// Claude Code sends its requests to a cloud provider's endpoint instead.
 const CLOUD_PROVIDER_KEYS: [&str; 3] = [
     "CLAUDE_CODE_USE_BEDROCK",
@@ -202,11 +210,39 @@ async fn probe_address(host: &str, port: u16, limit: Duration) -> ModelReachabil
     if resolved.is_empty() {
         return ModelReachabilityStatus::Unreachable;
     }
-    match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&resolved[..])).await {
-        Ok(Ok(stream)) => {
-            drop(stream);
-            ModelReachabilityStatus::Reachable
+    connect_any(&resolved, limit, |address| async move {
+        tokio::net::TcpStream::connect(address).await.map(drop)
+    })
+    .await
+}
+
+/// Open a connection to one of `addresses` within `limit`, trying them all at
+/// once: the first that connects answers `reachable`, so an address that
+/// silently drops cannot use up the limit while another would answer.
+/// `unreachable` only when none connects in time.
+async fn connect_any<C, F>(
+    addresses: &[std::net::SocketAddr],
+    limit: Duration,
+    connect: C,
+) -> ModelReachabilityStatus
+where
+    C: Fn(std::net::SocketAddr) -> F,
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
+    let attempt = async {
+        let mut attempts = addresses
+            .iter()
+            .map(|address| connect(*address))
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        while let Some(result) = futures_util::StreamExt::next(&mut attempts).await {
+            if result.is_ok() {
+                return true;
+            }
         }
+        false
+    };
+    match tokio::time::timeout(limit, attempt).await {
+        Ok(true) => ModelReachabilityStatus::Reachable,
         _ => ModelReachabilityStatus::Unreachable,
     }
 }
@@ -396,6 +432,74 @@ mod tests {
             model_address(Some("claude"), true, false, env_of(&[])),
             None
         );
+    }
+
+    /// A connector for addresses that never touch the network: port 1 never
+    /// answers (a silently dropping address), port 2 answers after 50 ms, and
+    /// port 3 refuses at once.
+    fn fake_connect(
+        address: std::net::SocketAddr,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
+        Box::pin(async move {
+            match address.port() {
+                1 => std::future::pending().await,
+                2 => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(())
+                }
+                _ => Err(std::io::ErrorKind::ConnectionRefused.into()),
+            }
+        })
+    }
+
+    fn at(port: u16) -> std::net::SocketAddr {
+        std::net::SocketAddr::from(([192, 0, 2, 1], port))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_address_beside_an_answering_one_is_reachable_well_inside_the_limit() {
+        let started = tokio::time::Instant::now();
+        let status = connect_any(&[at(1), at(2)], STEP_LIMIT, fake_connect).await;
+        assert_eq!(status, ModelReachabilityStatus::Reachable);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "answered after {:?}, not at the answering address's pace",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_silent_addresses_are_unreachable_at_the_limit() {
+        let started = tokio::time::Instant::now();
+        let status = connect_any(&[at(1), at(1)], STEP_LIMIT, fake_connect).await;
+        assert_eq!(status, ModelReachabilityStatus::Unreachable);
+        assert_eq!(started.elapsed(), STEP_LIMIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusing_addresses_answer_unreachable_without_waiting() {
+        let started = tokio::time::Instant::now();
+        let status = connect_any(&[at(3), at(3)], STEP_LIMIT, fake_connect).await;
+        assert_eq!(status, ModelReachabilityStatus::Unreachable);
+        assert!(started.elapsed() < STEP_LIMIT);
+        let status = connect_any(&[at(3), at(2)], STEP_LIMIT, fake_connect).await;
+        assert_eq!(status, ModelReachabilityStatus::Reachable);
+    }
+
+    #[test]
+    fn a_plain_http_proxy_makes_it_unknown_too() {
+        for key in ["HTTP_PROXY", "http_proxy"] {
+            assert_eq!(
+                model_address(
+                    Some("claude"),
+                    false,
+                    false,
+                    env_of(&[(key, "http://proxy.example.test:3128")])
+                ),
+                None,
+                "{key}"
+            );
+        }
     }
 
     #[test]

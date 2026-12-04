@@ -29,20 +29,26 @@ const CHANNEL_ID = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
 const PRESENTATION_EVENT = "luca://managed-presentation";
 const CHECK = "probe_model_reachability";
 const CLAUDE = TEST_IDENTITIES.alice.pubkey;
+/** A second Claude-family resident, for the two-resident case. */
+const SECOND_CLAUDE = TEST_IDENTITIES.charlie.pubkey;
+/** A Codex resident: its address is never known, so it is never named. */
+const CODEX = TEST_IDENTITIES.bob.pubkey;
 const T0 = new Date("2026-12-03T22:00:00.000Z");
 const STILLS =
   process.env.WP73_STILLS ??
-  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73c";
+  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73d";
 
 const CANT_REACH = "Can’t reach Claude · Still trying";
 const THINKING = "Thinking";
 const WRITING = "Writing";
 const COULDNT_REACH = "Couldn’t reach Claude · Check your connection";
+const CANT_REACH_UNNAMED = "Can’t reach the model · Still trying";
 
 type Mode = "reachable" | "unreachable" | "unknown" | "hang" | "throw";
 
 type Turn = {
   page: Page;
+  resident: string;
   receiptId: string;
   sequence: number;
   /** Desktop clock at the turn's last frame that was not liveness: where
@@ -57,11 +63,26 @@ function desktopNow(page: Page) {
   return page.evaluate(() => Date.now());
 }
 
-async function open(page: Page, errors: string[]) {
+type Resident = { pubkey: string; name: string; agentCommand: string };
+const CLAUDE_CODE: Resident = {
+  pubkey: CLAUDE,
+  name: "Claude Code",
+  agentCommand: "claude-agent-acp",
+};
+
+async function open(
+  page: Page,
+  errors: string[],
+  residents: Resident[] = [CLAUDE_CODE],
+) {
   page.on("pageerror", (error) => errors.push(`pageerror ${error.message}`));
   page.on("console", (message) => {
     // The headless GPU's own driver notes are the browser's, not the app's.
     if (message.text().includes("GL Driver Message")) return;
+    // The composer's editor warns this once with two residents in the room;
+    // it did before this round's change too, and it is not this package's.
+    if (message.text().startsWith("ProseMirror expects the CSS white-space"))
+      return;
     if (message.type() === "error" || message.type() === "warning")
       errors.push(`${message.type()} ${message.text().slice(0, 300)}`);
   });
@@ -75,14 +96,13 @@ async function open(page: Page, errors: string[]) {
     },
   );
   await installMockBridge(page, {
-    managedAgents: [
-      {
-        channelNames: ["general"],
-        name: "Claude Code",
-        pubkey: CLAUDE,
-        status: "running",
-      },
-    ],
+    managedAgents: residents.map((resident) => ({
+      agentCommand: resident.agentCommand,
+      channelNames: ["general"],
+      name: resident.name,
+      pubkey: resident.pubkey,
+      status: "running" as const,
+    })),
   });
   await page.clock.install({ time: T0 });
   await page.goto(`/#/channels/${CHANNEL_ID}`);
@@ -91,14 +111,24 @@ async function open(page: Page, errors: string[]) {
   });
 }
 
-async function setCheck(page: Page, mode: Mode) {
-  await page.evaluate((next) => {
-    (
-      window as Window & {
-        __BUZZ_E2E_SET_MODEL_REACHABILITY__?: (mode: string) => void;
-      }
-    ).__BUZZ_E2E_SET_MODEL_REACHABILITY__?.(next);
-  }, mode);
+async function setCheck(
+  page: Page,
+  mode: Mode,
+  options: { residentPubkey?: string; named?: boolean } = {},
+) {
+  await page.evaluate(
+    ({ next, options }) => {
+      (
+        window as Window & {
+          __BUZZ_E2E_SET_MODEL_REACHABILITY__?: (
+            mode: string,
+            options: object,
+          ) => void;
+        }
+      ).__BUZZ_E2E_SET_MODEL_REACHABILITY__?.(next, options);
+    },
+    { next: mode, options },
+  );
 }
 
 async function checkCalls(page: Page) {
@@ -124,7 +154,7 @@ async function emit(turn: Turn, kind: string, extra: object = {}) {
       frame: {
         protocol: "luca.managed.presentation.v1",
         kind,
-        resident_pubkey: CLAUDE,
+        resident_pubkey: turn.resident,
         conversation_id: CHANNEL_ID,
         turn_id: "wp73-turn",
         dispatch_receipt_id: turn.receiptId,
@@ -151,13 +181,15 @@ async function settle(page: Page) {
 /** Silence: a liveness frame every ten seconds and nothing else. Each step
  *  lands on an exact second after the last real frame, whatever the settling
  *  between steps cost, so "15 s of silence" is exactly that. */
-async function silence(turn: Turn, ms: number) {
+async function silence(turn: Turn, ms: number, alongside: Turn[] = []) {
   for (let step = 0; step < ms; step += 1_000) {
     turn.at += 1_000;
     const lag = turn.quietSince + turn.at - (await desktopNow(turn.page));
     if (lag > 0) await turn.page.clock.fastForward(lag);
-    if (turn.at % 10_000 === 0) await emit(turn, "liveness");
-    else await settle(turn.page);
+    if (turn.at % 10_000 === 0) {
+      await emit(turn, "liveness");
+      for (const other of alongside) await emit(other, "liveness");
+    } else await settle(turn.page);
   }
 }
 
@@ -172,10 +204,15 @@ async function publishTrace(
       const mock = window.__BUZZ_E2E__?.mock;
       if (!mock) throw new Error("Mock native configuration is unavailable.");
       const now = Date.now();
-      const previous = mock.activityTraces?.find(
-        (trace) => trace.dispatchReceiptId === dispatchReceiptId,
-      );
+      const mine = (trace: {
+        dispatchReceiptId: string;
+        residentPubkey: string;
+      }) =>
+        trace.dispatchReceiptId === dispatchReceiptId &&
+        trace.residentPubkey === residentPubkey;
+      const previous = mock.activityTraces?.find(mine);
       mock.activityTraces = [
+        ...(mock.activityTraces ?? []).filter((trace) => !mine(trace)),
         {
           conversationId,
           residentPubkey,
@@ -197,7 +234,7 @@ async function publishTrace(
     },
     {
       conversationId: CHANNEL_ID,
-      residentPubkey: CLAUDE,
+      residentPubkey: turn.resident,
       dispatchReceiptId: turn.receiptId,
       traceStatus: status,
     },
@@ -208,7 +245,10 @@ async function publishTrace(
 async function startTurn(
   page: Page,
   content: string,
-  { trace = true }: { trace?: boolean } = {},
+  {
+    trace = true,
+    resident = CLAUDE,
+  }: { trace?: boolean; resident?: string } = {},
 ): Promise<Turn> {
   await page.getByTestId("message-input").fill(content);
   await page.getByTestId("send-message").click();
@@ -219,10 +259,29 @@ async function startTurn(
   await expect(owner).toBeVisible();
   const receiptId = await owner.getAttribute("data-message-id");
   if (!receiptId) throw new Error("Expected an owner event ID.");
-  const turn = { page, receiptId, sequence: 0, quietSince: 0, at: 0, trace };
+  const turn = {
+    page,
+    resident,
+    receiptId,
+    sequence: 0,
+    quietSince: 0,
+    at: 0,
+    trace,
+  };
   await emit(turn, "turn_started");
   if (trace) await publishTrace(turn);
-  await expect(rowWord(page)).toHaveText(trace ? THINKING : "thinking");
+  await expect(rowWord(page, resident)).toHaveText(
+    trace ? THINKING : "thinking",
+  );
+  return turn;
+}
+
+/** A second resident answering the same message. */
+async function joinTurn(first: Turn, resident: string): Promise<Turn> {
+  const turn = { ...first, resident, sequence: 0, quietSince: 0, at: 0 };
+  await emit(turn, "turn_started");
+  if (turn.trace) await publishTrace(turn);
+  await expect(rowWord(first.page, resident)).toHaveText(THINKING);
   return turn;
 }
 
@@ -232,20 +291,29 @@ async function fail(turn: Turn) {
   if (turn.trace) await publishTrace(turn, "failed");
 }
 
-function responseRow(page: Page) {
-  return page.locator("[data-managed-response-ui-key]").last();
+function responseRow(page: Page, resident = CLAUDE) {
+  // A live row is keyed `managed:<pubkey>:<receipt>`, or, before it has
+  // text, `pending-reply:<pubkey>`.
+  const key = resident.toLowerCase();
+  return page
+    .locator(
+      `[data-managed-response-ui-key^="managed:${key}:"], [data-managed-response-ui-key="pending-reply:${key}"]`,
+    )
+    .last();
 }
 /** The row's live words: the trace header's phrase, or (with no trace) the
  *  header word beside the name. */
-function rowWord(page: Page) {
-  return responseRow(page).locator(
+function rowWord(page: Page, resident = CLAUDE) {
+  return responseRow(page, resident).locator(
     '[data-activity-status], [data-testid="resident-activity-word"]',
   );
 }
 
 /** Whether the row's mark is moving: the trace's sandpile, two frames apart. */
-async function markMoving(page: Page) {
-  const canvas = responseRow(page).locator("canvas[data-sandpile-activity]");
+async function markMoving(page: Page, resident = CLAUDE) {
+  const canvas = responseRow(page, resident).locator(
+    "canvas[data-sandpile-activity]",
+  );
   const before = await canvas.evaluate((node) =>
     (node as HTMLCanvasElement).toDataURL(),
   );
@@ -255,8 +323,8 @@ async function markMoving(page: Page) {
   );
   return before !== after;
 }
-function statusLine(page: Page) {
-  return responseRow(page).getByTestId("managed-response-status");
+function statusLine(page: Page, resident = CLAUDE) {
+  return responseRow(page, resident).getByTestId("managed-response-status");
 }
 function shelfLine(page: Page): Locator {
   return page
@@ -466,7 +534,10 @@ async function tabsToRetry(page: Page) {
   return -1;
 }
 
-let retryTabsToday = -1;
+/** Shift+Tab presses from the message box to a failed resident's Retry, as
+ *  measured on this build for a failure that never said can't-reach. Each
+ *  test checks it for itself. */
+const RETRY_TABS = 3;
 
 test("a failure with no can't-reach before it reads as today", async ({
   page,
@@ -481,8 +552,7 @@ test("a failure with no can't-reach before it reads as today", async ({
   await expect(
     page.getByRole("button", { name: "Retry Claude Code" }),
   ).toBeVisible();
-  retryTabsToday = await tabsToRetry(page);
-  expect(retryTabsToday).toBeGreaterThan(0);
+  expect(await tabsToRetry(page)).toBe(RETRY_TABS);
   expect(errors).toEqual([]);
 });
 
@@ -503,7 +573,7 @@ test("the ending is honest: a failure after can't-reach says so, with Retry", as
   await expect(retry).toBeVisible();
   await still(page, "04-failed-couldnt-reach-retry");
   // Retry is as far from the message box by keyboard as it is today.
-  expect(await tabsToRetry(page)).toBe(retryTabsToday);
+  expect(await tabsToRetry(page)).toBe(RETRY_TABS);
   await silence(turn, 30_000);
   expect(await checkCalls(page)).toBe(2);
   expect(errors).toEqual([]);
@@ -616,7 +686,8 @@ test("announced once, politely; the mark rests under reduced motion as well", as
   await expect(rowWord(page)).toHaveText(CANT_REACH);
   await silence(turn, 10_000);
   const announced = await announcements(page);
-  expect(announced.length).toBeGreaterThan(0);
+  // Exactly one announcement: the words, said once.
+  expect(announced).toEqual([`polite|activity-status|${CANT_REACH}`]);
   // One region speaks — the row's own live phrase — and it speaks politely.
   expect([...new Set(announced.map((line) => line.split("|")[1]))]).toEqual([
     "activity-status",
@@ -674,5 +745,118 @@ test("without a native trace: the header word says it, its cells rest, and it cl
   await silence(turn, 15_000);
   await expect(statusLine(page)).toHaveCount(0);
   await expect(shelfLine(page)).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("an answer without the provider's name says “the model”", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  await open(page, errors);
+  await setCheck(page, "unreachable", { named: false });
+  const turn = await startTurn(page, "Ask the gateway.");
+  await silence(turn, 20_000);
+  await expect(rowWord(page)).toHaveText(CANT_REACH_UNNAMED);
+  await saidOnce(page, "reach");
+  await fail(turn);
+  await expect(shelfLine(page)).toHaveText(
+    "Couldn’t reach the model · Check your connection",
+  );
+  expect(errors).toEqual([]);
+});
+
+test("a silent Codex resident stays as it was: its address is never known", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  await open(page, errors, [
+    { pubkey: CODEX, name: "Codex", agentCommand: "codex-acp" },
+  ]);
+  await setCheck(page, "unreachable");
+  const turn = await startTurn(page, "Codex, look at this.", {
+    resident: CODEX,
+  });
+  await silence(turn, 60_000);
+  expect(await checkCalls(page)).toBeGreaterThan(0);
+  await expect(rowWord(page, CODEX)).toHaveText(THINKING);
+  await expect(statusLine(page, CODEX)).toHaveCount(0);
+  expect(await timesShown(page, "reach")).toBe(0);
+  expect(await markMoving(page, CODEX)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("two residents, only one unreachable: only that one changes", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  await open(page, errors, [
+    CLAUDE_CODE,
+    {
+      pubkey: SECOND_CLAUDE,
+      name: "Claude Writer",
+      agentCommand: "claude-agent-acp",
+    },
+  ]);
+  await setCheck(page, "reachable");
+  await setCheck(page, "unreachable", { residentPubkey: CLAUDE });
+  const first = await startTurn(page, "Both of you, please.");
+  const second = await joinTurn(first, SECOND_CLAUDE);
+  await silence(first, 20_000, [second]);
+  await expect(rowWord(page, CLAUDE)).toHaveText(CANT_REACH);
+  await expect(rowWord(page, SECOND_CLAUDE)).toHaveText(THINKING);
+  expect(await timesShown(page, "reach")).toBe(1);
+  expect(await markMoving(page, SECOND_CLAUDE)).toBe(true);
+  expect(await markMoving(page, CLAUDE)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test("Stop takes over: the words go at once and no more checks run", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  await open(page, errors);
+  await setCheck(page, "unreachable");
+  const turn = await startTurn(page, "Stop if it hangs.");
+  await silence(turn, 20_000);
+  await expect(rowWord(page)).toHaveText(CANT_REACH);
+  const callsAtStop = await checkCalls(page);
+  // Hold the cancel in flight, as a runtime that has not confirmed yet does.
+  await page.evaluate(() => {
+    const host = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args?: unknown) => Promise<unknown>;
+      };
+    };
+    const original = host.__TAURI_INTERNALS__.invoke.bind(
+      host.__TAURI_INTERNALS__,
+    );
+    host.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === "cancel_managed_turn") return new Promise(() => {});
+      return original(command, args);
+    };
+  });
+
+  await responseRow(page)
+    .getByRole("button", { name: /^Stop / })
+    .click();
+  await settle(page);
+  // What a stopping row shows on the release: Stopping, its own phase, and
+  // nothing about the model.
+  await expect(
+    responseRow(page).getByRole("button", { name: /^Stopping / }),
+  ).toBeVisible();
+  await expect(rowWord(page)).toHaveText(THINKING);
+  expect(await timesShown(page, "reach")).toBe(0);
+  await expect(statusLine(page)).toHaveCount(0);
+  await expect(
+    responseRow(page).locator('[data-activity-waiting="model"]'),
+  ).toHaveCount(0);
+  await still(page, "05-a-moment-after-stop");
+
+  // The runtime has not confirmed yet and liveness still arrives; the desktop
+  // has stood down all the same.
+  await silence(turn, 40_000);
+  expect(await checkCalls(page)).toBe(callsAtStop);
+  expect(await timesShown(page, "reach")).toBe(0);
   expect(errors).toEqual([]);
 });

@@ -909,6 +909,18 @@ export function cancelManagedPresentation(
   return next;
 }
 
+/**
+ * The owner pressed Stop on this turn (WP-73). Stop takes over from the
+ * desktop's own check: no more tests run for the turn, and the can't-reach
+ * words go at once, so the row reads as any stopping row does.
+ */
+export function standDownManagedModelReachability(uiKey: string): void {
+  reachability.forget(uiKey);
+  const current = turns.get(uiKey);
+  if (!current?.modelUnreachable) return;
+  stageTurnPublication({ ...current, modelUnreachable: null });
+}
+
 export async function ensureManagedPresentationListener(): Promise<void> {
   if (unlisten || listenerPromise) return listenerPromise ?? Promise.resolve();
   listenerPromise = listen<RawManagedPresentationFrame>(

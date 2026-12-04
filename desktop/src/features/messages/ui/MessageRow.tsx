@@ -634,8 +634,13 @@ export const MessageRow = React.memo(
     // WP-73 · the desktop's own check: while a silent turn's model can't be
     // reached from this Mac, the live words say so (one copy source), the
     // busy mark rests, and the phase comes back the moment it clears.
+    // Once the owner presses Stop, Stop speaks for the row and this goes.
+    const stopPressed = Boolean(
+      residentStop && message.pubkey && residentStop.isStopping(message.pubkey),
+    );
     const modelUnreachableCopy =
       message.managedPresentation?.modelUnreachable &&
+      !stopPressed &&
       (managedPhase === "thinking" ||
         managedPhase === "working" ||
         managedPhase === "writing")

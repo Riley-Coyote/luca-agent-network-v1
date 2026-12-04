@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { cancelActiveAgentTurn } from "@/features/agents/activeAgentTurnsStore";
 import {
   cancelManagedPresentation,
+  standDownManagedModelReachability,
   getManagedPresentationTurn,
 } from "@/features/messages/managedPresentationStore";
 import type { ManagedResidentActivity } from "@/features/messages/managedPresentationTypes";
@@ -155,6 +156,12 @@ export function useResidentStopControl({
       if (!request) return;
       const { targets } = request;
       for (const key of targets) clearTimer(key);
+      // Stop takes over from the desktop's own model check (WP-73): from
+      // this moment the row says only that it is stopping.
+      for (const key of targets) {
+        const uiKey = presentationActivity.get(key)?.uiKey;
+        if (uiKey) standDownManagedModelReachability(uiKey);
+      }
       publish();
 
       let cancellable: CancellableManagedTurn[] = [];
