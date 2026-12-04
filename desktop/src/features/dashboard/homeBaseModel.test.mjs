@@ -165,7 +165,9 @@ const session = (fields) => ({
   reason: null,
   routing: "saved_claude",
   sessionId: `opaque-${fields.selectionKey}`,
+  // A session its app gave no title keeps the list's made-up label.
   title: "Claude Code session 1a2b3c4d",
+  titled: false,
   workspace: "app",
   workingFolder: "/work/app",
   ...fields,
@@ -235,7 +237,7 @@ describe("homeBasePlaces", () => {
     );
   });
 
-  it("names a session by its folder alone: no title is known to be its own", () => {
+  it("names a session with no title of its own by its folder", () => {
     // Changed a moment apart, in the same second and the next: nothing of
     // one session ever names another.
     const places = homeBasePlaces({
@@ -259,11 +261,66 @@ describe("homeBasePlaces", () => {
       },
     });
     assert.deepEqual(
-      places.map((place) => [place.folder, "title" in place]),
+      places.map((place) => [place.name, place.folder, "title" in place]),
       [
-        ["beta", false],
-        ["alpha", false],
+        ["beta", "beta", false],
+        ["alpha", "alpha", false],
       ],
+    );
+  });
+
+  it("names a session by the title its own app gave it", () => {
+    const places = homeBasePlaces({
+      conversations: [],
+      sessions: {
+        claude_code: [
+          session({
+            selectionKey: "renamed",
+            title: "Fix the landing page",
+            titled: true,
+            updatedAt: "2026-11-28T12:00:00Z",
+          }),
+        ],
+        codex: [
+          session({
+            selectionKey: "plain",
+            updatedAt: "2026-11-28T11:00:00Z",
+            workingFolder: "/b",
+            workspace: "b",
+          }),
+        ],
+      },
+    });
+    assert.deepEqual(
+      places.map((place) => [place.name, place.folder]),
+      [
+        ["Fix the landing page", "app"],
+        ["b", "b"],
+      ],
+    );
+  });
+
+  it("leaves a program's one-shot runs out", () => {
+    const places = homeBasePlaces({
+      conversations: [],
+      sessions: {
+        codex: [
+          session({
+            automated: true,
+            selectionKey: "bot",
+            title: "Draft a post",
+            titled: true,
+            updatedAt: "2026-11-28T13:00:00Z",
+            workingFolder: "/bot",
+            workspace: "bot",
+          }),
+          session({ selectionKey: "mine", updatedAt: "2026-11-28T12:00:00Z" }),
+        ],
+      },
+    });
+    assert.deepEqual(
+      places.map((place) => [place.name, place.session.selectionKey]),
+      [["app", "mine"]],
     );
   });
 
@@ -275,6 +332,7 @@ describe("homeBasePlaces", () => {
       }),
       session({
         selectionKey: "harness-identity-7e",
+        // Untitled: the list's made-up label is an id, never drawn.
         title: "Codex session 9ab62e3b",
         updatedAt: "2026-11-28T11:00:00Z",
         workingFolder: "/b",
@@ -285,7 +343,7 @@ describe("homeBasePlaces", () => {
       conversations: [],
       sessions: { claude_code: listed },
     });
-    const drawn = places.map((place) => place.folder);
+    const drawn = places.map((place) => place.name);
     for (const each of listed)
       for (const id of [each.sessionId, each.selectionKey, each.title])
         assert.ok(!drawn.some((words) => words.includes(id)), id);

@@ -203,12 +203,14 @@ fn scrub_resident_environment(command: &mut Command) {
     }
 }
 
-async fn bounded_control(command: Command) -> Result<(bool, String), String> {
-    bounded_control_input(command, None, CONTROL_TIMEOUT, None, None).await
+async fn bounded_control(command: Command, app_name: &str) -> Result<(bool, String), String> {
+    bounded_control_input(command, app_name, None, CONTROL_TIMEOUT, None, None).await
 }
 
+/// `app_name` is the app the command goes to, as its errors name it.
 async fn bounded_control_input(
     mut command: Command,
+    app_name: &str,
     input: Option<Vec<u8>>,
     timeout: Duration,
     scope: Option<(&AppHandle, &RuntimeTaskProjectionV1)>,
@@ -237,7 +239,7 @@ async fn bounded_control_input(
     }?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         stop_control_child(&mut child).await;
-        return Err("Native Codex control output is unavailable.".into());
+        return Err(format!("Native {app_name} control output is unavailable."));
     };
     let operation = async {
         if let Some(input) = input {
@@ -270,16 +272,18 @@ async fn bounded_control_input(
             Ok::<_, std::io::Error>(bytes)
         };
         let (out, err) = tokio::try_join!(stdout, stderr)
-            .map_err(|_| "Native Codex control output was lost.".to_owned())?;
+            .map_err(|_| format!("Native {app_name} control output was lost."))?;
         if out.len() > CONTROL_OUTPUT_BYTES || err.len() > CONTROL_OUTPUT_BYTES {
-            return Err("Native Codex control output exceeded its bound.".into());
+            return Err(format!(
+                "Native {app_name} control output exceeded its bound."
+            ));
         }
         let status = child
             .wait()
             .await
-            .map_err(|_| "Native Codex control acknowledgement was lost.".to_owned())?;
+            .map_err(|_| format!("Native {app_name} control acknowledgement was lost."))?;
         let out = String::from_utf8(out)
-            .map_err(|_| "Native Codex control acknowledgement is invalid.".to_owned())?;
+            .map_err(|_| format!("Native {app_name} control acknowledgement is invalid."))?;
         Ok((status.success(), out))
     };
     let mut timed = Box::pin(tokio::time::timeout(timeout, operation));
@@ -350,7 +354,7 @@ async fn native_cli(
         probe.args(["exec", "resume", "--help"]);
         &["SESSION_ID", "PROMPT", "--json"][..]
     };
-    let (success, help) = bounded_control(probe).await?;
+    let (success, help) = bounded_control(probe, runtime_label(family)).await?;
     if !success || !required.iter().all(|flag| help.contains(flag)) {
         return Err(
             "This native runtime version does not expose the required verified operation.".into(),
@@ -498,9 +502,16 @@ pub(super) async fn dashboard_claude_snapshot(profile_root: PathBuf) -> Option<S
     let executable = dashboard_claude_executable(explicit.as_deref(), shim.as_deref())?;
     let mut probe = Command::new(executable);
     probe.current_dir(profile_root).args(["agents", "--json"]);
-    let (success, output) = bounded_control_input(probe, None, Duration::from_secs(2), None, None)
-        .await
-        .ok()?;
+    let (success, output) = bounded_control_input(
+        probe,
+        runtime_label("claude_code"),
+        None,
+        Duration::from_secs(2),
+        None,
+        None,
+    )
+    .await
+    .ok()?;
     (success && claude_agents_snapshot(&output).is_ok()).then_some(output)
 }
 
@@ -573,7 +584,7 @@ async fn prepare_native_message(
         probe
             .current_dir(&target.canonical_working_folder)
             .args(["agents", "--json"]);
-        let (success, output) = bounded_control(probe).await?;
+        let (success, output) = bounded_control(probe, runtime_label("claude_code")).await?;
         if !success {
             return Err("Native Claude availability is unverified. Nothing was sent.".into());
         }
@@ -827,6 +838,7 @@ pub(super) async fn start_existing(
         emit_projection_in_scope(&app, &projection);
         let outcome = bounded_control_input(
             command,
+            runtime_label(&target.runtime_family),
             encoded,
             timeout,
             Some((&app, &projection)),

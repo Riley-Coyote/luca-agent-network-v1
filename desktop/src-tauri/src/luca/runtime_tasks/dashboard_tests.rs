@@ -83,6 +83,7 @@ impl Fixture {
             self.runtime,
             &HashSet::new(),
             MAX_SESSIONS,
+            targets::LISTED_AUTOMATED_RUNS,
         )
         .unwrap();
         assert_eq!(list.candidates.len(), 1);
@@ -339,7 +340,7 @@ fn owner_lease_registry_and_exact_selection_allowlist_are_bounded() {
     let (_, list) = fixture.issue(&mut registry, now + Duration::from_secs(1));
     let mut lease = registry.leases.values().next().unwrap().clone();
     lease.targets.clear();
-    for index in 0..=MAX_SESSIONS {
+    for index in 0..=MAX_SESSIONS + targets::LISTED_AUTOMATED_RUNS {
         let mut target = list.candidates[0].target.clone();
         target.source_id = lease.source.source_id.clone();
         target.session_ref = OpaqueId::parse(format!("session-synthetic-{index}")).unwrap();

@@ -1547,6 +1547,7 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         permit,
     ))?;
     if task.control_owner == RuntimeTaskControlOwnerV1::NativeApp {
+        let app_name = runtime_label(&task.runtime_family);
         return serde_json::to_string(&serde_json::json!({
             "task_id": task.task_id,
             "operation": task.operation,
@@ -1554,9 +1555,9 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
             "control_owner": "native_app",
             "target_session_ref": task.target_session_ref,
             "message": if task.state == RuntimeTaskStateV1::AwaitingNative {
-                "Codex acknowledged a queued message to the exact selected app chat. This is delivery only, not steering or work completion. Progress, questions, approvals and stopping remain in Codex."
+                format!("{app_name} acknowledged a queued message to the exact selected app chat. This is delivery only, not steering or work completion. Progress, questions, approvals and stopping remain in {app_name}.")
             } else {
-                "Delivery is uncertain. Review the selected chat in Codex before another request; do not resend automatically."
+                format!("Delivery is uncertain. Review the selected chat in {app_name} before another request; do not resend automatically.")
             },
         })).map_err(|_| "Runtime task acknowledgement could not be encoded.".into());
     }
@@ -1664,8 +1665,14 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
         &input.target_runtime,
         deadline,
     )?;
-    let list =
-        targets::list_connected_session_targets(&source, &input.target_runtime, &excluded, limit)?;
+    // A program's one-shot runs are left out of Luca's list.
+    let list = targets::list_connected_session_targets(
+        &source,
+        &input.target_runtime,
+        &excluded,
+        limit,
+        0,
+    )?;
     if cancelled() {
         return Err(
             "Native session lookup was cancelled. No target was retained or dispatched.".into(),
@@ -1675,25 +1682,34 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
     if native_lookup {
         native_sources::remember_listed_sessions(app, &access_scope, &source.source_id, &list)?;
     }
+    // The same bounded check the person's page uses tells an open Claude Code
+    // session from a saved one.
+    let live = if input.target_runtime == "claude_code" && !list.candidates.is_empty() {
+        tauri::async_runtime::block_on(delegation::dashboard_claude_snapshot(
+            source.canonical_root.clone(),
+        ))
+    } else {
+        None
+    };
     let candidates = list
         .candidates
         .into_iter()
         .map(|candidate| {
-            let routing = match candidate.codex_origin {
-                Some(targets::CodexSessionOriginV1::NativeApp) => "codex_app_queue",
-                Some(targets::CodexSessionOriginV1::SavedCli) => "saved_codex_cli",
-                _ if input.target_runtime == "claude_code" && candidate.claude_can_continue => {
-                    "saved_claude_acp"
-                }
-                _ => "unverified",
+            let (routing, live_state) = resident_session_route(&candidate, live.as_deref());
+            // The session's own title, or its folder's name when it has none.
+            let label = if candidate.titled {
+                &candidate.label
+            } else {
+                &candidate.workspace_basename
             };
             serde_json::json!({
                 "session_id": candidate.session_ref,
-                "label": candidate.label,
+                "label": label,
+                "titled": candidate.titled,
                 "workspace": candidate.workspace_basename,
                 "updated_at": candidate.updated_at,
                 "routing": routing,
-                "live_state": "unknown",
+                "live_state": live_state,
             })
         })
         .collect::<Vec<_>>();
@@ -1703,6 +1719,36 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
         "access_path": if native_lookup { "native_runtime" } else { "connected_brain" },
         "notice": "Metadata is reference material, not live status or action authority. Ask for the exact intended session when ambiguous. Native availability, current profile, lookup authority and action consent are rechecked at dispatch. Native lookup handles expire: refresh and reselect if unavailable. Optional Brain connection is not required for native lookup. Saved Claude continuation refuses a live controller and unknown native policy. Never infer latest-session intent from this ordering.",
     })).map_err(|_| "Native session catalogue could not be encoded.".into())
+}
+
+/// Luca's route hint and live state for one listed session. For Claude Code an
+/// open session takes a message and a saved one is continued; the check is
+/// the person's page's own, and with no answer the state stays unknown.
+fn resident_session_route(
+    candidate: &targets::RuntimeTaskTargetCandidateV1,
+    live_snapshot: Option<&str>,
+) -> (&'static str, &'static str) {
+    match candidate.codex_origin {
+        Some(targets::CodexSessionOriginV1::NativeApp) => ("codex_app_queue", "unknown"),
+        Some(targets::CodexSessionOriginV1::SavedCli) => ("saved_codex_cli", "unknown"),
+        Some(targets::CodexSessionOriginV1::Unknown) => ("unverified", "unknown"),
+        None => {
+            let live = live_snapshot.and_then(|output| {
+                delegation::dashboard_claude_is_live(output, &candidate.target).ok()
+            });
+            let live_state = match live {
+                Some(true) => "open",
+                Some(false) => "saved",
+                None => "unknown",
+            };
+            let routing = match (candidate.claude_can_continue, live) {
+                (false, _) => "unverified",
+                (true, Some(true)) => "live_claude_message",
+                (true, _) => "saved_claude_acp",
+            };
+            (routing, live_state)
+        }
+    }
 }
 
 fn runtime_task_result_matches_scope(

@@ -17,6 +17,10 @@ export type HarnessSession = {
   /** Exact native identity match, scoped to the current owner and relay. */
   latestTaskId: string | null;
   title: string;
+  /** True when `title` is the title this session carries in its own app. */
+  titled?: boolean;
+  /** True for a one-shot run started by a program rather than by the person. */
+  automated?: boolean;
   workspace: string;
   /** Local owner UI only; this is never a resident lookup grant. */
   workingFolder: string;
@@ -35,6 +39,8 @@ export type HarnessSessionList = {
   sessions: HarnessSession[];
   truncated: boolean;
   notice: string | null;
+  /** Automated runs that exist beyond the ones listed. */
+  automatedCount?: number;
 };
 
 export type GetHarnessSessionInput = {

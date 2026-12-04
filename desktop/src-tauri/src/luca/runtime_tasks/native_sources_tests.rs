@@ -84,7 +84,7 @@ fn native_listing_works_without_any_brain_store_and_exposes_no_bodies_or_paths()
         .issue(&mut registry, CapabilityPermissionDecision::AllowOnce, now)
         .unwrap();
     let list =
-        targets::list_connected_session_targets(&source, "codex", &HashSet::new(), 20).unwrap();
+        targets::list_connected_session_targets(&source, "codex", &HashSet::new(), 20, 0).unwrap();
     assert_eq!(list.candidates.len(), 1);
     registry
         .remember(&fixture.scope, &source.source_id, &list, now)
@@ -269,6 +269,7 @@ fn lookup_capacity_and_selected_session_set_remain_bounded() {
     let list = RuntimeTaskTargetListV1 {
         candidates: vec![],
         truncated: false,
+        automated_count: 0,
     };
     registry
         .remember(&fixture.scope, &source.source_id, &list, now + LOOKUP_TTL)

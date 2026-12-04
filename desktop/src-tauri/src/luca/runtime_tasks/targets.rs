@@ -20,6 +20,8 @@ use uuid::Uuid;
 use super::super::connected_brain::{native_session_opaque_id, native_session_reference};
 #[path = "native_policy.rs"]
 mod native_policy;
+#[path = "session_names.rs"]
+mod session_names;
 
 const MAX_LOOKUP_ENTRIES: usize = 40_000;
 const MAX_LOOKUP_DEPTH: usize = 8;
@@ -30,7 +32,11 @@ const CLAUDE_POLICY_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_METADATA_LINES: usize = 64;
 const MAX_LOCATOR_BYTES: usize = 4096;
 const MAX_LISTED_TARGETS: usize = 50;
+/// Time kept back from choosing a list for resolving the sessions it chose.
+const RESOLVE_RESERVE: Duration = Duration::from_millis(600);
 const MAX_WORKSPACE_LABEL_CHARS: usize = 96;
+/// The newest automated runs a list may carry, beyond its places for the person's own sessions.
+pub(super) const LISTED_AUTOMATED_RUNS: usize = 20;
 
 /// A current source snapshot supplied by the host after its authority checks.
 /// Native profiles use short-lived local lookup permission, never Brain recall.
@@ -59,7 +65,11 @@ pub(super) struct RuntimeTaskExistingTargetV1 {
     pub canonical_working_folder: PathBuf,
     pub source_id: OpaqueId,
     pub session_ref: OpaqueId,
+    /// The session's own title when `titled`, else a made-up label. A label
+    /// only: it never selects, routes or authorizes anything.
     pub label: String,
+    /// True when `label` is the title this session carries in its own app.
+    pub titled: bool,
     pub updated_at: Option<String>,
     pub codex_origin: Option<CodexSessionOriginV1>,
     /// Saved native policy, read only from metadata in this exact root file.
@@ -76,6 +86,10 @@ pub(super) struct RuntimeTaskTargetCandidateV1 {
     pub target: RuntimeTaskExistingTargetV1,
     pub session_ref: OpaqueId,
     pub label: String,
+    /// True when `label` is the title this session carries in its own app.
+    pub titled: bool,
+    /// True for a one-shot run started by a program rather than by the person.
+    pub automated: bool,
     pub workspace_basename: String,
     pub updated_at: Option<String>,
     pub codex_origin: Option<CodexSessionOriginV1>,
@@ -86,6 +100,8 @@ pub(super) struct RuntimeTaskTargetCandidateV1 {
 pub(super) struct RuntimeTaskTargetListV1 {
     pub candidates: Vec<RuntimeTaskTargetCandidateV1>,
     pub truncated: bool,
+    /// Automated runs found beyond the ones listed.
+    pub automated_count: usize,
 }
 
 impl RuntimeTaskExistingTargetV1 {
@@ -152,34 +168,47 @@ pub(super) fn resolve_connected_session_target(
     excluded: &HashSet<String>,
 ) -> Result<RuntimeTaskExistingTargetV1, String> {
     validate_source(source, runtime_family)?;
+    let deadline = Instant::now() + LOOKUP_TIMEOUT;
     let relative_locator = find_selected_locator(
         source,
         session_ref,
-        Instant::now() + LOOKUP_TIMEOUT,
+        deadline,
         MAX_LOOKUP_ENTRIES,
         MAX_LOOKUP_DEPTH,
     )?;
-    resolve_locator(
+    let mut target = resolve_locator(
         source,
         session_ref,
         &relative_locator,
         runtime_family,
         requested_folder,
         excluded,
-    )
+    )?;
+    let mut names = session_names::NameSourcesV1::for_source(source, deadline);
+    names.load_codex_names(source, &[target.provider_session_id]);
+    names.name_target(source, &mut target);
+    Ok(target)
 }
 
 /// List metadata-only choices for one explicitly authorized source. File
 /// modification metadata is sorted before limiting; only those bounded chosen
 /// prefixes are resolved. This is not a "latest session" dispatch operation.
+///
+/// `limit` places are for the person's own sessions. A program's one-shot
+/// runs are set aside: the newest `automated_limit` of them are listed with
+/// `automated`, and `automated_count` counts the others that were found.
 pub(super) fn list_connected_session_targets(
     source: &RuntimeTaskTargetSourceV1,
     runtime_family: &str,
     excluded: &HashSet<String>,
     limit: usize,
+    automated_limit: usize,
 ) -> Result<RuntimeTaskTargetListV1, String> {
     if !(1..=MAX_LISTED_TARGETS).contains(&limit) {
         return Err("Session target listing requires a limit from 1 to 50.".into());
+    }
+    if automated_limit > LISTED_AUTOMATED_RUNS {
+        return Err("Session target listing lists at most 20 automated runs.".into());
     }
     validate_source(source, runtime_family)?;
     let mut files = Vec::new();
@@ -211,6 +240,8 @@ pub(super) fn list_connected_session_targets(
             if metadata.is_file() {
                 files.push(TargetFileMetadataV1 {
                     relative_locator: locator.to_owned(),
+                    path: path.to_path_buf(),
+                    native_id: id,
                     modified: metadata.modified().ok(),
                 });
             }
@@ -223,15 +254,33 @@ pub(super) fn list_connected_session_targets(
             .cmp(&left.modified)
             .then_with(|| left.relative_locator.cmp(&right.relative_locator))
     });
-    let mut truncated = !matches!(outcome, FilenameWalkOutcomeV1::Complete) || files.len() > limit;
-    let mut candidates = Vec::with_capacity(files.len().min(limit));
-    for file in files.into_iter().take(limit) {
+    let mut names = session_names::NameSourcesV1::for_source(source, deadline);
+    // Choosing reads only cheap metadata, and stops early enough that the
+    // chosen sessions can still be resolved inside the same limit.
+    let choice = session_names::choose_listed(
+        source.source_kind,
+        &files,
+        limit,
+        automated_limit,
+        &names,
+        deadline.checked_sub(RESOLVE_RESERVE).unwrap_or(deadline),
+    );
+    let chosen_ids = choice
+        .listed
+        .iter()
+        .map(|(index, _)| files[*index].native_id)
+        .collect::<Vec<_>>();
+    names.load_codex_names(source, &chosen_ids);
+    let mut truncated = !matches!(outcome, FilenameWalkOutcomeV1::Complete) || choice.incomplete;
+    let mut candidates = Vec::with_capacity(choice.listed.len());
+    for (index, automated) in choice.listed {
+        let file = &files[index];
         if Instant::now() >= deadline {
             truncated = true;
             break;
         }
         let session_ref = native_session_opaque_id(&source.source_id, &file.relative_locator)?;
-        let Ok(target) = resolve_locator(
+        let Ok(mut target) = resolve_locator(
             source,
             &session_ref,
             &file.relative_locator,
@@ -244,6 +293,7 @@ pub(super) fn list_connected_session_targets(
             // fill a successful-looking list after the read limit is reached.
             continue;
         };
+        names.name_target(source, &mut target);
         let basename = target
             .canonical_working_folder
             .file_name()
@@ -261,6 +311,8 @@ pub(super) fn list_connected_session_targets(
             target: target.clone(),
             session_ref: target.session_ref,
             label: target.label,
+            titled: target.titled,
+            automated,
             workspace_basename,
             updated_at: target.updated_at,
             codex_origin: target.codex_origin,
@@ -270,6 +322,7 @@ pub(super) fn list_connected_session_targets(
     Ok(RuntimeTaskTargetListV1 {
         candidates,
         truncated,
+        automated_count: choice.automated_beyond,
     })
 }
 
@@ -385,6 +438,8 @@ fn find_selected_locator(
 
 struct TargetFileMetadataV1 {
     relative_locator: String,
+    path: PathBuf,
+    native_id: Uuid,
     modified: Option<SystemTime>,
 }
 
@@ -646,6 +701,7 @@ fn resolve_locator(
         canonical_working_folder: metadata.cwd,
         source_id: source.source_id.clone(),
         session_ref: session_ref.clone(),
+        titled: false,
         label: format!(
             "{} session {short_id}",
             if expected_runtime == "codex" {
@@ -687,6 +743,8 @@ fn same_file_snapshot(left: &Metadata, right: &Metadata) -> bool {
 struct NativeIdentityMetadataV1 {
     cwd: PathBuf,
     codex_origin: Option<CodexSessionOriginV1>,
+    /// Claude Code only: how the session was started (`entrypoint`), as first recorded.
+    claude_entrypoint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -727,6 +785,7 @@ fn read_codex_metadata(
     Ok(NativeIdentityMetadataV1 {
         cwd: canonical_folder(&row.payload.cwd)?,
         codex_origin: Some(origin),
+        claude_entrypoint: None,
     })
 }
 
@@ -741,6 +800,7 @@ struct ClaudeMetadataRow {
     is_sidechain: Option<bool>,
     #[serde(rename = "permissionMode")]
     permission_mode: Option<String>,
+    entrypoint: Option<String>,
 }
 
 fn read_claude_metadata(
@@ -749,9 +809,10 @@ fn read_claude_metadata(
 ) -> Result<NativeIdentityMetadataV1, String> {
     let mut remaining = MAX_METADATA_BYTES;
     let mut cwd = None;
+    let mut entrypoint = None;
     for _ in 0..MAX_METADATA_LINES {
         let Some(line) = read_metadata_line(reader, &mut remaining)? else {
-            return claude_identity(cwd);
+            return claude_identity(cwd, entrypoint);
         };
         let row: ClaudeMetadataRow = serde_json::from_slice(&line).map_err(|_| {
             "The selected Claude session metadata is malformed or truncated.".to_owned()
@@ -780,6 +841,9 @@ fn read_claude_metadata(
             }
             cwd = Some(canonical);
         }
+        if entrypoint.is_none() {
+            entrypoint = row.entrypoint;
+        }
         // Only native metadata surrounding the first message is needed. Serde
         // ignores message/prompt fields rather than retaining or replaying them.
         if matches!(row.kind.as_str(), "user" | "assistant") {
@@ -788,16 +852,20 @@ fn read_claude_metadata(
                     "The selected Claude session lacks original identity/folder metadata.".into(),
                 );
             }
-            return claude_identity(cwd);
+            return claude_identity(cwd, entrypoint);
         }
     }
     Err("The selected Claude metadata prefix exceeds its bounded read limit.".into())
 }
 
-fn claude_identity(cwd: Option<PathBuf>) -> Result<NativeIdentityMetadataV1, String> {
+fn claude_identity(
+    cwd: Option<PathBuf>,
+    entrypoint: Option<String>,
+) -> Result<NativeIdentityMetadataV1, String> {
     Ok(NativeIdentityMetadataV1 {
         cwd: cwd.ok_or("The selected Claude session has no unambiguous native working folder; project-directory names are not authoritative.")?,
         codex_origin: None,
+        claude_entrypoint: entrypoint,
     })
 }
 

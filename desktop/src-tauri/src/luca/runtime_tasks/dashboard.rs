@@ -40,6 +40,10 @@ pub struct HarnessSessionV1 {
     selection_key: String,
     latest_task_id: Option<String>,
     title: String,
+    /// True when `title` is the title this session carries in its own app.
+    titled: bool,
+    /// True for a one-shot run started by a program rather than by the person.
+    automated: bool,
     workspace: String,
     working_folder: String,
     updated_at: Option<String>,
@@ -59,6 +63,8 @@ pub struct HarnessSessionListV1 {
     sessions: Vec<HarnessSessionV1>,
     truncated: bool,
     notice: Option<String>,
+    /// Automated runs that exist beyond the ones listed.
+    automated_count: usize,
 }
 
 /// An exact owner selection; arbitrary provider UUIDs and paths are not accepted.
@@ -170,7 +176,7 @@ impl OwnerLookupRegistry {
     }
 
     fn remember(&mut self, lease: OwnerLookupLease, now: Instant) -> Result<(), String> {
-        if lease.targets.len() > MAX_SESSIONS
+        if lease.targets.len() > MAX_SESSIONS + targets::LISTED_AUTOMATED_RUNS
             || !is_dashboard_source(&lease.source.source_id)
             || now.saturating_duration_since(lease.issued_at) >= LOOKUP_TTL
             || lease.targets.iter().any(|(key, target)| {
@@ -328,6 +334,8 @@ fn session_view(
         selection_key,
         latest_task_id,
         title: candidate.label.clone(),
+        titled: candidate.titled,
+        automated: candidate.automated,
         workspace: candidate.workspace_basename.clone(),
         working_folder: target
             .canonical_working_folder
@@ -422,6 +430,7 @@ pub async fn list_harness_sessions(
             &task_runtime,
             &excluded,
             MAX_SESSIONS,
+            targets::LISTED_AUTOMATED_RUNS,
         )?;
         require_scope(&task_app, &scope)?;
         Ok(Ok(PreparedCatalogue {
@@ -442,6 +451,7 @@ pub async fn list_harness_sessions(
                 sessions: Vec::new(),
                 truncated: false,
                 notice: Some(notice),
+                automated_count: 0,
             })
         }
     };
@@ -505,6 +515,7 @@ pub async fn list_harness_sessions(
         )?;
     Ok(HarnessSessionListV1 {
         source_id: Some(source_id), runtime_family: runtime, sessions, truncated: prepared.list.truncated,
+        automated_count: prepared.list.automated_count,
         notice: Some("Current-profile metadata only; recent saved files do not prove live work. Selections expire after five minutes. Reads stay local; Send and Continue require your explicit action and preserve native permissions.".into()),
     })
 }

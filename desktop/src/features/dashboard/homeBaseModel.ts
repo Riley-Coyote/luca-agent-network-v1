@@ -182,8 +182,8 @@ export function homeBaseConversations(
   });
 }
 
-/** A place you left off: a harness session (by its folder alone) or a
- *  conversation. */
+/** A place you left off: a harness session (by its own title, else its
+ *  folder) or a conversation. */
 export type HomeBasePlace =
   | {
       kind: "session";
@@ -191,7 +191,10 @@ export type HomeBasePlace =
       at: number;
       runtime: HarnessRuntimeFamily;
       folder: string;
-      /** To open it by; nothing of it but the folder is ever drawn. */
+      /** What the row is called: the session's own title when its app gave
+       *  it one, else its folder. */
+      name: string;
+      /** To open it by; nothing of it but its name is ever drawn. */
       session: HarnessSession;
     }
   | {
@@ -204,10 +207,10 @@ export type HomeBasePlace =
 /**
  * Where you left off, newest first, at most `limit`: one row per folder and
  * harness (the newest session wins, so one folder cannot fill the list), and
- * each conversation by its last message. A session is named by its folder
- * alone: the native list's own title is its id ("Claude Code session
- * 1a2b3c4d"), and the Brain-connected list names its files by ids of its own,
- * so no title there is known to be this session's (WP-66 round 2, decision 2).
+ * each conversation by its last message. A session is named by the title its
+ * own app gave it (`titled`); without one, by its folder, since the list's
+ * made-up label is an id ("Claude Code session 1a2b3c4d"). A program's
+ * one-shot runs (`automated`) are not places you left off.
  */
 export function homeBasePlaces({
   conversations,
@@ -222,6 +225,7 @@ export function homeBasePlaces({
   for (const runtime of ["claude_code", "codex"] as const) {
     const newest = new Map<string, HomeBasePlace>();
     for (const session of sessions[runtime] ?? []) {
+      if (session.automated) continue;
       // A session with no time cannot say when you left it.
       const at = Date.parse(session.updatedAt ?? "");
       const seen = newest.get(session.workingFolder);
@@ -231,6 +235,7 @@ export function homeBasePlaces({
         folder: session.workspace,
         key: `${runtime}:${session.workingFolder}`,
         kind: "session",
+        name: session.titled ? session.title : session.workspace,
         runtime,
         session,
       });

@@ -834,9 +834,9 @@ function LeftOff({
         const row =
           place.kind === "session"
             ? {
-                label: `Pick up ${place.folder}, in ${HARNESS_NAMES[place.runtime]}, ${when}`,
+                label: `Pick up ${place.name}, in ${HARNESS_NAMES[place.runtime]}, ${when}`,
                 mark: { kind: "app", runtimeId: place.runtime } as const,
-                name: place.folder,
+                name: place.name,
                 open: () => openSession(place.runtime, place.session),
               }
             : {

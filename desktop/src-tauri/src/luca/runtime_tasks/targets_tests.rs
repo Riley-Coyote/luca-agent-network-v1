@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "native_policy_tests.rs"]
 mod native_policy_tests;
+#[path = "session_names_tests.rs"]
+mod session_names_tests;
 
 /// A test's hook, run with each listed file's path before its metadata read.
 type ListedMetadataHook = Option<Box<dyn FnMut(&Path)>>;
@@ -140,7 +142,9 @@ fn exact_codex_target_uses_original_uuid_cwd_and_safe_snapshot() {
     assert_eq!(target.session_ref, fixture.session_ref);
     assert!(target.updated_at.is_some());
     assert_eq!(target.codex_origin, Some(CodexSessionOriginV1::NativeApp));
+    // No title anywhere: the made-up label stays, and says so.
     assert_eq!(target.label, "Codex session 9ab62e3b");
+    assert!(!target.titled);
     assert!(!target.label.contains("SYNTHETIC_NOT_A_TARGET_LABEL"));
     assert!(!target
         .label
@@ -177,8 +181,9 @@ fn oversized_claude_tail_preserves_listing_without_guessing_permission_policy() 
     let target = fixture.resolve().unwrap();
     assert!(target.claude_permission_mode.is_none());
     assert!(target.require_saved_claude().is_err());
-    let list = list_connected_session_targets(&fixture.source, "claude_code", &HashSet::new(), 20)
-        .unwrap();
+    let list =
+        list_connected_session_targets(&fixture.source, "claude_code", &HashSet::new(), 20, 0)
+            .unwrap();
     assert_eq!(list.candidates.len(), 1);
     assert!(!list.candidates[0].claude_can_continue);
 }
@@ -622,7 +627,9 @@ fn claude_uses_native_cwd_and_uuid_not_encoded_project_names_or_messages() {
     assert_eq!(target.canonical_working_folder, fixture.working_folder);
     assert_eq!(target.runtime_family, "claude_code");
     assert_eq!(target.codex_origin, None);
+    // A title row with no title in it names nothing: the made-up label stays.
     assert_eq!(target.label, "Claude Code session 9ab62e3b");
+    assert!(!target.titled);
     assert!(!target.label.contains("SYNTHETIC_NOT_A_TARGET_LABEL"));
     fails(target.require_saved_codex_cli(), "saved Codex CLI");
     fails(target.require_codex_app_queue(), "verified Codex app");
@@ -859,11 +866,14 @@ fn listing_sorts_metadata_before_limiting_and_filters_known_exclusions_first() {
     let newest_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     let (_, newest_ref) = add_listing_codex_file(&fixture, newest_id, 300);
     let newest =
-        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 1).unwrap();
+        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 1, 0).unwrap();
     assert!(newest.truncated);
     assert_eq!(newest.candidates.len(), 1);
     assert_eq!(newest.candidates[0].session_ref, newest_ref);
     assert_eq!(newest.candidates[0].label, "Codex session aaaaaaaa");
+    assert!(!newest.candidates[0].titled);
+    assert!(!newest.candidates[0].automated);
+    assert_eq!(newest.automated_count, 0);
     assert_eq!(
         newest.candidates[0].codex_origin,
         Some(CodexSessionOriginV1::NativeApp)
@@ -888,12 +898,13 @@ fn listing_sorts_metadata_before_limiting_and_filters_known_exclusions_first() {
         "codex",
         &HashSet::from([newest_id.to_owned()]),
         1,
+        0,
     )
     .unwrap();
     assert!(excluded_newest.truncated);
     assert_eq!(excluded_newest.candidates[0].session_ref, middle_ref);
     let full =
-        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50).unwrap();
+        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50, 0).unwrap();
     assert!(!full.truncated);
     assert_eq!(full.candidates.len(), 3);
     assert_eq!(full.candidates[0].session_ref, newest_ref);
@@ -909,11 +920,11 @@ fn listing_never_fills_past_chosen_prefix_limit_after_a_bad_candidate() {
     fs::write(&malformed, "malformed native metadata\n").unwrap();
     set_modified(&malformed, 300);
     let limited =
-        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 1).unwrap();
+        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 1, 0).unwrap();
     assert!(limited.truncated);
     assert!(limited.candidates.is_empty());
     let full =
-        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50).unwrap();
+        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50, 0).unwrap();
     assert!(!full.truncated);
     assert_eq!(full.candidates.len(), 1);
     assert_eq!(full.candidates[0].session_ref, fixture.session_ref);
@@ -931,12 +942,13 @@ fn listing_omits_internal_metadata_targets_and_keeps_claude_execution_unenabled(
     )
     .unwrap();
     let result =
-        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50).unwrap();
+        list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50, 0).unwrap();
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(result.candidates[0].session_ref, fixture.session_ref);
     let claude = Fixture::new(ConnectedBrainSourceKindV1::ClaudeHistory);
     let result =
-        list_connected_session_targets(&claude.source, "claude_code", &HashSet::new(), 1).unwrap();
+        list_connected_session_targets(&claude.source, "claude_code", &HashSet::new(), 1, 0)
+            .unwrap();
     assert!(!result.truncated);
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(result.candidates[0].codex_origin, None);
@@ -947,18 +959,18 @@ fn listing_requires_current_matching_source_and_limit_at_most_fifty() {
     let fixture = Fixture::new(ConnectedBrainSourceKindV1::CodexHistory);
     for limit in [0, 51] {
         fails(
-            list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), limit),
+            list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), limit, 0),
             "1 to 50",
         );
     }
     fails(
-        list_connected_session_targets(&fixture.source, "claude_code", &HashSet::new(), 1),
+        list_connected_session_targets(&fixture.source, "claude_code", &HashSet::new(), 1, 0),
         "different runtime",
     );
     let mut disconnected = fixture.source.clone();
     disconnected.status = ConnectedBrainSourceStatusV1::Disconnected;
     fails(
-        list_connected_session_targets(&disconnected, "codex", &HashSet::new(), 1),
+        list_connected_session_targets(&disconnected, "codex", &HashSet::new(), 1, 0),
         "disconnected",
     );
 }
@@ -978,7 +990,7 @@ fn a_session_file_that_vanishes_mid_walk_is_skipped_and_the_list_still_answers()
             }
         }));
     });
-    let listed = list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50);
+    let listed = list_connected_session_targets(&fixture.source, "codex", &HashSet::new(), 50, 0);
     BEFORE_LISTED_METADATA.with(|hook| *hook.borrow_mut() = None);
     let listed = listed.expect("one vanished file must not fail the whole list");
     assert!(!vanishing.exists());
