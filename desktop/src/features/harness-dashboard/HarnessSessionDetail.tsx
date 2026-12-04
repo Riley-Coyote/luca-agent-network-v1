@@ -100,15 +100,16 @@ function folderName(folder: string): string {
   return folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
 }
 
-/** Keys that scroll a page away from its newest line. */
-function scrollsUp(event: KeyboardEvent): boolean {
-  return (
-    event.key === "PageUp" ||
-    event.key === "ArrowUp" ||
-    event.key === "Home" ||
-    (event.key === " " && event.shiftKey)
-  );
-}
+/** Keys that scroll a page. */
+const SCROLL_KEYS = new Set([
+  "PageUp",
+  "PageDown",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  " ",
+]);
 
 function typingTarget(target: EventTarget | null): boolean {
   return (
@@ -120,21 +121,29 @@ function typingTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** Within this of the newest line counts as reading the newest. */
+const NEAR_NEWEST = 32;
+
 /**
  * The page opens at the newest message and follows it. Following is the
- * person's intent, so only the person changes it: it stops on their own
- * wheel, touch, scrolling key or scrollbar drag away from the newest, never on
- * a scroll the page made itself (the router restoring a remembered position
- * after a send, or the browser moving it when a retired bubble shortens the
- * page); while following, such a scroll is put back at the newest. It
- * starts again when they reach the newest, and always when they send. While
- * it is on, every change in the messages' height, the box's height or the
- * pane's size ends with the newest in view, clear of the box.
+ * person's intent, so only the person stops it: their own wheel, touch,
+ * scrolling key or scrollbar drag has to leave the pane more than 32px from
+ * the newest. Their input that leaves it within 32px, or doesn't move it at
+ * all, changes nothing. It starts again when their input brings the pane
+ * within 32px, when the pane is exactly at the newest for any reason, and
+ * always when they send. A scroll that isn't the person's changes nothing by
+ * itself. While following, every change in the messages' height, the box's
+ * height or the pane's size ends at the newest.
+ *
+ * Which scrolls are the person's: their input marks the pane as theirs to
+ * move, and the mark lasts until the next send or change of size (or, for a
+ * finger or the scrollbar, until it lets go), so it never carries over to a
+ * scroll the page makes after either.
  *
  * The box sits over the messages, so the pane's bottom padding is the box's
- * height; it is set here, in the same step that follows, so the two never
- * disagree. Each session keeps its place while the page is open. Returns a way
- * to bring the newest into view (the person's own send does).
+ * height; it is set in the same step that follows. Each session keeps its
+ * place while the page is open. Returns a way to bring the newest into view
+ * (the person's own send does).
  */
 function useStayAtNewest(
   scrollRef: React.RefObject<HTMLElement | null>,
@@ -154,12 +163,15 @@ function useStayAtNewest(
     // A place to return to, once the messages are tall enough to hold it.
     let restoring = saved && !saved.atNewest ? saved.scrollTop : null;
     let padding = -1;
-    let dragging = false;
-    let touchY: number | null = null;
-    let lastTop = scroller.scrollTop;
+    // The person's own input is moving the pane; a finger or the scrollbar
+    // still held keeps it theirs through a change of size.
+    let personal = false;
+    let holding = false;
     const toNewest = () => {
       scroller.scrollTop = scroller.scrollHeight;
     };
+    const fromNewest = () =>
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const remember = () => {
       if (placeKey)
         places.set(placeKey, {
@@ -167,10 +179,9 @@ function useStayAtNewest(
           scrollTop: scroller.scrollTop,
         });
     };
-    const atNewest = () =>
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1;
     // Something changed size: the room under the box, then where to be.
     const settle = () => {
+      personal = holding;
       const room = dock ? Math.ceil(dock.getBoundingClientRect().height) : 0;
       if (room !== padding) {
         padding = room;
@@ -182,70 +193,46 @@ function useStayAtNewest(
           restoring = null;
         }
       } else if (following) toNewest();
-      lastTop = scroller.scrollTop;
       remember();
     };
-    // The person moved away from the newest, by their own hand.
-    const leave = () => {
+    const mine = () => {
+      personal = true;
       restoring = null;
-      // Nothing above to move to: still at the newest, still following.
-      if (scroller.scrollTop > 0) following = false;
-      remember();
-    };
-    const onWheel = (event: WheelEvent) => {
-      restoring = null;
-      if (event.deltaY < 0) leave();
-    };
-    const onTouchStart = (event: TouchEvent) => {
-      restoring = null;
-      touchY = event.touches[0]?.clientY ?? null;
-    };
-    const onTouchMove = (event: TouchEvent) => {
-      const y = event.touches[0]?.clientY;
-      if (y === undefined) return;
-      // A finger moving down pulls older messages into view.
-      if (touchY !== null && y > touchY) leave();
-      touchY = y;
-    };
-    const onTouchEnd = () => {
-      touchY = null;
     };
     const onKey = (event: KeyboardEvent) => {
-      if (typingTarget(event.target) || !scrollsUp(event)) return;
+      if (typingTarget(event.target) || !SCROLL_KEYS.has(event.key)) return;
       const target = event.target;
       if (
         target === document.body ||
         target === document.documentElement ||
         (target instanceof Node && scroller.contains(target))
       )
-        leave();
+        mine();
     };
     // The scrollbar belongs to the pane itself, not to anything inside it.
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target === scroller) {
-        restoring = null;
-        dragging = true;
-      }
+      if (event.target !== scroller) return;
+      holding = true;
+      mine();
     };
-    const onPointerUp = () => {
-      dragging = false;
+    const onTouchStart = () => {
+      holding = true;
+      mine();
+    };
+    const letGo = () => {
+      holding = false;
     };
     const onScroll = () => {
-      const top = scroller.scrollTop;
-      if (atNewest()) following = true;
-      else if (dragging && top < lastTop) following = false;
-      // Moved, and not by the person (their input always comes first and
-      // has already stopped following): the app's own scroll restoring, or
-      // the browser after the page shortened. Back to the newest.
-      else if (following && restoring === null) toNewest();
-      lastTop = scroller.scrollTop;
+      const distance = fromNewest();
+      if (distance <= 1) following = true;
+      else if (personal) following = distance <= NEAR_NEWEST;
       remember();
     };
     follow.current = () => {
+      personal = holding;
       restoring = null;
       following = true;
       toNewest();
-      lastTop = scroller.scrollTop;
       remember();
     };
     settle();
@@ -256,24 +243,24 @@ function useStayAtNewest(
     // set above is not itself a change.
     observer.observe(scroller, { box: "border-box" });
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    scroller.addEventListener("wheel", onWheel, { passive: true });
+    scroller.addEventListener("wheel", mine, { passive: true });
     scroller.addEventListener("touchstart", onTouchStart, { passive: true });
-    scroller.addEventListener("touchmove", onTouchMove, { passive: true });
-    scroller.addEventListener("touchend", onTouchEnd, { passive: true });
     scroller.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointerup", letGo);
+    window.addEventListener("pointercancel", letGo);
+    window.addEventListener("touchend", letGo);
+    window.addEventListener("touchcancel", letGo);
     document.addEventListener("keydown", onKey);
     return () => {
       observer.disconnect();
       scroller.removeEventListener("scroll", onScroll);
-      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("wheel", mine);
       scroller.removeEventListener("touchstart", onTouchStart);
-      scroller.removeEventListener("touchmove", onTouchMove);
-      scroller.removeEventListener("touchend", onTouchEnd);
       scroller.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("pointerup", letGo);
+      window.removeEventListener("pointercancel", letGo);
+      window.removeEventListener("touchend", letGo);
+      window.removeEventListener("touchcancel", letGo);
       document.removeEventListener("keydown", onKey);
       scroller.style.paddingBottom = "";
       follow.current = () => undefined;

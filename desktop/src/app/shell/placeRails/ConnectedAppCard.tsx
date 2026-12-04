@@ -97,6 +97,12 @@ function HarnessAppPage({
             },
             search: selection,
             replace: true,
+            // The address only records what is open on this page. Without
+            // this the router writes back the message pane's remembered
+            // scroll position after the render (router-core
+            // scroll-restoration.ts, restore only when resetScroll is left
+            // true), pulling a just-sent message under the box.
+            resetScroll: false,
           })
         }
         onAskLuca={(context) =>

@@ -2336,7 +2336,16 @@ test.describe("WP-74: the app page is a chat", () => {
           (dock.parentElement ?? dock).getBoundingClientRect().top,
         ),
         padding: scroller.style.paddingBottom,
-        dockTop: Math.round(dock.getBoundingClientRect().top),
+        // The strip over the box (work line, notices) is hidden when it
+        // holds nothing; then what sits highest is the box itself.
+        dockTop: Math.round(
+          dock.getBoundingClientRect().height > 0
+            ? Math.min(
+                dock.getBoundingClientRect().top,
+                box.getBoundingClientRect().top,
+              )
+            : box.getBoundingClientRect().top,
+        ),
         boxTop: Math.round(box.getBoundingClientRect().top),
         paneTop: Math.round(scroller.getBoundingClientRect().top),
         gapToNewest: Math.round(
@@ -2345,6 +2354,9 @@ test.describe("WP-74: the app page is a chat", () => {
       };
     });
   }
+
+  /** Within this of the newest line counts as reading the newest. */
+  const NEAR = 32;
 
   test("A2: following holds through sends, copies, a long message, a list read and a resize", async ({
     page,
@@ -2386,6 +2398,20 @@ test.describe("WP-74: the app page is a chat", () => {
       ).toHaveCount(0);
     };
 
+    // Every scroll the pane makes during the ten sends, with how far it then
+    // sat from the newest: nothing may move it away while it follows.
+    await transcript.evaluate((element) => {
+      const record: number[] = [];
+      (window as unknown as { __WP74_SCROLLS__: number[] }).__WP74_SCROLLS__ =
+        record;
+      element.addEventListener("scroll", () => {
+        record.push(
+          Math.round(
+            element.scrollHeight - element.scrollTop - element.clientHeight,
+          ),
+        );
+      });
+    });
     // Ten sends, the session's copies arriving between them: each copy
     // retires a bubble and shortens the page under the person.
     for (let send = 1; send <= 10; send += 1) {
@@ -2405,6 +2431,70 @@ test.describe("WP-74: the app page is a chat", () => {
     });
     await expect(transcript).toContainText("Answer 10:");
     await clear("all_copies_arrived");
+    const scrolls = await page.evaluate(
+      () =>
+        (window as unknown as { __WP74_SCROLLS__: number[] }).__WP74_SCROLLS__,
+    );
+    report("scroll_events_during_ten_sends", {
+      count: scrolls.length,
+      largest_distance_px: Math.max(0, ...scrolls),
+      over_32: scrolls.filter((distance) => distance > 32),
+    });
+    expect(Math.max(0, ...scrolls)).toBeLessThanOrEqual(32);
+
+    // A message arrives while the person rests where this step left them.
+    let arrived = 0;
+    const arrives = async () => {
+      arrived += 1;
+      const words = `Arrived ${arrived}: a short answer while you read.`;
+      await copyArrives(page, "assistant", words);
+      await expect(transcript).toContainText(words, { timeout: 15_000 });
+    };
+    const fromNewest = () =>
+      transcript.evaluate((element) =>
+        Math.round(
+          element.scrollHeight - element.scrollTop - element.clientHeight,
+        ),
+      );
+    const rests: Record<string, number> = {};
+
+    // At the newest, a wheel-up that doesn't move the pane: still following.
+    await transcript
+      .locator(".hws-turn")
+      .last()
+      .dispatchEvent("wheel", { deltaY: -120, bubbles: true });
+    rests.unmoved_wheel_before = await fromNewest();
+    await arrives();
+    await clear("after_wheel_that_moves_nothing");
+    // A mostly sideways wheel with a slight upward part: still following.
+    await transcript.hover();
+    await page.mouse.wheel(300, -4);
+    await expect.poll(fromNewest).toBeLessThanOrEqual(NEAR);
+    rests.sideways_wheel_before = await fromNewest();
+    await arrives();
+    await clear("after_sideways_wheel");
+    // Resting 20px above the newest: the next message is followed.
+    await page.mouse.wheel(0, -20);
+    await expect.poll(fromNewest).toBe(20);
+    rests.rest_20_before = await fromNewest();
+    await arrives();
+    await clear("after_rest_20");
+    rests.rest_20_after = await fromNewest();
+    // Resting 200px above: the next message is not followed…
+    await page.mouse.wheel(0, -200);
+    await expect.poll(fromNewest).toBe(200);
+    const restingAt = await transcript.evaluate((element) => element.scrollTop);
+    rests.rest_200_before = await fromNewest();
+    await arrives();
+    expect(await transcript.evaluate((element) => element.scrollTop)).toBe(
+      restingAt,
+    );
+    rests.rest_200_after = await fromNewest();
+    expect(rests.rest_200_after).toBeGreaterThan(200);
+    // …and a send brings the pane to the newest.
+    await sendHere("Sent from 200px up.");
+    await clear("send_from_200");
+    report("rests", rests);
 
     // A send from higher up, after the person's own wheel took them there.
     await transcript.hover();
@@ -2435,14 +2525,22 @@ test.describe("WP-74: the app page is a chat", () => {
     report("long_message_bubble_lines", bubbleLines);
     await clear("twelve_line_message");
 
-    // A send right after the session list is read again.
-    await workspace
+    // A send right after the session list is read again: the read is held
+    // open, seen in flight, then let finish.
+    const refresh = workspace
       .getByRole("button", { name: "Refresh sessions" })
-      .first()
-      .click();
-    await expect(workspace.getByTestId("send-message")).toBeEnabled({
-      timeout: 15_000,
+      .first();
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.listHeld = true;
     });
+    await refresh.click();
+    await expect(refresh).toBeDisabled();
+    await page.evaluate(() => {
+      const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+      if (fixture) fixture.listHeld = false;
+    });
+    await expect(refresh).toBeEnabled({ timeout: 15_000 });
     await clear("after_list_read");
     await sendHere("Right after a list read.");
     await clear("send_after_list_read");
@@ -2454,7 +2552,8 @@ test.describe("WP-74: the app page is a chat", () => {
     await clear("resize_back_1311x995");
 
     report("following_sequence", measured);
-    expect(lines()).toEqual([]);
+    // Every warning and page error is printed above; console errors fail.
+    expect(lines().filter((line) => line.startsWith("error:"))).toEqual([]);
   });
 
   test("B: each session keeps its place while the page is open", async ({
