@@ -289,6 +289,24 @@ export function HarnessSessionDetail({
   }, [menu]);
   useStayAtNewest(scrollRef, columnRef, Boolean(row || newTask));
   useComposerHeightPadding(scrollRef, dockRef, newTask ? "new" : row?.id);
+  const folderChipRef = React.useRef<HTMLButtonElement | null>(null);
+  const folderMissing = newTask && !folder;
+  // Return with no folder sends nothing and keeps the words; it takes the
+  // person to the one thing still missing, the folder chip. Caught before the
+  // editor sees it, so the editor neither sends nor breaks the line.
+  const holdReturn = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      !folderMissing ||
+      event.key !== "Enter" ||
+      event.shiftKey ||
+      event.nativeEvent.isComposing ||
+      !(event.target instanceof HTMLElement) ||
+      !event.target.isContentEditable
+    )
+      return;
+    event.preventDefault();
+    folderChipRef.current?.focus();
+  };
 
   const exactSession = row?.session ?? null;
   const canSend =
@@ -529,7 +547,17 @@ export function HarnessSessionDetail({
   const lastTurn = messages.at(-1);
   // Something true right now, in this order: a task Polyphonic runs (or how
   // it ended); else work running in the other app after a delivered message.
-  const taskLine = newTask ? null : harnessTaskLine(task);
+  // An approval the task asked for is waiting: the task waits on the person.
+  const needsYou = Boolean(
+    task &&
+      pending.some(
+        (item) =>
+          item.request.conversationId === task.conversationId &&
+          item.request.residentPubkey.toLowerCase() ===
+            task.residentPubkey.toLowerCase(),
+      ),
+  );
+  const taskLine = newTask ? null : harnessTaskLine(task, new Date(), needsYou);
   const nativeRunning =
     !newTask &&
     !taskLine &&
@@ -553,6 +581,7 @@ export function HarnessSessionDetail({
             : "other";
   const folderChip = newTask ? (
     <button
+      ref={folderChipRef}
       className="hws-folder-picker"
       type="button"
       onClick={onPickFolder}
@@ -646,7 +675,7 @@ export function HarnessSessionDetail({
                   Showing the latest part of this session.
                 </p>
               ) : null
-            ) : task ? (
+            ) : task && quietLine !== "record" ? (
               <p className="hws-transcript-origin">
                 A task’s record, not the whole session.
               </p>
@@ -782,7 +811,8 @@ export function HarnessSessionDetail({
             ) : null}
             {taskLine ? (
               <div className="hws-work-line" role="status">
-                {task?.state === "active" || task?.state === "queued" ? (
+                {!needsYou &&
+                (task?.state === "active" || task?.state === "queued") ? (
                   <span className="hws-running" />
                 ) : null}
                 {taskLine}
@@ -822,8 +852,8 @@ export function HarnessSessionDetail({
                 <div>
                   <h3>Pick up where you left off</h3>
                   <p>
-                    Review the original folder and native permission policy
-                    before continuing.
+                    Review the original folder and the permissions it had in{" "}
+                    {name}. Continuing keeps both.
                   </p>
                 </div>
                 <button
@@ -857,14 +887,15 @@ export function HarnessSessionDetail({
                 ) : quietLine === "record" ? (
                   `A finished task’s record. Continue it in ${name}.`
                 ) : (
-                  (exactSession?.reason ??
-                  `Messages can’t be sent from here. Continue it in ${name}.`)
+                  // The app's own reason is free text written for engineers;
+                  // the page says one plain line instead.
+                  `Messages can’t be sent from here. Continue it in ${name}.`
                 )}
               </p>
             ) : null}
           </div>
           {boxShown ? (
-            <div className="hws-composer">
+            <div className="hws-composer" onKeyDownCapture={holdReturn}>
               <MessageComposer
                 key={draftKey}
                 channelId={conversationId}
@@ -873,7 +904,8 @@ export function HarnessSessionDetail({
                 draftKey={draftKey}
                 fixedAudiencePubkeys={fixedAudience}
                 placeholder={`Message ${name}…`}
-                disabled={newTask ? !canStart || !folder : !canSend}
+                disabled={newTask ? !canStart : !canSend}
+                sendHeld={folderMissing}
                 isSending={sending}
                 showTopBorder={false}
                 textOnly

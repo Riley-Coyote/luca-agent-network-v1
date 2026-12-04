@@ -119,6 +119,19 @@ describe("harness workspace projection", () => {
     assert.equal(live.word, "Open now");
   });
 
+  it("says Needs you for a running task held on the person's approval (WP-74)", () => {
+    const [waiting] = projectHarnessRows(
+      "claude_code",
+      null,
+      [task()],
+      () => true,
+    );
+    assert.equal(waiting.word, "Needs you");
+    assert.equal(waiting.state, "waiting");
+    const [running] = projectHarnessRows("claude_code", null, [task()]);
+    assert.equal(running.word, "Working…");
+  });
+
   it("names a row by its real title, else by its folder, never a made-up name (WP-74)", () => {
     const [untitled, titled, automated] = projectHarnessRows(
       "claude_code",
@@ -191,7 +204,18 @@ describe("harness workspace projection", () => {
     assert.equal(harnessTaskLine(task({ state: "stopped" }), now), "Stopped");
     assert.equal(
       harnessTaskLine(task({ state: "interrupted" }), now),
-      "Failed",
+      "Interrupted",
+    );
+    assert.equal(harnessTaskLine(task({ state: "failed" }), now), "Failed");
+    // Held for the person's approval: never "Working…".
+    assert.equal(harnessTaskLine(task(), now, true), "Needs you");
+    assert.equal(
+      harnessTaskLine(task({ state: "queued" }), now, true),
+      "Needs you",
+    );
+    assert.equal(
+      harnessTaskLine(task({ state: "stopping" }), now, true),
+      "Stopping…",
     );
     assert.equal(
       harnessTaskLine(

@@ -201,6 +201,11 @@ type MessageComposerProps = {
   } | null;
   showTopBorder?: boolean;
   /**
+   * Holds Send while the box stays typable: the Send button is disabled and
+   * Return sends nothing, and the words stay in the box.
+   */
+  sendHeld?: boolean;
+  /**
    * A box that takes text only: the attach menu, the emoji picker and the
    * microphone are left out, files are not taken by drop or paste, and the
    * row under the box is drawn only while it still holds a control.
@@ -243,6 +248,7 @@ function MessageComposerImpl({
   replyTarget = null,
   mediaController,
   showTopBorder = false,
+  sendHeld = false,
   textOnly = false,
   toolbarExtraActions,
   toolbarPostAudioActions,
@@ -436,6 +442,7 @@ function MessageComposerImpl({
   }, [effectiveDraftKey]);
 
   const disabledRef = React.useRef(disabled);
+  const sendHeldRef = React.useRef(sendHeld);
   const isSendingRef = React.useRef(isSending);
   const isUploadingRef = React.useRef(media.isUploading);
   const onSendRef = React.useRef(onSend);
@@ -446,6 +453,7 @@ function MessageComposerImpl({
   const extractMentionPubkeysRef = React.useRef(mentions.extractMentionPubkeys);
   const ownerPubkeyRef = React.useRef(ownerPubkey);
   disabledRef.current = disabled;
+  sendHeldRef.current = sendHeld;
   isSendingRef.current = isSending;
   isUploadingRef.current = media.isUploading;
   onSendRef.current = onSend;
@@ -985,6 +993,7 @@ function MessageComposerImpl({
     if (typedRuntimeTask || selectedRuntimeTask) {
       if (
         disabledRef.current ||
+        sendHeldRef.current ||
         isSendingRef.current ||
         isUploadingRef.current ||
         runtimeTaskDraft
@@ -1052,6 +1061,7 @@ function MessageComposerImpl({
     if (
       (!trimmed && !hasMedia) ||
       disabledRef.current ||
+      sendHeldRef.current ||
       isContextSendBlockedRef.current ||
       isSendingRef.current ||
       isUploadingRef.current ||
@@ -1408,12 +1418,14 @@ function MessageComposerImpl({
   const sendDisabled = React.useMemo(
     () =>
       disabled ||
+      sendHeld ||
       isContextSendBlocked ||
       media.isUploading ||
       mentionSendFlow.isPreparingMentionSend ||
       (isContentEmpty && media.pendingImeta.length === 0),
     [
       disabled,
+      sendHeld,
       isContextSendBlocked,
       media.isUploading,
       mentionSendFlow.isPreparingMentionSend,

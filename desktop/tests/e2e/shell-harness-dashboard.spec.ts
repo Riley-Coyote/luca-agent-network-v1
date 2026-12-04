@@ -398,6 +398,9 @@ test("saved continuation reviews the exact folder and native permission policy b
   const conversationId = await boot(page);
   await openWorkspace(page, "claude");
   await sessionRow(page, "Earlier saved fixture").click();
+  await expect(page.locator(".hws-resume p")).toHaveText(
+    "Review the original folder and the permissions it had in Claude Code. Continuing keeps both.",
+  );
   await page
     .getByRole("button", { name: "Continue session", exact: true })
     .click();

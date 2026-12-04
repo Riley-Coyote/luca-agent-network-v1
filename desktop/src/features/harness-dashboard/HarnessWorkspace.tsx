@@ -145,9 +145,34 @@ function HarnessWorkspaceScope({
   const restoring = React.useRef(
     initialTaskId || initialSessionId ? null : readHarnessOpen(runtimeFamily),
   );
+  // A request names its conversation, not its task: a running task in a
+  // conversation with an open approval is waiting on the person.
+  const waitingConversations = React.useMemo(
+    () =>
+      new Set(
+        allPending.map(
+          (item) =>
+            `${item.request.conversationId}|${item.request.residentPubkey.toLowerCase()}`,
+        ),
+      ),
+    [allPending],
+  );
+  const waitingOnYou = React.useCallback(
+    (task: RuntimeTaskProjection) =>
+      waitingConversations.has(
+        `${task.conversationId}|${task.residentPubkey.toLowerCase()}`,
+      ),
+    [waitingConversations],
+  );
   const rows = React.useMemo(
-    () => projectHarnessRows(runtimeFamily, data.catalogue.value, tasks),
-    [runtimeFamily, data.catalogue.value, tasks],
+    () =>
+      projectHarnessRows(
+        runtimeFamily,
+        data.catalogue.value,
+        tasks,
+        waitingOnYou,
+      ),
+    [runtimeFamily, data.catalogue.value, tasks, waitingOnYou],
   );
   const current = reconcileHarnessSelection(
     rows,
@@ -400,7 +425,8 @@ function HarnessWorkspaceScope({
           selectionRef.current = id;
           setSelectedId(id);
           previousSelection.current =
-            projectHarnessRows(runtimeFamily, null, [task])[0] ?? null;
+            projectHarnessRows(runtimeFamily, null, [task], waitingOnYou)[0] ??
+            null;
           setNewTask(false);
         }
         data.refresh();

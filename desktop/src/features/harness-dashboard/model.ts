@@ -40,9 +40,13 @@ function nativeOwned(task: RuntimeTaskProjection): boolean {
 /**
  * Lifecycle comes from a receipt or an explicit native live signal, never
  * mtime. The word is a task Polyphonic runs; a message handed to the other
- * app has none of its own (its session says whether it is open).
+ * app has none of its own (its session says whether it is open). A running
+ * task that is waiting on the person reads "Needs you", never "Working…".
  */
-export function taskPresentation(task: RuntimeTaskProjection): {
+export function taskPresentation(
+  task: RuntimeTaskProjection,
+  needsYou = false,
+): {
   state: HarnessRowState;
   word: string | null;
 } {
@@ -57,7 +61,9 @@ export function taskPresentation(task: RuntimeTaskProjection): {
   switch (task.state) {
     case "queued":
     case "active":
-      return { state: "working", word: "Working…" };
+      return needsYou
+        ? { state: "waiting", word: "Needs you" }
+        : { state: "working", word: "Working…" };
     case "stopping":
       return { state: "working", word: "Stopping…" };
     case "succeeded":
@@ -65,8 +71,9 @@ export function taskPresentation(task: RuntimeTaskProjection): {
     case "stopped":
       return { state: "ready", word: "Stopped" };
     case "failed":
-    case "interrupted":
       return { state: "failed", word: "Failed" };
+    case "interrupted":
+      return { state: "failed", word: "Interrupted" };
   }
 }
 
@@ -78,13 +85,14 @@ export function taskPresentation(task: RuntimeTaskProjection): {
 export function harnessTaskLine(
   task: RuntimeTaskProjection | null,
   now = new Date(),
+  needsYou = false,
 ): string | null {
   if (!task || nativeOwned(task)) return null;
   if (task.state === "succeeded") {
     const finished = harnessFinishedLabel(task, now);
     return finished ? `Finished ${finished}` : "Finished";
   }
-  return taskPresentation(task).word;
+  return taskPresentation(task, needsYou).word;
 }
 
 /**
@@ -130,11 +138,16 @@ function workspaceName(folder: string): string {
   );
 }
 
-/** Only native-resolved task IDs may join a task to a catalogue session. */
+/**
+ * Only native-resolved task IDs may join a task to a catalogue session.
+ * `waitingOnYou` says whether a running task is held for the person (an
+ * approval it asked for); such a task reads "Needs you".
+ */
 export function projectHarnessRows(
   runtimeFamily: HarnessRuntimeFamily,
   catalogue: HarnessSessionList | null,
   tasks: readonly RuntimeTaskProjection[],
+  waitingOnYou: (task: RuntimeTaskProjection) => boolean = () => false,
 ): HarnessRow[] {
   const runtimeTasks = tasks.filter(
     (task) => task.runtimeFamily === runtimeFamily,
@@ -149,7 +162,9 @@ export function projectHarnessRows(
         : null;
       if (task) joined.add(task.taskId);
       const open = session.liveState === "live" ? "Open now" : null;
-      const presented = task ? taskPresentation(task) : null;
+      const presented = task
+        ? taskPresentation(task, waitingOnYou(task))
+        : null;
       const workspace =
         session.workspace || workspaceName(session.workingFolder);
       const titled = session.titled === true && Boolean(session.title.trim());
@@ -181,7 +196,7 @@ export function projectHarnessRows(
       workspace: workspaceName(task.workingFolder),
       workingFolder: task.workingFolder,
       updatedAt: task.updatedAt,
-      ...taskPresentation(task),
+      ...taskPresentation(task, waitingOnYou(task)),
       session: null,
       task,
     });

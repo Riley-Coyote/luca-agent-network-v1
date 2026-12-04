@@ -369,7 +369,13 @@
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-top: 8px;
+  /* The top edge as a chat's card has it: 22px of air over the first line,
+     and words scrolled up fade out across those 22px instead of being cut
+     under the title. A mask, not the chat's painted veil, because this pane
+     sits on the window's own black, not on the chat card's colour. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  padding-top: 22px;
   scrollbar-gutter: stable both-edges;
   min-height: 60px;
 }

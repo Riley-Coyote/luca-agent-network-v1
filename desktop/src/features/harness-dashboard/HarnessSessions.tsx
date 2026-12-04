@@ -24,13 +24,17 @@ function groupOf(row: HarnessRow): HarnessGroup {
 
 function SessionRow({
   row,
+  group,
   selected,
   onSelect,
 }: {
   row: HarnessRow;
+  group: HarnessGroup;
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
+  // The heading already says it; a row's word says only what it adds.
+  const word = row.word === group ? null : row.word;
   return (
     <button
       className="hws-session-row"
@@ -46,9 +50,9 @@ function SessionRow({
         <span title={row.updatedAt ?? undefined}>
           {harnessTimeLabel(row.updatedAt)}
         </span>
-        {row.word ? (
+        {word ? (
           <span className="hws-session-word" data-state={row.state}>
-            {row.word}
+            {word}
           </span>
         ) : null}
       </span>
@@ -89,6 +93,8 @@ export function HarnessSessions({
   const [query, setQuery] = React.useState("");
   const [filter, setFilter] = React.useState("All sessions");
   const [automatedOpen, setAutomatedOpen] = React.useState(false);
+  // The foot counts the person's own sessions; automated runs have theirs.
+  const ownCount = rows.filter((row) => !row.automated).length;
   const matches = rows.filter(
     (row) =>
       (filter === "All sessions" || isHarnessRowOpen(row)) &&
@@ -207,6 +213,7 @@ export function HarnessSessions({
                       <SessionRow
                         key={row.id}
                         row={row}
+                        group={group}
                         selected={selectedId === row.id}
                         onSelect={onSelect}
                       />
@@ -220,8 +227,8 @@ export function HarnessSessions({
       <div className="hws-catalogue-foot">
         <div className="hws-foot-line">
           <span>
-            {rows.length === 1 ? "1 session" : `${rows.length} sessions`} · On
-            this Mac
+            {ownCount === 1 ? "1 session" : `${ownCount} sessions`} · On this
+            Mac
           </span>
           <Popover>
             <PopoverTrigger asChild>

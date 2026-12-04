@@ -1398,6 +1398,9 @@ for (const failure of ["failed", "empty"] as const) {
 // ── WP-74: the app page is a chat ──────────────────────────────────────────
 
 const CHAT_SESSION = "fixture-session-wp74-live";
+const CANNOT_SEND_TITLE = "Tighten the release notes";
+const CANNOT_SEND_REASON =
+  "The saved native permission policy is unknown. Review this session in Claude Code.";
 const CHAT_TITLE = "Quiet hours drop the morning summary";
 const CHAT_TURNS: Array<["user" | "assistant", string]> = [
   [
@@ -1515,7 +1518,12 @@ const chatState: Shape = (fixture) => {
         updatedAt: yesterdayNoon(),
       },
       saved(2, "Untitled", "luca-agent-network-v1", 60 * 24 * 3, false),
-      saved(3, "Tighten the release notes", "polyphonic", 60 * 24 * 16),
+      {
+        ...saved(3, CANNOT_SEND_TITLE, "polyphonic", 60 * 24 * 16),
+        // The app's own sentence is for engineers; the page never draws it.
+        canContinue: false,
+        reason: CANNOT_SEND_REASON,
+      },
       automated(1, "nightly-digest", 60 * 5),
       automated(2, "nightly-digest", 60 * 29),
     ],
@@ -1524,6 +1532,19 @@ const chatState: Shape = (fixture) => {
     sessionId: CHAT_SESSION,
     title: CHAT_TITLE,
     messages: CHAT_TURNS.map(([role, text]) => ({ role, text })),
+    truncated: false,
+    usage: null,
+  };
+  fixture.transcripts["fixture-session-wp74-saved-3"] = {
+    sessionId: "fixture-session-wp74-saved-3",
+    title: CANNOT_SEND_TITLE,
+    messages: [
+      { role: "user", text: "Tighten the release notes to one screen." },
+      {
+        role: "assistant",
+        text: "Done: the notes fit one screen, with the fixes grouped by where you’ll notice them.",
+      },
+    ],
     truncated: false,
     usage: null,
   };
@@ -1588,8 +1609,10 @@ function report(key: string, value: unknown) {
 
 const OLD_WORDS = ["Native", "routing", "exact session", "queue"];
 async function oldWords(page: Page, state: string) {
-  const text = await page.getByTestId("harness-workspace").innerText();
-  const found = OLD_WORDS.filter((word) => text.includes(word));
+  const text = (
+    await page.getByTestId("harness-workspace").innerText()
+  ).toLowerCase();
+  const found = OLD_WORDS.filter((word) => text.includes(word.toLowerCase()));
   report(`old_sentences_found:${state}`, found);
   return found;
 }
@@ -1786,33 +1809,61 @@ test.describe("WP-74: the app page is a chat", () => {
       .click();
     const chip = workspace.locator(".hws-folder-picker");
     await expect(chip).toHaveText("Choose a folder");
-    await expect(workspace.getByTestId("send-message")).toBeDisabled();
-    // Until a folder is set the box can't be typed in, and its words wait too.
+    const send = workspace.getByTestId("send-message");
+    // The box is typable from the first moment and asks in the app's name;
+    // only Send waits for the folder.
     await expect(
-      workspace.locator('.hws-composer [contenteditable="false"]').first(),
-    ).toBeVisible();
+      workspace.locator(".hws-composer [data-placeholder]").first(),
+    ).toHaveAttribute("data-placeholder", "Message Claude Code…");
+    const editor = workspace
+      .locator('.hws-composer [contenteditable="true"]')
+      .first();
+    await expect(editor).toBeVisible();
     // The chip is the row's only control: no attach menu, no microphone.
     const toolbar = workspace.getByTestId("message-composer-toolbar");
     await expect(toolbar.locator("button")).toHaveCount(1);
     await expect(workspace.locator(".hws-detail-head p")).toHaveCount(0);
     const gap = (await geometry(page)).boxBottomGap;
     report("box_bottom_gap_px_new_task", gap);
-    await still(page, "04-new-task-no-folder-1311.png");
+    const words = "Check the quiet-hours change against the reminder digest.";
+    await editor.click();
+    await page.keyboard.type(words);
+    await expect(editor).toHaveText(words);
+    await expect(send).toBeDisabled();
+    await still(page, "04-new-task-no-folder-typed-1311.png");
+    // Return with no folder loses nothing and goes to the chip, saying nothing.
+    const textBefore = await workspace.locator(".hws-detail-inner").innerText();
+    // The still above set focus down; the person is still in the box.
+    await editor.click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeFocused();
+    await expect(editor).toHaveText(words);
+    await expect(workspace.locator(".hws-turn")).toHaveCount(0);
+    expect(await workspace.locator(".hws-detail-inner").innerText()).toBe(
+      textBefore,
+    );
+    report("return_without_folder", {
+      chip_focused: true,
+      words_kept: true,
+      new_text: false,
+    });
+    // Shot with the focus left where Return put it, on the chip.
+    await page.mouse.move(2, 2);
+    await waitForAnimations(page);
+    await page.waitForTimeout(250);
+    await expect(chip).toBeFocused();
+    await page.screenshot({
+      path: stillPath("04b-new-task-return-no-folder-1311.png"),
+    });
     await chip.click();
     await expect(chip).toHaveText("new-project");
     await expect(chip).toHaveAttribute(
       "title",
       "/synthetic/harness/new-project",
     );
-    await expect(
-      workspace.locator(".hws-composer [data-placeholder]").first(),
-    ).toHaveAttribute("data-placeholder", "Message Claude Code…");
-    await still(page, "05a-new-task-folder-set-empty-1311.png");
-    await workspace
-      .locator('[contenteditable="true"]')
-      .first()
-      .fill("Check the quiet-hours change against the reminder digest.");
-    await expect(workspace.getByTestId("send-message")).toBeEnabled();
+    await expect(editor).toHaveText(words);
+    await expect(send).toBeEnabled();
     await still(page, "05-new-task-with-folder-1311.png");
     await page.setViewportSize({ width: 900, height: 995 });
     await still(page, "06-new-task-with-folder-900.png");
@@ -1965,8 +2016,10 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(workspace.locator(".hws-transcript")).toContainText(
       FINISHED_RESULT,
     );
-    await expect(workspace.locator(".hws-transcript-origin")).toHaveText(
-      "A task’s record, not the whole session.",
+    // One sentence, one home: the line in the box's place, nothing above.
+    await expect(workspace.locator(".hws-transcript-origin")).toHaveCount(0);
+    await expect(workspace.locator(".hws-detail-inner")).not.toContainText(
+      "not the whole session",
     );
     await expect(workspace.locator(".hws-dock .hws-quiet-line")).toHaveText(
       "A finished task’s record. Continue it in Claude Code.",
@@ -1977,6 +2030,24 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(workspace.getByTestId("message-composer")).toHaveCount(0);
     await oldWords(page, "finished-record");
     await still(page, "11-finished-task-record-1311.png");
+  });
+
+  test("a session that can't be messaged says one plain line, never the app's own reason", async ({
+    page,
+  }) => {
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    await row(page, CANNOT_SEND_TITLE).click();
+    await expect(workspace.locator(".hws-dock .hws-quiet-line")).toHaveText(
+      "Messages can’t be sent from here. Continue it in Claude Code.",
+    );
+    await expect(workspace.locator(".hws-transcript")).toContainText(
+      "the notes fit one screen",
+    );
+    await expect(workspace.getByTestId("message-composer")).toHaveCount(0);
+    await expect(workspace).not.toContainText(CANNOT_SEND_REASON);
+    expect(await oldWords(page, "cannot-send")).toEqual([]);
+    await still(page, "16-cannot-be-messaged-1311.png");
   });
 
   test("the list: names, times, words, and the automated runs", async ({
@@ -1993,7 +2064,11 @@ test.describe("WP-74: the app page is a chat", () => {
       .locator(".hws-session-row")
       .filter({ hasText: "prompt-ghost" });
     await expect(untitled.locator(".hws-session-project")).toHaveCount(0);
-    await expect(untitled.locator(".hws-session-word")).toHaveText("Open now");
+    // Under "Open now" a row doesn't say it again.
+    await expect(untitled.locator(".hws-session-word")).toHaveCount(0);
+    await expect(
+      list.locator('section[aria-label="Open now"] .hws-session-word'),
+    ).toHaveText(["Working…"]);
     await expect(
       row(page, CHAT_TITLE).locator(".hws-session-project"),
     ).toHaveText("mnemos");
@@ -2030,7 +2105,7 @@ test.describe("WP-74: the app page is a chat", () => {
       list.locator('section[aria-label="Open now"] .hws-session-row'),
     ).toHaveCount(3);
     await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
-      "9 sessions · On this Mac",
+      "7 sessions · On this Mac",
     );
     await oldWords(page, "list");
     await still(page, "12-list-automated-closed-1311.png");
