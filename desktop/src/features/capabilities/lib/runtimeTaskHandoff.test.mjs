@@ -4,8 +4,11 @@ import { describe, it } from "node:test";
 import {
   HANDOFF_STAGE_BY_STATE,
   HANDOFF_STAGE_ROWS,
+  handoffAccessibleNames,
   handoffAnnouncement,
+  handoffRevision,
   handoffRow,
+  handoffStillDismissed,
   handoffSessionName,
   ownerWroteSince,
   visibleHandoffRows,
@@ -203,20 +206,140 @@ describe("which hand-off rows the conversation shows", () => {
     );
   });
 
-  it("announces a row once when it appears or its word changes", () => {
-    const sending = handoffRow(task());
-    const deliveredRow = handoffRow(task({ state: "awaiting_native" }));
+  it("announces a change made while the chat is open, once, and never what was there when it opened", () => {
+    const opened = Date.parse("2026-12-04T12:00:30.000Z");
+    const before = handoffRow(task());
+    const sending = handoffRow(task({ updatedAt: "2026-12-04T12:01:00.000Z" }));
+    const deliveredRow = handoffRow(
+      task({ state: "awaiting_native", updatedAt: "2026-12-04T12:02:00.000Z" }),
+    );
+    // Present when the chat opened, even though it arrived after first paint.
+    assert.equal(handoffAnnouncement(new Map(), [before], opened), "");
     assert.equal(
-      handoffAnnouncement(new Map(), [sending]),
+      handoffAnnouncement(new Map(), [sending], opened),
       "Claude Code: Sending…",
     );
     assert.equal(
-      handoffAnnouncement(new Map([["handoff-1", "Sending…"]]), [sending]),
+      handoffAnnouncement(
+        new Map([["handoff-1", "Sending…"]]),
+        [sending],
+        opened,
+      ),
       "",
     );
     assert.equal(
-      handoffAnnouncement(new Map([["handoff-1", "Sending…"]]), [deliveredRow]),
+      handoffAnnouncement(
+        new Map([["handoff-1", "Sending…"]]),
+        [deliveredRow],
+        opened,
+      ),
       "Claude Code: Delivered",
     );
+  });
+
+  it("keeps a dismissal only for the state it was dismissed in", () => {
+    const delivered = task({ state: "awaiting_native" });
+    const unconfirmed = task({ state: "interrupted", error: "No receipt" });
+    const otherFailure = task({
+      state: "interrupted",
+      error: "Session closed",
+    });
+    const at = handoffRevision(delivered);
+    // A dismissed Delivered row stays gone while nothing changes.
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(delivered),
+        at,
+        handoffRevision(delivered),
+      ),
+      true,
+    );
+    // A later change to a state that wants a glance brings it back.
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(unconfirmed),
+        at,
+        handoffRevision(unconfirmed),
+      ),
+      false,
+    );
+    const unconfirmedAt = handoffRevision(unconfirmed);
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(unconfirmed),
+        unconfirmedAt,
+        handoffRevision(unconfirmed),
+      ),
+      true,
+    );
+    // A different failure than the one dismissed shows again.
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(otherFailure),
+        unconfirmedAt,
+        handoffRevision(otherFailure),
+      ),
+      false,
+    );
+    // A change to a calm state does not.
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(delivered),
+        unconfirmedAt,
+        handoffRevision(delivered),
+      ),
+      true,
+    );
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(delivered),
+        null,
+        handoffRevision(delivered),
+      ),
+      false,
+    );
+    assert.deepEqual(
+      visibleHandoffRows([otherFailure], {
+        ...visibleOptions,
+        dismissedRevision: () => unconfirmedAt,
+      }).map((row) => row.word),
+      ["Not confirmed"],
+    );
+    assert.deepEqual(
+      visibleHandoffRows([unconfirmed], {
+        ...visibleOptions,
+        dismissedRevision: () => unconfirmedAt,
+      }),
+      [],
+    );
+  });
+
+  it("gives every row's buttons a name no other row shares", () => {
+    const rows = [
+      handoffRow(task({ taskId: "a", state: "awaiting_native" })),
+      handoffRow(task({ taskId: "b", state: "interrupted" })),
+      handoffRow(task({ taskId: "c", state: "awaiting_native" })),
+      handoffRow(task({ taskId: "d", targetLabel: "Fix the composer" })),
+      handoffRow(
+        task({
+          taskId: "e",
+          runtimeFamily: "codex",
+          targetLabel: "Weekly report",
+        }),
+      ),
+    ];
+    const names = handoffAccessibleNames(rows);
+    assert.deepEqual(Object.fromEntries(names), {
+      a: "Claude Code, Delivered, 1",
+      b: "Claude Code, Not confirmed",
+      c: "Claude Code, Delivered, 2",
+      d: "Claude Code · Fix the composer",
+      e: "Codex · Weekly report",
+    });
+    assert.equal(new Set(names.values()).size, rows.length);
+    // One unnamed row alone keeps the plain name.
+    assert.deepEqual(Object.fromEntries(handoffAccessibleNames([rows[0]])), {
+      a: "Claude Code",
+    });
   });
 });

@@ -2,6 +2,7 @@ import type {
   RuntimeTaskProjection,
   RuntimeTaskState,
 } from "@/shared/api/tauriRuntimeTasks";
+import { taskNoticeRevision } from "./runtimeTaskNotices";
 import { runtimeTaskNativeHandoff } from "./runtimeTaskPresentation";
 
 /**
@@ -96,6 +97,8 @@ export type HandoffRow = {
   dismissable: boolean;
   problem: boolean;
   leavesOnNextMessage: boolean;
+  /** When the app last changed this hand-off, in milliseconds. */
+  changedAt: number;
 };
 
 /** A message handed to another app's session, as opposed to Polyphonic's own
@@ -142,7 +145,29 @@ export function handoffRow(task: RuntimeTaskProjection): HandoffRow | null {
     dismissable: row.dismissable,
     problem: row.problem,
     leavesOnNextMessage: row.leavesOnNextMessage,
+    changedAt: Date.parse(task.updatedAt),
   };
+}
+
+/** What a dismissal remembers of a hand-off: its state and failure, hashed so
+ *  no diagnostic text is kept (the notices' own revision). */
+export function handoffRevision(task: RuntimeTaskProjection): string {
+  return taskNoticeRevision(task);
+}
+
+/**
+ * Whether a dismissal still covers the hand-off. It covers the hand-off only
+ * in the state it was dismissed in: a later change to a state that wants a
+ * glance (Not confirmed, Not delivered, or a different failure) brings the row
+ * back, once; a change to a calm state does not.
+ */
+export function handoffStillDismissed(
+  row: Pick<HandoffRow, "problem">,
+  dismissedRevision: string | null | undefined,
+  currentRevision: string,
+): boolean {
+  if (!dismissedRevision) return false;
+  return dismissedRevision === currentRevision || !row.problem;
 }
 
 /** Whether the owner has written in the conversation since the hand-off was
@@ -166,6 +191,8 @@ export function visibleHandoffRows(
   tasks: readonly RuntimeTaskProjection[],
   options: {
     dismissed: ReadonlySet<string>;
+    /** The revision each hand-off was dismissed at, if it was. */
+    dismissedRevision?: (task: RuntimeTaskProjection) => string | null;
     latestOwnerMessageSeconds: number | null;
     currentProblem: (task: RuntimeTaskProjection) => boolean;
   },
@@ -175,6 +202,14 @@ export function visibleHandoffRows(
     .flatMap((task) => {
       const row = handoffRow(task);
       if (!row) return [];
+      if (
+        handoffStillDismissed(
+          row,
+          options.dismissedRevision?.(task),
+          handoffRevision(task),
+        )
+      )
+        return [];
       if (
         row.leavesOnNextMessage &&
         ownerWroteSince(task, options.latestOwnerMessageSeconds)
@@ -187,13 +222,55 @@ export function visibleHandoffRows(
     .map(({ row }) => row);
 }
 
-/** What a screen reader hears when rows appear or change their word. */
+/**
+ * What a screen reader hears: a row that appears or changes its word because
+ * the app changed it while the conversation was open. The hand-offs already
+ * there when it opened are never read out, however late they arrive.
+ */
 export function handoffAnnouncement(
   previous: ReadonlyMap<string, string>,
   rows: readonly HandoffRow[],
+  openedAt: number,
 ): string {
   return rows
-    .filter((row) => previous.get(row.taskId) !== row.word)
+    .filter(
+      (row) =>
+        previous.get(row.taskId) !== row.word && row.changedAt >= openedAt,
+    )
     .map((row) => `${row.label}: ${row.word}`)
     .join(". ");
+}
+
+/**
+ * Each row's name for its buttons, unique among the rows showing: the label
+ * (with the session's name when there is one); where two are equal, the state
+ * word after it; where still equal, a count in the order they show.
+ */
+export function handoffAccessibleNames(
+  rows: readonly HandoffRow[],
+): Map<string, string> {
+  const repeated = (names: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return (name: string) => (counts.get(name) ?? 0) > 1;
+  };
+  const labels = rows.map((row) => row.label);
+  const labelRepeats = repeated(labels);
+  const withWord = rows.map((row, index) =>
+    labelRepeats(labels[index]) ? `${row.label}, ${row.word}` : row.label,
+  );
+  const wordRepeats = repeated(withWord);
+  const seen = new Map<string, number>();
+  const names = new Map<string, string>();
+  rows.forEach((row, index) => {
+    const name = withWord[index];
+    if (!wordRepeats(name)) {
+      names.set(row.taskId, name);
+      return;
+    }
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    names.set(row.taskId, `${name}, ${count}`);
+  });
+  return names;
 }

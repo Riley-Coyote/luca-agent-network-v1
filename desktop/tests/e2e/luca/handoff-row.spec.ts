@@ -294,6 +294,170 @@ test("Not confirmed and Not delivered stay past the next message until dismissed
   record("places-not-confirmed", places);
 });
 
+test("a delivered row stays when the next message fails to send, and leaves when it is sent", async ({
+  page,
+}) => {
+  await open(page, {
+    sendChannelMessageErrors: ["relay rejected event: temporary failure"],
+    runtimeTasks: [
+      handoffTask({
+        taskId: "handoff-kept",
+        // Saved before the host's report, so the report is the newer one.
+        startedAt: new Date(Date.now() - 5_000).toISOString(),
+        updatedAt: new Date(Date.now() - 5_000).toISOString(),
+      }),
+    ],
+  });
+  const handoff = row(page, "handoff-kept");
+  await expect(handoff).toContainText("Sending…");
+  // The host reports delivery now, so a message after it is later.
+  await update(page, "handoff-kept", { state: "awaiting_native" });
+  await expect(handoff).toContainText("Delivered");
+  await page.getByTestId("message-input").fill("Is it there yet?");
+  await page.keyboard.press("Enter");
+  const failed = page.getByTestId("message-send-failed");
+  await expect(failed).toHaveText(/Not sent.*Retry/);
+  // Give the row every chance to leave; a message that was not sent keeps it.
+  await page.waitForTimeout(750);
+  await expect(handoff).toContainText("Delivered");
+  await still(page, "09-delivered-kept-after-failed-send");
+  await failed.getByRole("button", { name: "Retry sending message" }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(handoff).toHaveCount(0);
+});
+
+test("a dismissal covers the hand-off only in the state it was in", async ({
+  page,
+}) => {
+  await open(page, {
+    runtimeTasks: [
+      handoffTask({ taskId: "handoff-once", state: "awaiting_native" }),
+    ],
+  });
+  const handoff = row(page, "handoff-once");
+  await expect(handoff).toContainText("Delivered");
+  await handoff.getByRole("button", { name: "Dismiss Claude Code" }).click();
+  await expect(handoff).toHaveCount(0);
+  // A dismissed Delivered row stays gone after a reload.
+  await page.reload();
+  await expect(page.getByTestId("message-input")).toBeVisible();
+  await page.waitForTimeout(750);
+  await expect(handoff).toHaveCount(0);
+  // A later change to a state that wants a glance brings it back, once.
+  await update(page, "handoff-once", {
+    state: "interrupted",
+    error: "Delivery could not be confirmed.",
+    updatedAt: new Date(Date.now() + 120_000).toISOString(),
+  });
+  await expect(handoff).toContainText("Not confirmed");
+  await still(page, "10-returned-after-dismissal");
+  await handoff.getByRole("button", { name: "Dismiss Claude Code" }).click();
+  await expect(handoff).toHaveCount(0);
+  await update(page, "handoff-once", {
+    state: "interrupted",
+    error: "Delivery could not be confirmed.",
+    updatedAt: new Date(Date.now() + 180_000).toISOString(),
+  });
+  await page.waitForTimeout(750);
+  await expect(handoff).toHaveCount(0);
+  // A different failure than the one dismissed shows again.
+  await update(page, "handoff-once", {
+    state: "interrupted",
+    error: "The session closed before it answered.",
+    updatedAt: new Date(Date.now() + 240_000).toISOString(),
+  });
+  await expect(handoff).toContainText("Not confirmed");
+});
+
+test("hand-offs there when the chat opens are never read out; a change while it is open is", async ({
+  page,
+}) => {
+  const before = new Date(Date.now() - 30_000).toISOString();
+  await open(page, {
+    runtimeTasks: [
+      handoffTask({
+        taskId: "present-one",
+        targetLabel: "Fix the composer",
+        startedAt: before,
+        updatedAt: before,
+      }),
+      handoffTask({
+        taskId: "present-two",
+        targetLabel: "Release notes",
+        startedAt: before,
+        updatedAt: before,
+      }),
+      handoffTask({
+        taskId: "present-three",
+        runtimeFamily: "codex",
+        targetLabel: "Weekly report",
+        startedAt: before,
+        updatedAt: before,
+      }),
+    ],
+  });
+  const announcer = page.getByTestId("handoff-announcer");
+  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(3);
+  await page.waitForTimeout(1_000);
+  const onOpening = await announcer.textContent();
+  await update(page, "present-two", { state: "awaiting_native" });
+  await expect(row(page, "present-two")).toContainText("Delivered");
+  await expect(announcer).toHaveText("Claude Code · Release notes: Delivered");
+  record("announcements-three-present", {
+    onOpening,
+    afterOneChanged: await announcer.textContent(),
+  });
+  expect(onOpening).toBe("");
+});
+
+test("every row's buttons have a name no other row shares", async ({
+  page,
+}) => {
+  await open(page, {
+    runtimeTasks: [
+      handoffTask({
+        taskId: "unnamed-one",
+        state: "awaiting_native",
+        startedAt: new Date(Date.now() + 10_000).toISOString(),
+      }),
+      handoffTask({
+        taskId: "unnamed-two",
+        state: "awaiting_native",
+        startedAt: new Date(Date.now() + 20_000).toISOString(),
+      }),
+      handoffTask({
+        taskId: "unnamed-three",
+        state: "interrupted",
+        startedAt: new Date(Date.now() + 30_000).toISOString(),
+      }),
+      handoffTask({
+        taskId: "named-codex",
+        runtimeFamily: "codex",
+        state: "awaiting_native",
+        targetLabel: "Weekly report",
+        providerSessionId: "4b1c0f9e-1111-4222-8333-944445555666",
+        startedAt: new Date(Date.now() + 40_000).toISOString(),
+      }),
+    ],
+  });
+  const rows = page.locator('[data-testid^="handoff-row-"]');
+  await expect(rows).toHaveCount(4);
+  const names = await rows
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getAttribute("aria-label") ?? ""),
+    );
+  record("button-names", names);
+  expect(new Set(names).size).toBe(names.length);
+  expect(names).toEqual([
+    "Dismiss Claude Code, Delivered, 1",
+    "Dismiss Claude Code, Delivered, 2",
+    "Dismiss Claude Code, Not confirmed",
+    "Open in Codex, Codex · Weekly report",
+    "Dismiss Codex · Weekly report",
+  ]);
+});
+
 test("Not delivered has no Retry while the app says it cannot retry", async ({
   page,
 }) => {
@@ -407,6 +571,101 @@ test("two hand-offs at once are two rows, oldest first", async ({ page }) => {
     sending: await timesShown(page, "Sending…"),
     delivered: await timesShown(page, "Delivered"),
   });
+});
+
+test("the panel's room is measured again when the window resizes or the message box moves", async ({
+  page,
+}) => {
+  const fourRows = [
+    handoffTask({
+      taskId: "room-1",
+      state: "awaiting_native",
+      targetLabel: "Fix the composer",
+      startedAt: new Date(Date.now() + 10_000).toISOString(),
+    }),
+    handoffTask({
+      taskId: "room-2",
+      state: "interrupted",
+      targetLabel: "Release notes",
+      startedAt: new Date(Date.now() + 20_000).toISOString(),
+    }),
+    handoffTask({
+      taskId: "room-3",
+      runtimeFamily: "codex",
+      targetLabel: "Weekly report",
+      startedAt: new Date(Date.now() + 30_000).toISOString(),
+    }),
+    handoffTask({
+      taskId: "room-4",
+      runtimeFamily: "codex",
+      state: "awaiting_native",
+      targetLabel: "Codex session 0a1b2c3d",
+      startedAt: new Date(Date.now() + 40_000).toISOString(),
+    }),
+  ];
+  await open(page, { runtimeTasks: fourRows });
+  const rows = page.locator('[data-testid^="handoff-row-"]');
+  await expect(rows).toHaveCount(4);
+  const room = () =>
+    page.evaluate(() => {
+      const stack = document.querySelector<HTMLElement>(".luca-room-stack");
+      const body = document.querySelector<HTMLElement>(
+        ".luca-room-stack__body",
+      );
+      const composer = document.querySelector(
+        '[data-testid="message-composer"]',
+      );
+      if (!stack || !body || !composer) throw new Error("No panel.");
+      const composerTop = composer.getBoundingClientRect().top;
+      return {
+        rest: stack.style.getPropertyValue("--luca-room-stack-rest"),
+        whole: stack.style.getPropertyValue("--luca-room-stack-whole"),
+        stackBottom: Math.round(stack.getBoundingClientRect().bottom),
+        composerTop: Math.round(composerTop),
+        scrolls: body.scrollHeight > body.clientHeight + 1,
+        // Every row's bottom, against the top of the message box.
+        rowsClear: [
+          ...document.querySelectorAll('[data-testid^="handoff-row-"]'),
+        ].every((row) => row.getBoundingClientRect().bottom <= composerTop + 1),
+      };
+    });
+  const settle = async () => {
+    await waitForAnimations(page);
+    await page.waitForTimeout(400);
+  };
+  // The empty chat holds the message box in its middle once it knows it is
+  // empty; the panel is measured again when the box moves there.
+  await expect(
+    page.locator("[data-first-message-column][data-first-message]"),
+  ).toHaveCount(1);
+  await settle();
+  const opened = await room();
+  await still(page, "11-room-before-resize-1311");
+  await page.setViewportSize(NARROW);
+  await settle();
+  const narrow = await room();
+  await page.setViewportSize(WIDE);
+  await settle();
+  const resized = await room();
+  await still(page, "11-room-after-resize-1311");
+  // The last row can always be reached: the panel scrolls, under a fade.
+  await page.locator(".luca-room-stack__body").evaluate((body) => {
+    body.scrollTop = body.scrollHeight;
+  });
+  const last = await rows.last().boundingBox();
+  record("room-on-resize", { opened, narrow, resized, last });
+  for (const each of [opened, narrow, resized]) {
+    // An empty chat has no conversation to keep in view: the panel may use
+    // all the room above the message box, so all four rows show.
+    expect(each.rest).toBe(each.whole);
+    expect(each.stackBottom).toBeLessThanOrEqual(each.composerTop + 1);
+    expect(each.scrolls).toBe(false);
+    expect(each.rowsClear).toBe(true);
+  }
+  expect(resized).toEqual(opened);
+  expect(last && last.y + last.height).toBeLessThanOrEqual(
+    resized.composerTop + 1,
+  );
 });
 
 test("the row matches its neighbours' type, spacing and left edge", async ({

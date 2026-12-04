@@ -700,12 +700,13 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
     updatedAt: new Date(Date.now() + 2000).toISOString(),
   });
   await expect(row).toHaveCount(0);
+  // A different failure after the dismissal shows again, on the row.
   await emitTask(page, {
     ...failure,
     updatedAt: new Date(Date.now() + 3000).toISOString(),
     error: "A different confirmed failure",
   });
-  await expect(row).toHaveCount(0);
+  await expect(row).toContainText("Not confirmed");
   await expect(notice).toHaveCount(0);
 });
 

@@ -330,24 +330,30 @@ export type RoomStackMode = "rest" | "shown" | "hidden";
  *  and the whole height above the message box, for an open form. `conversation`
  *  is the card's top to the message box; `stackBottom` is how far the stack's
  *  bottom lies below the card's top; `above` is what else of the overlay sits
- *  over the stack (an exchange strip, a notice). */
+ *  over the stack (an exchange strip, a notice). While the conversation is
+ *  empty and holds the message box in its middle (`empty`), there is nothing
+ *  of it to keep in view, so the rest height is the whole height above. */
 export function roomStackReach({
   above,
   conversation,
+  empty = false,
   stackBottom,
 }: {
   above: number;
   conversation: number;
+  empty?: boolean;
   stackBottom: number;
 }): { rest: number; whole: number } {
   const whole = Math.max(
     0,
     Math.floor(stackBottom - above - ROOM_STACK_TOP_CLEARANCE),
   );
-  const rest = Math.max(
-    0,
-    Math.min(whole, Math.floor(conversation * ROOM_STACK_REST_SHARE)),
-  );
+  const rest = empty
+    ? whole
+    : Math.max(
+        0,
+        Math.min(whole, Math.floor(conversation * ROOM_STACK_REST_SHARE)),
+      );
   return { rest, whole };
 }
 

@@ -34,6 +34,7 @@ import { runtimeTasksKey } from "@/features/capabilities/useRuntimeTasks";
 import {
   RuntimeTaskHandoffAnnouncer,
   RuntimeTaskHandoffLine,
+  useHandoffAccessibleNames,
   useRuntimeTaskHandoffRows,
 } from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
@@ -719,7 +720,7 @@ export function ConversationAgentActivityStrip({
   // A message handed to another app's session: its own row here, and its
   // only place in the conversation (quiet shell only; the classic layout
   // keeps its receipt).
-  const { acknowledge: acknowledgeHandoff, rows: handoffRows } =
+  const { dismiss: dismissHandoff, rows: handoffRows } =
     useRuntimeTaskHandoffRows({
       channelId,
       dismissed: dismissedRuntimeTasks,
@@ -735,13 +736,7 @@ export function ConversationAgentActivityStrip({
       }),
     [],
   );
-  const dismissHandoff = React.useCallback(
-    (taskId: string) => {
-      acknowledgeHandoff(taskId);
-      dismissRuntimeTask(taskId);
-    },
-    [acknowledgeHandoff, dismissRuntimeTask],
-  );
+  const handoffNames = useHandoffAccessibleNames(handoffRows);
   const visibleRuntimeTasks = runtimeTasks.filter(
     (task) =>
       (!quietRuntimeTasks ||
@@ -1161,6 +1156,7 @@ export function ConversationAgentActivityStrip({
       {handoffRows.map((row) => (
         <RuntimeTaskHandoffLine
           key={row.taskId}
+          name={handoffNames.get(row.taskId) ?? row.label}
           onDismiss={dismissHandoff}
           row={row}
         />
@@ -1270,7 +1266,7 @@ export function ConversationAgentActivityStrip({
       <span aria-live="polite" className="sr-only">
         {liveAnnouncement}
       </span>
-      <RuntimeTaskHandoffAnnouncer rows={handoffRows} />
+      <RuntimeTaskHandoffAnnouncer key={channelId} rows={handoffRows} />
     </section>
   );
 }

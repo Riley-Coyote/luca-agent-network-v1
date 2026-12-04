@@ -15,7 +15,9 @@ import { HarnessLogo } from "@/shared/ui/HarnessLogo";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import {
   type HandoffRow,
+  handoffAccessibleNames,
   handoffAnnouncement,
+  handoffRevision,
   handoffRow,
   visibleHandoffRows,
 } from "../lib/runtimeTaskHandoff";
@@ -30,7 +32,44 @@ import {
 
 const NOTICES_CHANGED = "polyphonic:runtime-task-notices-changed";
 
-/** The newest message the owner wrote in this conversation, in seconds. */
+/** Which hand-offs the owner dismissed, and in what state: browser storage,
+ *  per owner and community, so a dismissed row stays gone after a reload. */
+const HANDOFF_DISMISSED_KEY = "polyphonic.runtime-task-handoffs.v1";
+/** Enough for every recent hand-off; the oldest dismissals fall off. */
+const HANDOFF_DISMISSED_LIMIT = 200;
+
+type HandoffDismissals = Record<string, string>;
+
+function handoffKey(task: RuntimeTaskProjection): string {
+  return JSON.stringify([task.conversationId, task.taskId]);
+}
+
+function readHandoffDismissals(scope: string): HandoffDismissals {
+  try {
+    const value = JSON.parse(
+      localStorage.getItem(`${HANDOFF_DISMISSED_KEY}:${scope}`) ?? "null",
+    );
+    if (!value || typeof value !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function writeHandoffDismissals(scope: string, dismissals: HandoffDismissals) {
+  const entries = Object.entries(dismissals).slice(-HANDOFF_DISMISSED_LIMIT);
+  localStorage.setItem(
+    `${HANDOFF_DISMISSED_KEY}:${scope}`,
+    JSON.stringify(Object.fromEntries(entries)),
+  );
+}
+
+/** The newest message the owner sent in this conversation, in seconds. A
+ *  message still sending, or one that failed to send, is not sent yet. */
 function latestOwnerMessageSeconds(
   messages: readonly RelayEvent[] | undefined,
   owner: string,
@@ -38,6 +77,7 @@ function latestOwnerMessageSeconds(
   let latest: number | null = null;
   for (const message of messages ?? []) {
     if (normalizePubkey(message.pubkey) !== owner) continue;
+    if (message.pending || message.sendFailed) continue;
     if (latest === null || message.created_at > latest)
       latest = message.created_at;
   }
@@ -47,9 +87,10 @@ function latestOwnerMessageSeconds(
 /**
  * The hand-offs a conversation shows in its "Current work" panel.
  *
- * A delivered row leaves when the owner writes their next message here. A
- * row that went wrong stays until it is dismissed, and its dismissal is the
- * same acknowledgement the rail reads, so it is closed everywhere at once.
+ * A delivered row leaves when the owner's next message here is sent. A row
+ * that went wrong stays until it is dismissed, and its dismissal is the same
+ * acknowledgement the rail reads, so it is closed everywhere at once. A
+ * dismissal covers the hand-off only in the state it was in.
  */
 export function useRuntimeTaskHandoffRows({
   channelId,
@@ -74,7 +115,11 @@ export function useRuntimeTaskHandoffRows({
   React.useEffect(() => {
     if (!enabled) return;
     const storageChanged = (event: StorageEvent) => {
-      if (event.key === null || event.key.startsWith(TASK_NOTICE_KEY))
+      if (
+        event.key === null ||
+        event.key.startsWith(TASK_NOTICE_KEY) ||
+        event.key.startsWith(HANDOFF_DISMISSED_KEY)
+      )
         refresh();
     };
     window.addEventListener("storage", storageChanged);
@@ -89,6 +134,13 @@ export function useRuntimeTaskHandoffRows({
     void revision;
     return readTaskNoticeMemory(localStorage, scope, since.current);
   }, [revision, scope]);
+  // This window's own dismissals, kept even where browser storage is not.
+  const [localDismissals, setLocalDismissals] =
+    React.useState<HandoffDismissals>({});
+  const dismissals = React.useMemo(() => {
+    void revision;
+    return { ...readHandoffDismissals(scope), ...localDismissals };
+  }, [localDismissals, revision, scope]);
 
   // Read only while a delivered row could be waiting for that message.
   const watchingMessages =
@@ -98,6 +150,7 @@ export function useRuntimeTaskHandoffRows({
     tasks.some(
       (task) =>
         !dismissed.has(task.taskId) &&
+        !dismissals[handoffKey(task)] &&
         handoffRow(task)?.leavesOnNextMessage === true,
     );
   const subscribe = React.useCallback(
@@ -121,18 +174,31 @@ export function useRuntimeTaskHandoffRows({
       enabled
         ? visibleHandoffRows(tasks, {
             dismissed,
+            dismissedRevision: (task) => dismissals[handoffKey(task)] ?? null,
             latestOwnerMessageSeconds: latestOwnerSeconds,
             currentProblem: (task) =>
               visibleTaskNotices([task], memory).length > 0,
           })
         : [],
-    [dismissed, enabled, latestOwnerSeconds, memory, tasks],
+    [dismissals, dismissed, enabled, latestOwnerSeconds, memory, tasks],
   );
 
-  const acknowledge = React.useCallback(
+  const dismiss = React.useCallback(
     (taskId: string) => {
       const task = tasks.find((each) => each.taskId === taskId);
-      if (!task || !handoffRow(task)?.problem) return;
+      const row = task ? handoffRow(task) : null;
+      if (!task || !row?.dismissable) return;
+      const key = handoffKey(task);
+      const at = handoffRevision(task);
+      setLocalDismissals((current) => ({ ...current, [key]: at }));
+      try {
+        const stored = readHandoffDismissals(scope);
+        delete stored[key];
+        writeHandoffDismissals(scope, { ...stored, [key]: at });
+      } catch {
+        // The row still closes for this window without browser storage.
+      }
+      if (!row.problem) return;
       try {
         const latest = readTaskNoticeMemory(localStorage, scope, since.current);
         writeTaskNoticeMemory(
@@ -150,14 +216,17 @@ export function useRuntimeTaskHandoffRows({
     [scope, tasks],
   );
 
-  return { acknowledge, rows };
+  return { dismiss, rows };
 }
 
 /** One hand-off, drawn as the panel's other rows are: mark, label, word. */
 export function RuntimeTaskHandoffLine({
+  name,
   onDismiss,
   row,
 }: {
+  /** The row's name for its buttons, unique among the rows showing. */
+  name: string;
   onDismiss: (taskId: string) => void;
   row: HandoffRow;
 }) {
@@ -185,6 +254,7 @@ export function RuntimeTaskHandoffLine({
         </span>
         {row.canOpen ? (
           <button
+            aria-label={`Open in ${row.app}, ${name}`}
             className="luca-activity-item__action"
             disabled={opening}
             onClick={() => {
@@ -200,6 +270,7 @@ export function RuntimeTaskHandoffLine({
         ) : null}
         {row.canRetry ? (
           <button
+            aria-label={`Retry ${name}`}
             className="luca-activity-item__action"
             onClick={() => void retryRuntimeTask(row.taskId)}
             type="button"
@@ -210,7 +281,7 @@ export function RuntimeTaskHandoffLine({
         ) : null}
         {row.dismissable ? (
           <button
-            aria-label={`Dismiss ${row.label}`}
+            aria-label={`Dismiss ${name}`}
             className="luca-activity-item__action"
             onClick={() => onDismiss(row.taskId)}
             type="button"
@@ -224,24 +295,35 @@ export function RuntimeTaskHandoffLine({
   );
 }
 
-/** Says a row's word once when it appears or changes; never on first paint. */
+/** The rows' button names, unique among the rows showing. */
+export function useHandoffAccessibleNames(rows: readonly HandoffRow[]) {
+  return React.useMemo(() => handoffAccessibleNames(rows), [rows]);
+}
+
+/**
+ * Says a row's word once when the app changes it while the conversation is
+ * open. What was there when it opened is never read out, however late it
+ * arrives. Keyed by conversation, so each one opens afresh.
+ */
 export function RuntimeTaskHandoffAnnouncer({
   rows,
 }: {
   rows: readonly HandoffRow[];
 }) {
-  const spoken = React.useRef<Map<string, string> | null>(null);
+  const openedAt = React.useRef(Date.now());
+  const spoken = React.useRef(new Map<string, string>());
   const [message, setMessage] = React.useState("");
   React.useEffect(() => {
-    const previous = spoken.current;
+    const next = handoffAnnouncement(spoken.current, rows, openedAt.current);
     spoken.current = new Map(rows.map((row) => [row.taskId, row.word]));
-    if (previous) {
-      const next = handoffAnnouncement(previous, rows);
-      if (next) setMessage(next);
-    }
+    if (next) setMessage(next);
   }, [rows]);
   return (
-    <span aria-live="polite" className="sr-only">
+    <span
+      aria-live="polite"
+      className="sr-only"
+      data-testid="handoff-announcer"
+    >
       {message}
     </span>
   );

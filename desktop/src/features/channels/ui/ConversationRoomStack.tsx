@@ -93,6 +93,8 @@ export function ConversationRoomStack({
       '[data-testid="channel-drop-zone"]',
     );
     if (!stack || !parent || !section) return;
+    // An empty conversation holds the message box in its middle.
+    const column = stack.closest("[data-first-message-column]");
     const measure = () => {
       const composer = section.querySelector<HTMLElement>(
         '[data-testid="message-composer"]',
@@ -110,6 +112,11 @@ export function ConversationRoomStack({
         conversation:
           (composer?.getBoundingClientRect().top ?? sectionBox.bottom) -
           sectionBox.top,
+        empty: Boolean(
+          column?.matches(
+            "[data-first-message], [data-first-message-draining]",
+          ),
+        ),
         stackBottom: stackBox.bottom - sectionBox.top,
       });
       setReach((previous) =>
@@ -152,11 +159,30 @@ export function ConversationRoomStack({
     if (composerPlane) resize.observe(composerPlane);
     const mutations = new MutationObserver(measure);
     mutations.observe(stack, { childList: true, subtree: true });
+    // The first message carries the message box down from the middle. It
+    // moves without changing size, which no size observer sees, so the
+    // stack's room is measured again when it moves.
+    const moved = new MutationObserver(measure);
+    if (column)
+      moved.observe(column, {
+        attributeFilter: [
+          "data-first-message",
+          "data-first-message-draining",
+          "data-first-message-leaving",
+        ],
+      });
+    const overlay = stack.closest('[data-testid="channel-composer-overlay"]');
+    const settled = (event: Event) => {
+      if (event.target === overlay) measure();
+    };
+    overlay?.addEventListener("transitionend", settled);
     const body = bodyRef.current;
     body?.addEventListener("scroll", edges, { passive: true });
     return () => {
       resize.disconnect();
       mutations.disconnect();
+      moved.disconnect();
+      overlay?.removeEventListener("transitionend", settled);
       body?.removeEventListener("scroll", edges);
     };
   }, [askCount]);
