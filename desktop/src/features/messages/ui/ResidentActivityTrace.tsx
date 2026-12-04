@@ -32,9 +32,14 @@ export type ResidentActivityTraceProps = {
   /** Preserve the enclosing row's profile popover when displaying its name. */
   identityNode?: React.ReactNode;
   /**
-   * The desktop's own check says this Mac can't reach the model. The phrase
-   * becomes this sentence and the mark rests until a check or a frame says
+   * The desktop's own check says this Mac can't reach the model: the mark
+   * rests and the phrase stops shimmering until a check or a frame says
    * otherwise (WP-73).
+   */
+  waitingOnModel?: boolean;
+  /**
+   * The sentence to say in place of the phrase, when this header is where the
+   * row says it (no reply text yet). Null leaves the phrase as it is.
    */
   modelUnreachableLabel?: string | null;
 };
@@ -164,6 +169,7 @@ export function ResidentActivityTrace({
   stopping = false,
   showIdentity = false,
   identityNode,
+  waitingOnModel = false,
   modelUnreachableLabel = null,
 }: ResidentActivityTraceProps) {
   const live = trace.status === "working";
@@ -173,7 +179,7 @@ export function ResidentActivityTrace({
     now,
   } = useVisibleActivityClock(live);
   // Nothing is arriving while the model can't be reached: no shimmer, no pour.
-  const waiting = live && modelUnreachableLabel !== null;
+  const waiting = live && waitingOnModel;
   const animate = clockAnimate && !waiting;
   const {
     conversationId,
@@ -231,7 +237,7 @@ export function ResidentActivityTrace({
   // Riley, 2026-09-15: one plain phrase, and it changes as the step changes.
   // Not the runtime's thought header, not its narration, not its arguments.
   const phrase =
-    (live ? modelUnreachableLabel : null) ??
+    (waiting ? modelUnreachableLabel : null) ??
     namedTool ??
     activityPhrase({
       step: latestActivity
@@ -318,7 +324,7 @@ export function ResidentActivityTrace({
             ) : (
               <span
                 className={
-                  waiting
+                  waiting && modelUnreachableLabel !== null
                     ? "resident-activity-status-text text-ink-muted"
                     : "resident-activity-status-text"
                 }

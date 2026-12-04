@@ -730,9 +730,7 @@ export const ChannelPane = React.memo(function ChannelPane({
   //
   // The shelf keeps what has no row: terminal states that need the owner
   // (interrupted, needs attention — a resident who failed before saying
-  // anything), permission cards, runtime tasks, and someone typing. A live
-  // resident whose model this Mac can't reach is owner attention too (WP-73):
-  // the shelf says so beside the row until the check or a frame clears it.
+  // anything), permission cards, runtime tasks, and someone typing.
   const attentionResidentKeys = React.useMemo(() => {
     const keys = new Set<string>();
     for (const [pubkey, state] of presentationStateByPubkey ?? []) {
@@ -740,13 +738,8 @@ export const ChannelPane = React.memo(function ChannelPane({
         keys.add(normalizePubkey(pubkey));
       }
     }
-    for (const [pubkey, activity] of managedActivity ?? []) {
-      if (activity.modelUnreachable && !activity.settled) {
-        keys.add(normalizePubkey(pubkey));
-      }
-    }
     return keys;
-  }, [managedActivity, presentationStateByPubkey]);
+  }, [presentationStateByPubkey]);
   const stripPresentationState = React.useMemo(() => {
     if (!attentionResidentKeys) return presentationStateByPubkey;
     return new Map(

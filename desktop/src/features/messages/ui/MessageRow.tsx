@@ -753,13 +753,19 @@ export const MessageRow = React.memo(
           residentMarkLive === "writing" && message.body === ""
           ? "writing"
           : null;
-    // The header's live words already speak when they carry the can't-reach
-    // sentence; the status line repeats it for the eye, not a second time for
-    // a screen reader.
-    const headerSpeaksModelCopy = Boolean(
+    // Said once, where the row's phase word lives: in the header while no
+    // text has arrived, on the status line once the reply has begun. Never
+    // both. If the header has no live word to replace, the status line says
+    // it, so the sentence is never lost either.
+    const headerShowsModelCopy = Boolean(
       modelUnreachableCopy &&
+        replyBody.length === 0 &&
         (activityTrace ? activityTrace.status === "working" : activityWord),
     );
+    const statusLineModelUnreachable =
+      modelUnreachableCopy && !headerShowsModelCopy
+        ? (message.managedPresentation?.modelUnreachable ?? null)
+        : null;
     const managedStatusNode = (() => {
       if (interruptedOwnerReceipt) {
         return (
@@ -783,7 +789,11 @@ export const MessageRow = React.memo(
         managed.phase,
         managed.failure,
         managed.handoffTargetName ?? null,
-        managed.modelUnreachable ?? null,
+        // A failed turn says why on its ending; a live one only here when
+        // the header is not already saying it.
+        managed.failure
+          ? (managed.modelUnreachable ?? null)
+          : statusLineModelUnreachable,
       );
       if (!status) return null;
       return (
@@ -801,7 +811,7 @@ export const MessageRow = React.memo(
               : "text-muted-foreground",
           )}
           data-testid="managed-response-status"
-          role={headerSpeaksModelCopy ? undefined : "status"}
+          role="status"
         >
           {status.label}
         </p>
@@ -876,7 +886,7 @@ export const MessageRow = React.memo(
         {activityWord ? (
           <span
             className={
-              modelUnreachableCopy && !stopping
+              headerShowsModelCopy && !stopping
                 ? "text-ink-muted"
                 : "text-ink-faint"
             }
@@ -885,7 +895,9 @@ export const MessageRow = React.memo(
           >
             {stopping
               ? "stopping"
-              : (modelUnreachableCopy?.label ?? activityWord)}
+              : headerShowsModelCopy && modelUnreachableCopy
+                ? modelUnreachableCopy.label
+                : activityWord}
             {/* The word says what; the cells say it is alive. A turn being
                 stopped is winding down, so it says so and goes still. A turn
                 whose model can't be reached is waiting, so its cells rest. */}
@@ -993,7 +1005,10 @@ export const MessageRow = React.memo(
           ) : undefined
         }
         stopping={stopping}
-        modelUnreachableLabel={modelUnreachableCopy?.label ?? null}
+        waitingOnModel={Boolean(modelUnreachableCopy)}
+        modelUnreachableLabel={
+          headerShowsModelCopy ? (modelUnreachableCopy?.label ?? null) : null
+        }
         onStop={
           showStop && stopPubkey
             ? () => residentStop?.onStop(stopPubkey)

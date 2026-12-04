@@ -82,17 +82,6 @@
   background-clip: text;
 }
 
-/* Live, but this Mac can't reach the model (WP-73): nothing is arriving, so
- * the line states it at rest in the attention ink, as a needs-attention line
- * does, instead of shimmering as if work were flowing. */
-:root[data-luca-shell]
-  .luca-activity-item[data-activity-waiting="model"]
-  .luca-activity-item__label {
-  animation: none;
-  background: none;
-  color: hsl(var(--mn-ink-muted));
-}
-
 :root[data-luca-shell] .luca-activity-item__detail {
   color: hsl(var(--mn-ink-faint) / 0.82);
   flex: 0 1 auto;

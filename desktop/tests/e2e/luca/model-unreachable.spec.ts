@@ -18,6 +18,11 @@ import { FEATURE_OVERRIDES_STORAGE_KEY } from "../../helpers/features";
  * and the row's live header is that trace (its phrase and its sandpile mark).
  * The turns here get one too, as the native side would publish it. One test
  * runs without it, for the header word a trace-less row shows.
+ *
+ * Said once: while a turn is live the words are on screen in exactly one
+ * place — the header of a row with no text yet, the status line of a row that
+ * has begun writing — and the shelf does not show a working resident. Its
+ * ending is the shelf's failed item, with Retry.
  */
 
 const CHANNEL_ID = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
@@ -27,7 +32,7 @@ const CLAUDE = TEST_IDENTITIES.alice.pubkey;
 const T0 = new Date("2026-12-03T22:00:00.000Z");
 const STILLS =
   process.env.WP73_STILLS ??
-  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73";
+  "/private/tmp/claude-501/s/366937360359/scratchpad/stills73b";
 
 const CANT_REACH = "Can’t reach Claude · Still trying";
 const THINKING = "Thinking";
@@ -258,6 +263,47 @@ function shelfLine(page: Page): Locator {
     .locator(".luca-activity-item__label");
 }
 
+/** How many visible pieces of text on the whole screen carry `text`. */
+async function timesShown(page: Page, text: string) {
+  return page.evaluate((needle) => {
+    let shown = 0;
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+    );
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.textContent?.includes(needle)) continue;
+      const element = node.parentElement;
+      if (!element) continue;
+      const box = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      if (
+        box.width > 1 &&
+        box.height > 1 &&
+        style.visibility !== "hidden" &&
+        Number(style.opacity) > 0
+      )
+        shown += 1;
+    }
+    return shown;
+  }, text);
+}
+
+/** Stop controls a sighted owner can see. */
+function stops(page: Page) {
+  return page
+    .getByRole("button", { name: /^Stop\b/ })
+    .filter({ visible: true });
+}
+
+/** The words, said exactly once, with one Stop and no working shelf item. */
+async function saidOnce(page: Page, text: string) {
+  expect(await timesShown(page, text)).toBe(1);
+  await expect(stops(page)).toHaveCount(1);
+  await expect(page.getByTestId(`resident-activity-${CLAUDE}`)).toHaveCount(0);
+}
+
 async function still(page: Page, name: string) {
   mkdirSync(STILLS, { recursive: true });
   await waitForAnimations(page);
@@ -345,21 +391,17 @@ test("two failed checks after 15 s of silence say it can't reach Claude, and a g
   // The confirming check, 5 s after the first.
   await silence(turn, 1_000);
   expect(await checkCalls(page)).toBe(2);
+  // No text yet: the header says it, and nothing else does.
   await expect(rowWord(page)).toHaveText(CANT_REACH);
-  await expect(statusLine(page)).toHaveText(CANT_REACH);
-  await expect(shelfLine(page)).toHaveText(CANT_REACH);
+  await expect(statusLine(page)).toHaveCount(0);
+  await expect(shelfLine(page)).toHaveCount(0);
+  await saidOnce(page, "reach");
   // The mark rests: its own still form, while nothing is arriving.
   await expect(
     responseRow(page).locator('[data-activity-waiting="model"]'),
   ).toHaveCount(1);
   expect(await markMoving(page)).toBe(false);
-  // The shelf line rests too: no shimmer while nothing is arriving.
-  expect(
-    await shelfLine(page).evaluate(
-      (node) => getComputedStyle(node).animationName,
-    ),
-  ).toBe("none");
-  await still(page, "01-cant-reach-claude");
+  await still(page, "01-cant-reach-no-text-yet");
 
   await setCheck(page, "reachable");
   await silence(turn, 15_000);
@@ -371,7 +413,8 @@ test("two failed checks after 15 s of silence say it can't reach Claude, and a g
     responseRow(page).locator('[data-activity-waiting="model"]'),
   ).toHaveCount(0);
   expect(await markMoving(page)).toBe(true);
-  await still(page, "02-cleared");
+  expect(await timesShown(page, "reach")).toBe(0);
+  await still(page, "03-cleared");
   expect(errors).toEqual([]);
 });
 
@@ -457,7 +500,7 @@ test("the ending is honest: a failure after can't-reach says so, with Retry", as
   await expect(shelfLine(page)).toHaveText(COULDNT_REACH);
   const retry = page.getByRole("button", { name: "Retry Claude Code" });
   await expect(retry).toBeVisible();
-  await still(page, "03-failed-couldnt-reach-retry");
+  await still(page, "04-failed-couldnt-reach-retry");
   // Retry is as far from the message box by keyboard as it is today.
   expect(await tabsToRetry(page)).toBe(retryTabsToday);
   await silence(turn, 30_000);
@@ -465,7 +508,7 @@ test("the ending is honest: a failure after can't-reach says so, with Retry", as
   expect(errors).toEqual([]);
 });
 
-test("a turn that had begun writing: the status line says it too, then ends honestly", async ({
+test("a turn that had begun writing: the status line says it, alone, then ends honestly", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -475,9 +518,16 @@ test("a turn that had begun writing: the status line says it too, then ends hone
   await emit(turn, "public_chunk", { public_chunk: "The summary so far" });
   await expect(responseRow(page)).toContainText("The summary so far");
   await silence(turn, 20_000);
-  await expect(rowWord(page)).toHaveText(CANT_REACH);
+  // Text has begun: the status line says it; the header keeps its phase.
   await expect(statusLine(page)).toHaveText(CANT_REACH);
-  await expect(shelfLine(page)).toHaveText(CANT_REACH);
+  await expect(rowWord(page)).not.toContainText("reach");
+  await expect(shelfLine(page)).toHaveCount(0);
+  await saidOnce(page, "reach");
+  await expect(
+    responseRow(page).locator('[data-activity-waiting="model"]'),
+  ).toHaveCount(1);
+  expect(await markMoving(page)).toBe(false);
+  await still(page, "02-cant-reach-begun-writing");
 
   await fail(turn);
   await expect(statusLine(page)).toHaveText(COULDNT_REACH);
@@ -554,10 +604,10 @@ test("announced once, politely; the mark rests under reduced motion as well", as
   expect([...new Set(announced.map((line) => line.split("|")[0]))]).toEqual([
     "polite",
   ]);
-  // The status line and the shelf repeat the words for the eye only.
-  await expect(statusLine(page)).toHaveText(CANT_REACH);
-  await expect(statusLine(page)).not.toHaveAttribute("role", "status");
-  await expect(shelfLine(page)).toHaveText(CANT_REACH);
+  // Nothing repeats it: no status line, no shelf item.
+  await expect(statusLine(page)).toHaveCount(0);
+  await expect(shelfLine(page)).toHaveCount(0);
+  await saidOnce(page, "reach");
   expect(await markMoving(page)).toBe(false);
   expect(errors).toEqual([]);
 });
@@ -577,8 +627,9 @@ test("without a native trace: the header word says it, its cells rest, and it cl
   await watchAnnouncements(page);
   await silence(turn, 5_000);
   await expect(rowWord(page)).toHaveText(CANT_REACH);
-  await expect(statusLine(page)).toHaveText(CANT_REACH);
-  await expect(shelfLine(page)).toHaveText(CANT_REACH);
+  await expect(statusLine(page)).toHaveCount(0);
+  await expect(shelfLine(page)).toHaveCount(0);
+  await saidOnce(page, "reach");
   await expect(responseRow(page).getByTestId("thinking-cells")).toHaveAttribute(
     "data-resting",
     "true",
@@ -588,7 +639,6 @@ test("without a native trace: the header word says it, its cells rest, and it cl
   expect([
     ...new Set((await announcements(page)).map((line) => line.split("|")[1])),
   ]).toEqual(["resident-activity-word"]);
-  await expect(statusLine(page)).not.toHaveAttribute("role", "status");
 
   // With words already showing there is no header word, so the status line
   // is the one that speaks.
@@ -598,6 +648,7 @@ test("without a native trace: the header word says it, its cells rest, and it cl
   await expect(statusLine(page)).toHaveText(CANT_REACH);
   await expect(rowWord(page)).toHaveCount(0);
   await expect(statusLine(page)).toHaveAttribute("role", "status");
+  await saidOnce(page, "reach");
 
   await setCheck(page, "reachable");
   await silence(turn, 15_000);

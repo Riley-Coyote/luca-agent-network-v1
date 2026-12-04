@@ -13,6 +13,17 @@
 //! through a proxy, or one pointed at a cloud provider's endpoint is `unknown`:
 //! a direct test there would say something untrue, and `unknown` never changes
 //! what the owner sees.
+//!
+//! The provider is named only for Anthropic's own address. Behind any other
+//! base address sits something the desktop cannot name, so the words say "the
+//! model".
+//!
+//! Claude Code's settings files add nothing here: a managed Claude resident's
+//! sessions are opened with no setting sources (buzz-acp's
+//! `managed_claude_session_metadata`), so its user, project and local
+//! settings are never loaded. Only an administrator's managed tier still
+//! applies, and its origins are not all files this command could read; that
+//! tier is not consulted here.
 
 use std::time::Duration;
 
@@ -28,7 +39,7 @@ use crate::managed_agents::{
 const STEP_LIMIT: Duration = Duration::from_secs(3);
 const ANTHROPIC_HOST: &str = "api.anthropic.com";
 const HTTPS_PORT: u16 = 443;
-/// The provider's plain name, as the conversation says it.
+/// The provider's plain name, said only for Anthropic's own address.
 const CLAUDE_PROVIDER: &str = "Claude";
 /// A launcher with any of these routes its traffic elsewhere first.
 const PROXY_KEYS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
@@ -57,14 +68,13 @@ pub enum ModelReachabilityStatus {
 pub struct ModelReachability {
     /// What the check found.
     pub status: ModelReachabilityStatus,
-    /// The provider's plain name when the address is known.
+    /// The provider's plain name, only when the address is the provider's own.
     pub provider: Option<String>,
 }
 
 /// A host and port the desktop knows a resident's model lives at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelAddress {
-    provider: &'static str,
     host: String,
     port: u16,
 }
@@ -136,7 +146,6 @@ fn model_address(
         return None;
     }
     let claude = |host: &str, port: u16| ModelAddress {
-        provider: CLAUDE_PROVIDER,
         host: host.to_string(),
         port,
     };
@@ -173,8 +182,14 @@ async fn reachability_for(address: Option<ModelAddress>, limit: Duration) -> Mod
     };
     ModelReachability {
         status: probe_address(&address.host, address.port, limit).await,
-        provider: Some(address.provider.to_string()),
+        provider: provider_name(&address.host),
     }
+}
+
+/// "Claude" for Anthropic's own address; no name behind any other.
+fn provider_name(host: &str) -> Option<String> {
+    host.eq_ignore_ascii_case(ANTHROPIC_HOST)
+        .then(|| CLAUDE_PROVIDER.to_string())
 }
 
 /// Resolve `host`, then open a TCP connection to `port`, each within `limit`,
@@ -212,7 +227,6 @@ mod tests {
 
     fn claude_at(host: &str, port: u16) -> Option<ModelAddress> {
         Some(ModelAddress {
-            provider: CLAUDE_PROVIDER,
             host: host.to_string(),
             port,
         })
@@ -222,7 +236,7 @@ mod tests {
     async fn an_invalid_name_is_unreachable() {
         let answer = reachability_for(claude_at("model.wp73.invalid", 443), STEP_LIMIT).await;
         assert_eq!(answer.status, ModelReachabilityStatus::Unreachable);
-        assert_eq!(answer.provider.as_deref(), Some("Claude"));
+        assert_eq!(answer.provider, None, "not Anthropic's own address");
     }
 
     #[tokio::test]
@@ -241,7 +255,7 @@ mod tests {
         });
         let answer = reachability_for(claude_at("127.0.0.1", port), STEP_LIMIT).await;
         assert_eq!(answer.status, ModelReachabilityStatus::Reachable);
-        assert_eq!(answer.provider.as_deref(), Some("Claude"));
+        assert_eq!(answer.provider, None, "not Anthropic's own address");
         assert!(
             heard.await.unwrap().is_empty(),
             "nothing is sent on the socket"
@@ -381,6 +395,47 @@ mod tests {
         assert_eq!(
             model_address(Some("claude"), true, false, env_of(&[])),
             None
+        );
+    }
+
+    #[test]
+    fn claude_is_named_only_for_anthropics_own_address() {
+        assert_eq!(
+            provider_name("api.anthropic.com").as_deref(),
+            Some("Claude")
+        );
+        assert_eq!(
+            provider_name("API.Anthropic.com").as_deref(),
+            Some("Claude")
+        );
+        assert_eq!(provider_name("gateway.example.test"), None);
+        assert_eq!(provider_name("127.0.0.1"), None);
+        assert_eq!(provider_name("api.anthropic.com.example.test"), None);
+        // A base address that is Anthropic's own still says "Claude".
+        let base = model_address(
+            Some("claude"),
+            false,
+            false,
+            env_of(&[("ANTHROPIC_BASE_URL", "https://api.anthropic.com")]),
+        );
+        assert_eq!(base, claude_at("api.anthropic.com", 443));
+    }
+
+    #[tokio::test]
+    async fn a_base_address_answers_without_a_name() {
+        let address = model_address(
+            Some("claude"),
+            false,
+            false,
+            env_of(&[("ANTHROPIC_BASE_URL", "https://model.wp73.invalid")]),
+        );
+        let answer = reachability_for(address, STEP_LIMIT).await;
+        assert_eq!(
+            answer,
+            ModelReachability {
+                status: ModelReachabilityStatus::Unreachable,
+                provider: None,
+            }
         );
     }
 
