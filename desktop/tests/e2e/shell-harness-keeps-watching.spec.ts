@@ -1733,10 +1733,13 @@ test.describe("WP-74: the app page is a chat", () => {
     await oldWords(page, "open-session");
     await still(page, "01-open-session-at-rest-1311.png");
 
-    // Scrolled up to read, a new message doesn't pull you down…
-    await transcript.evaluate((element) => {
-      element.scrollTop = 0;
-    });
+    // Scrolled up to read, by the person's own wheel, a new message doesn't
+    // pull you down…
+    await transcript.hover();
+    await page.mouse.wheel(0, -5000);
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(0);
     await page.evaluate((sessionId) => {
       window.__BUZZ_E2E_HARNESS_DASHBOARD__?.transcripts[
         sessionId
@@ -1766,10 +1769,9 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(transcript).toContainText("reminder digest is listed", {
       timeout: 10_000,
     });
-    await page.waitForTimeout(300);
-    const followed = (await geometry(page)).atNewest;
-    report("follows_when_at_bottom", followed);
-    expect(followed).toBe(true);
+    // Waits on the thing itself: the pane at its newest line.
+    await expect.poll(async () => (await geometry(page)).atNewest).toBe(true);
+    report("follows_when_at_bottom", (await geometry(page)).atNewest);
 
     await page.setViewportSize({ width: 900, height: 995 });
     await transcript.evaluate((element) => {
@@ -2290,9 +2292,15 @@ test.describe("WP-74: the app page is a chat", () => {
     report("second_send_against_box", await newestAgainstBox(page));
     await still(page, "19-after-second-send-1311.png");
     // Sending from a place higher up brings the newest into view too.
-    await workspace.locator(".hws-transcript").evaluate((element) => {
-      element.scrollTop = 0;
-    });
+    await workspace.locator(".hws-transcript").hover();
+    await page.mouse.wheel(0, -5000);
+    await expect
+      .poll(() =>
+        workspace
+          .locator(".hws-transcript")
+          .evaluate((element) => element.scrollTop),
+      )
+      .toBe(0);
     await sendInto(page, "Third, from higher up.");
     await expect
       .poll(async () => {
@@ -2300,6 +2308,153 @@ test.describe("WP-74: the app page is a chat", () => {
         return at.newestBottom <= at.boxTop && at.newestBottom > 0;
       })
       .toBe(true);
+  });
+
+  /** The lowest thing in the messages against the top of what the box holds. */
+  async function newestAgainstDock(page: Page) {
+    return page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>(".hws-conversation");
+      const column = pane?.querySelector<HTMLElement>(".hws-column");
+      const dock = pane?.querySelector<HTMLElement>(".hws-dock-column");
+      const box = pane?.querySelector<HTMLElement>(
+        '[data-testid="message-composer"]',
+      );
+      const scroller = pane?.querySelector<HTMLElement>(".hws-transcript");
+      if (!pane || !column || !dock || !box || !scroller)
+        throw new Error("The pane is missing a part.");
+      const newestBottom = Math.max(
+        ...[...column.children].map(
+          (child) => child.getBoundingClientRect().bottom,
+        ),
+      );
+      const last = [...column.children].at(-1);
+      return {
+        newest: last?.textContent?.slice(0, 40) ?? "",
+        newestBottom: Math.round(newestBottom),
+        columnBottom: Math.round(column.getBoundingClientRect().bottom),
+        dockOuterTop: Math.round(
+          (dock.parentElement ?? dock).getBoundingClientRect().top,
+        ),
+        padding: scroller.style.paddingBottom,
+        dockTop: Math.round(dock.getBoundingClientRect().top),
+        boxTop: Math.round(box.getBoundingClientRect().top),
+        paneTop: Math.round(scroller.getBoundingClientRect().top),
+        gapToNewest: Math.round(
+          scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+        ),
+      };
+    });
+  }
+
+  test("A2: following holds through sends, copies, a long message, a list read and a resize", async ({
+    page,
+  }) => {
+    const lines = watchConsole(page, "wp74 following");
+    await boot(page, chatState);
+    const workspace = await openClaudePage(page);
+    const transcript = workspace.locator(".hws-transcript");
+    await row(page, CHAT_TITLE).click();
+    await expect(transcript).toContainText("All 412 tests pass");
+    const measured: Record<string, unknown>[] = [];
+    // After each step the newest sits above the box and its line, in view.
+    const clear = async (step: string) => {
+      await expect
+        .poll(async () => {
+          const at = await newestAgainstDock(page);
+          return at.newestBottom <= at.dockTop && at.newestBottom > at.paneTop;
+        })
+        .toBe(true)
+        .catch(async (error: unknown) => {
+          report(`following_failed:${step}`, await newestAgainstDock(page));
+          throw error;
+        });
+      const at = await newestAgainstDock(page);
+      measured.push({ step, ...at });
+      expect(at.newestBottom).toBeLessThanOrEqual(at.boxTop);
+    };
+    const sendHere = async (text: string) => {
+      await workspace.locator('[contenteditable="true"]').first().fill(text);
+      await workspace.getByTestId("send-message").click();
+      await expect(
+        workspace
+          .locator('.hws-turn[data-role="own"]')
+          .filter({ hasText: text })
+          .first(),
+      ).toBeAttached();
+      await expect(
+        workspace.locator('.hws-own-status[data-status="sending"]'),
+      ).toHaveCount(0);
+    };
+
+    // Ten sends, the session's copies arriving between them: each copy
+    // retires a bubble and shortens the page under the person.
+    for (let send = 1; send <= 10; send += 1) {
+      const words = `Tenfold send ${send}.`;
+      await sendHere(words);
+      await clear(`send_${send}`);
+      if (send === 10) await still(page, "20-tenth-send-1311.png");
+      await copyArrives(page, "user", words);
+      await copyArrives(
+        page,
+        "assistant",
+        `Answer ${send}: the change is in, and the note says what moved and why, in a line that wraps once on a normal window.`,
+      );
+    }
+    await expect(workspace.locator(".hws-own-status")).toHaveCount(0, {
+      timeout: 15_000,
+    });
+    await expect(transcript).toContainText("Answer 10:");
+    await clear("all_copies_arrived");
+
+    // A send from higher up, after the person's own wheel took them there.
+    await transcript.hover();
+    await page.mouse.wheel(0, -5000);
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(0);
+    await sendHere("Sent from higher up.");
+    await clear("send_scrolled_up");
+
+    // A message long enough to wrap to twelve lines.
+    const long = Array.from(
+      { length: 12 },
+      (_, line) =>
+        `Line ${line + 1} of a long note about the release window and its open questions.`,
+    ).join(" ");
+    await sendHere(long);
+    const bubbleLines = await workspace
+      .locator('.hws-turn[data-role="own"] .hws-plate')
+      .last()
+      .evaluate((element) => {
+        const prose = element.querySelector("p") ?? element;
+        return Math.round(
+          prose.getBoundingClientRect().height /
+            Number.parseFloat(getComputedStyle(prose).lineHeight),
+        );
+      });
+    report("long_message_bubble_lines", bubbleLines);
+    await clear("twelve_line_message");
+
+    // A send right after the session list is read again.
+    await workspace
+      .getByRole("button", { name: "Refresh sessions" })
+      .first()
+      .click();
+    await expect(workspace.getByTestId("send-message")).toBeEnabled({
+      timeout: 15_000,
+    });
+    await clear("after_list_read");
+    await sendHere("Right after a list read.");
+    await clear("send_after_list_read");
+
+    // The window changes size while following.
+    await page.setViewportSize({ width: 1000, height: 760 });
+    await clear("resize_1000x760");
+    await page.setViewportSize({ width: 1311, height: 995 });
+    await clear("resize_back_1311x995");
+
+    report("following_sequence", measured);
+    expect(lines()).toEqual([]);
   });
 
   test("B: each session keeps its place while the page is open", async ({
@@ -2310,19 +2465,25 @@ test.describe("WP-74: the app page is a chat", () => {
     const transcript = workspace.locator(".hws-transcript");
     await row(page, CHAT_TITLE).click();
     await expect(transcript).toContainText("All 412 tests pass");
-    await transcript.evaluate((element) => {
-      element.scrollTop = 40;
-    });
+    // The person scrolls up to read, by their own wheel.
+    await transcript.hover();
+    await page.mouse.wheel(0, -5000);
+    await expect
+      .poll(() => transcript.evaluate((element) => element.scrollTop))
+      .toBe(0);
+    await page.mouse.wheel(0, 40);
+    // The place the wheel left: 40 px down from the top.
     await expect
       .poll(() => transcript.evaluate((element) => element.scrollTop))
       .toBe(40);
+    const place = 40;
     await row(page, "prompt-ghost").click();
     await expect(transcript).toContainText("The eyes follow the pointer");
     await row(page, CHAT_TITLE).click();
     await expect(transcript).toContainText("All 412 tests pass");
     await expect
       .poll(() => transcript.evaluate((element) => element.scrollTop))
-      .toBe(40);
+      .toBe(place);
     const kept = await transcript.evaluate((element) => ({
       scrollTop: element.scrollTop,
       gap: element.scrollHeight - element.scrollTop - element.clientHeight,

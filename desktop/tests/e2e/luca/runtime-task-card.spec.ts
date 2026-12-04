@@ -1127,8 +1127,8 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(
     card.getByText("The exact requested Codex session"),
   ).toBeVisible();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toHaveValue(
+  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
+  await expect(card.getByRole("combobox", { name: "App" })).toHaveValue(
     "codex",
   );
   await expect(
@@ -1141,7 +1141,7 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   await expect(card.getByText("opaque-session-ref")).toHaveCount(0);
   await expect(card).not.toContainText("one result summary");
-  await expect(card).toContainText("Delivery is not work completion");
+  await expect(card).toContainText("Sent isn't done");
   await captureMockState(page, "runtime-task-send-confirmation.png");
   const send = card.getByRole("button", { name: "Send", exact: true });
   await expect(send).toBeEnabled();
@@ -1221,13 +1221,13 @@ test("missing native refs never fall back to the prior task folder", async ({
       targetWorkingFolder: TARGET_FOLDER,
     }),
   );
-  await expect(card.getByRole("alert")).toContainText("no work will be sent");
+  await expect(card.getByRole("alert")).toContainText("nothing will be sent");
   const compact = page.getByTestId("needs-you-proposal-run");
   if (await compact.count()) await expect(compact).toBeDisabled();
   await expect(
     card.getByRole("button", { name: "Send", exact: true }),
   ).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "Runtime" })).toBeDisabled();
+  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   expect(await responses(page)).toEqual([]);
 });
