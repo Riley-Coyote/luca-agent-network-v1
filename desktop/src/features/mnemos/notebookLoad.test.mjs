@@ -358,6 +358,15 @@ test("keepSame: a memory whose tie moved is new; one gone or added changes the l
   assert.notEqual(added.memories, before.memories);
   assert.equal(added.memories[0], before.memories[0]);
   assert.equal(keepSame(null, before), before);
+  // The same memories in another order: a new list (the frame's
+  // `sameReading` rests on this), each memory still its own object.
+  const reordered = keepSame(before, {
+    ...before,
+    memories: [m("b"), m("a", [["b", "co_activated", 0.5, null, "agent", 1]])],
+  });
+  assert.notEqual(reordered.memories, before.memories);
+  assert.equal(reordered.memories[0], before.memories[1]);
+  assert.equal(reordered.memories[1], before.memories[0]);
 });
 
 test("a summary's counts: moved only when a count, the unread or the waiting differ", () => {
