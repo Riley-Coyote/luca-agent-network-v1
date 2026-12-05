@@ -307,45 +307,32 @@ export function ProposalAsk({
       setBusy(false);
     }
   };
-  const shownFolder = chosen ? chosen.details.workingFolder : folder;
-  const defaults = [
-    chosen?.details.useClaudeApi
-      ? "Claude API"
-      : runtimeLabel(chosen?.details.runtimeFamily ?? proposal.runtimeFamily),
-    proposal.options?.model,
-    proposal.options?.effort
-      ? `${proposal.options.effort} effort`
-      : proposal.options?.purpose === "ask"
-        ? "quick answer"
-        : null,
-    existing
-      ? "its own permissions"
-      : chosen?.details.permissionMode === "full_access"
-        ? "Full Access"
-        : "ask when needed",
-    proposal.options?.purpose === "ask"
-      ? null
-      : shownFolder?.trim()
-        ? folderName(shownFolder)
-        : "no folder yet",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  // A send names where it goes in the line under its title.
+  const defaults = runtimeTaskProposalDefaultsLine(
+    proposal,
+    folder,
+    chosen?.details ?? null,
+  );
+  // A send names where it goes in the line under its title, the session's
+  // name set apart in quotes (WP-80b): a title is a label anyone can write,
+  // so it never reads on as part of the sentence.
   const asks = `${who} asks`;
-  const sendLine = `${who} asks to send this to ${
-    sessionShownName(proposal.targetLabel, proposal.targetWorkingFolder) ??
-    runtimeLabel(proposal.runtimeFamily)
-  }`;
+  const target = sessionShownName(
+    proposal.targetLabel,
+    proposal.targetWorkingFolder,
+  );
+  const lead = `${who} asks to send this to `;
   // Where the line is who asks (and where), the send's line takes its
   // place and keeps the rest; Home's bare name is said by it already.
+  const rest = summary.startsWith(asks)
+    ? summary.slice(asks.length)
+    : summary && summary !== who
+      ? ` · ${summary}`
+      : "";
   const said = !send
     ? summary
-    : summary.startsWith(asks)
-      ? `${sendLine}${summary.slice(asks.length)}`
-      : summary && summary !== who
-        ? `${sendLine} · ${summary}`
-        : sendLine;
+    : target
+      ? `${lead}“${target}”${rest}`
+      : `${lead}${runtimeLabel(proposal.runtimeFamily)}${rest}`;
   const detailsLine = (
     <>
       <span className="luca-ask-defaults" data-testid="needs-you-defaults">
@@ -409,10 +396,93 @@ export function ProposalAsk({
           />
         ) : null
       }
-      summary={said}
+      summary={
+        send ? (
+          <SendTo
+            lead={lead}
+            rest={rest}
+            target={target ?? runtimeLabel(proposal.runtimeFamily)}
+            quoted={target !== null}
+          />
+        ) : (
+          summary
+        )
+      }
       title={proposal.summary}
     />
   );
+}
+
+/** A send's line: "{who} asks to send this to “{session}”", the name in
+ *  full ink inside its quotes, cut there first when the line runs out, the
+ *  closing quote and the room after it always shown. With no session name,
+ *  the app's own name, unquoted. */
+function SendTo({
+  lead,
+  quoted,
+  rest,
+  target,
+}: {
+  lead: string;
+  quoted: boolean;
+  rest: string;
+  target: string;
+}) {
+  return (
+    <span className="luca-send-to" data-testid="send-face-to">
+      <span className="luca-send-to__lead">
+        {lead}
+        {quoted ? "“" : null}
+      </span>
+      <span
+        className="luca-send-to__name"
+        data-quoted={quoted ? "" : undefined}
+        data-testid="send-face-session"
+      >
+        {target}
+      </span>
+      <span className="luca-send-to__rest">
+        {quoted ? "”" : null}
+        {rest}
+      </span>
+    </span>
+  );
+}
+
+/** The faint line's words for a proposal: what Run sends, said. A lasting
+ *  grant is said too ("Claude API, remembered"): it is sent. */
+export function runtimeTaskProposalDefaultsLine(
+  proposal: RuntimeTaskProposal,
+  folder: string | null,
+  chosen: RuntimeTaskConfirmationDetails | null,
+) {
+  const existing = isExistingRuntimeTask(proposal.operation);
+  const shownFolder = chosen && !existing ? chosen.workingFolder : folder;
+  return [
+    chosen?.useClaudeApi
+      ? chosen.rememberAccess
+        ? "Claude API, remembered"
+        : "Claude API"
+      : runtimeLabel(chosen?.runtimeFamily ?? proposal.runtimeFamily),
+    proposal.options?.model,
+    proposal.options?.effort
+      ? `${proposal.options.effort} effort`
+      : proposal.options?.purpose === "ask"
+        ? "quick answer"
+        : null,
+    existing
+      ? "its own permissions"
+      : chosen?.permissionMode === "full_access"
+        ? "Full Access"
+        : "ask when needed",
+    proposal.options?.purpose === "ask"
+      ? null
+      : shownFolder?.trim()
+        ? folderName(shownFolder)
+        : "no folder yet",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The folder's own name, as the defaults line says it. */

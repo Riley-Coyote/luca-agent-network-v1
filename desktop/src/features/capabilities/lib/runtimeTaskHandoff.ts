@@ -107,10 +107,77 @@ export function sessionShownName(
   workingFolder: string | null | undefined,
 ): string | null {
   const name = handoffSessionName(targetLabel);
-  if (name) return name;
-  const folder =
-    workingFolder?.split(/[\\/]/).filter(Boolean).at(-1)?.trim() ?? "";
-  return folder || null;
+  if (name) return cleanShownName(name);
+  return cleanShownName(
+    workingFolder?.split(/[\\/]/).filter(Boolean).at(-1) ?? "",
+  );
+}
+
+/** Characters a person can't see but a model reads, or that reorder the
+ *  words around them: native's list (session_names.rs `is_hidden_format`).
+ *  The zero-width joiner is not in it, so an emoji keeps its shape. */
+function isHiddenFormat(code: number) {
+  return (
+    code === 0xad ||
+    code === 0x61c ||
+    code === 0x180e ||
+    code === 0x200b ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x2064) ||
+    (code >= 0x2066 && code <= 0x206f) ||
+    code === 0xfeff ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0xe0000 && code <= 0xe007f) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
+  );
+}
+
+/** Letters that draw nothing (session_names.rs `is_blank_letter`). */
+function isBlankLetter(code: number) {
+  return (
+    code === 0x3164 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0xffa0 ||
+    code === 0x2800
+  );
+}
+
+/** A control character (Unicode Cc), as Rust's `char::is_control`. */
+function isControl(code: number) {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+}
+
+const MAX_NAME_CHARS = 80;
+
+/** A name as native cleans a title (session_names.rs `clean_name`): one
+ *  line, control and hidden characters out, at most 80 characters. A folder's
+ *  name never passed through native's cleaning, so it is cleaned here. */
+function cleanShownName(raw: string): string | null {
+  const line = [...raw]
+    .map((char) => (/\s/u.test(char) ? " " : char))
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return !isControl(code) && !isHiddenFormat(code);
+    })
+    .join("")
+    .split(" ")
+    .filter(Boolean)
+    .join(" ");
+  const chars = [...line];
+  if (
+    chars.every(
+      (char) => char === " " || isBlankLetter(char.codePointAt(0) ?? 0),
+    )
+  )
+    return null;
+  if (chars.length <= MAX_NAME_CHARS) return line;
+  return `${chars
+    .slice(0, MAX_NAME_CHARS - 1)
+    .join("")
+    .trimEnd()}…`;
 }
 
 /**

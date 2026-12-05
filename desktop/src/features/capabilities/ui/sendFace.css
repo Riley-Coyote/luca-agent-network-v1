@@ -100,3 +100,46 @@
   max-width: 100%;
   min-width: 0;
 }
+
+/* "{who} asks to send this to “{session}”": one line, the line's quiet ink
+ * around a name in full ink at the regular weight. The name gives way first
+ * (its ellipsis inside the quotes), then the words before it; the closing
+ * quote and the room after it always show. */
+.luca-place-row-summary:has(> .luca-send-to) {
+  display: block;
+  max-width: none;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.luca-send-to {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  white-space: pre;
+}
+
+.luca-send-to__lead {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luca-send-to__name {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luca-send-to__name[data-quoted] {
+  color: hsl(var(--mn-ink, var(--foreground)));
+  font-weight: 400;
+  min-width: 2ch;
+}
+
+.luca-send-to__rest {
+  flex: none;
+}

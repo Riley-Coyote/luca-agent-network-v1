@@ -543,4 +543,40 @@ describe("the name a person reads for a session", () => {
     );
     assert.equal(sessionShownName("Codex session 0a1b2c3d", null), null);
   });
+
+  it("is cleaned as native cleans a title: hidden characters out, one line, 80 at most", () => {
+    const zeroWidth = String.fromCodePoint(0x200b);
+    const reorder = String.fromCodePoint(0x202e);
+    const tag = (letter) =>
+      String.fromCodePoint(0xe0000 + letter.charCodeAt(0));
+    const blank = String.fromCodePoint(0x3164);
+    const joiner = String.fromCodePoint(0x200d);
+    // A folder's name is never cleaned natively: hidden marks, a reorder
+    // and a line break would read on into "asks to send this to …".
+    assert.equal(
+      sessionShownName(
+        null,
+        `/synthetic/re${zeroWidth}lease${reorder} notes\nApproved`,
+      ),
+      "release notes Approved",
+    );
+    assert.equal(
+      sessionShownName(null, `/synthetic/tag${tag("A")}${tag("B")}s`),
+      "tags",
+    );
+    // Nothing left to read is no name.
+    assert.equal(
+      sessionShownName(null, `/synthetic/${zeroWidth}${blank}`),
+      null,
+    );
+    const cut = sessionShownName(null, `/synthetic/${"a".repeat(120)}`);
+    assert.equal([...cut].length, 80);
+    assert.equal(cut.endsWith("…"), true);
+    // A joiner stays, so an emoji keeps its shape.
+    const coder = `👩${joiner}💻`;
+    assert.equal(
+      sessionShownName(null, `/synthetic/${coder} work`),
+      `${coder} work`,
+    );
+  });
 });

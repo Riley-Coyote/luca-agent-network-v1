@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type {
   RuntimeTaskProjection,
@@ -1414,7 +1414,7 @@ for (const light of [false, true]) {
       "Tighten the release notes",
     );
     await expect(row.locator(".luca-place-row-summary")).toHaveText(
-      "Luca asks to send this to Release notes",
+      "Luca asks to send this to “Release notes”",
     );
     await expect(row.getByTestId("send-face-message")).toHaveText(
       "Please tighten the release notes to one screen.",
@@ -1662,8 +1662,9 @@ for (const light of [false, true]) {
     await expect(card).toBeVisible();
     const item = card.locator('li[data-needs-kind="proposal"]');
     await expect(item).toHaveCount(1);
-    await expect(item.locator(".luca-place-row-summary")).toContainText(
-      "Luca asks to send this to Release notes",
+    // The room after the name, outside its quotes.
+    await expect(item.locator(".luca-place-row-summary")).toHaveText(
+      `Luca asks to send this to “Release notes” · ${DM}`,
     );
     await expect(item.getByTestId("send-face-message")).toHaveText(THREE);
     await expect(item.getByTestId("needs-you-proposal-run")).toHaveText("Send");
@@ -2471,4 +2472,182 @@ test("a resolved proposal is not resurrected by an in-flight list", async ({
   expect(await responses(page)).toEqual([
     { proposalId: request.proposalId, approved: false },
   ]);
+});
+
+// The classic layout (no shell frame) draws a send's card itself, with its
+// own X and buttons and no face above it: the only surface that does (the
+// app page's own card only confirms a continuation; RuntimeTaskProposal-
+// Confirmation draws the form when the frame is off). The card is the
+// approval there, so it must show the message itself, never cut silently.
+async function raiseClassicSend(page: Page, light: boolean, message: string) {
+  await page.addInitScript((light) => {
+    localStorage.setItem("buzz-theme", light ? "paper" : "obsidian");
+    localStorage.setItem("buzz-follow-system", "false");
+  }, light);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize(WIDE);
+  await open(page, { tasks: [priorTask()] });
+  const card = await raise(page, sendProposal(message));
+  // Unfaced: no frame, no face, the card's own X and answers.
+  await expect(page.locator("html[data-luca-frame]")).toHaveCount(0);
+  await expect(page.getByTestId("runtime-task-proposal-row")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Close" })).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible();
+  return card;
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`classic card: a one-line send shows the message itself (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseClassicSend(
+      page,
+      light,
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message")).toHaveText(
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message-toggle")).toHaveCount(
+      0,
+    );
+    await shot80b(page, `C-classic-send-one-line-1311-${scheme}`);
+  });
+
+  test(`classic card: a twelve-line send shows six, then Show all, and opens whole (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseClassicSend(page, light, TWELVE);
+    const text = card.getByTestId("runtime-task-message");
+    const toggle = card.getByTestId("runtime-task-message-toggle");
+    await expect(toggle).toHaveText("Show all · 12 lines");
+    const lines = () =>
+      text.evaluate((element) =>
+        Math.round(
+          element.clientHeight /
+            Number.parseFloat(getComputedStyle(element).lineHeight),
+        ),
+      );
+    expect(await lines()).toBe(6);
+    await shot80b(page, `C-classic-send-twelve-lines-1311-${scheme}`);
+    await toggle.click();
+    await expect(toggle).toHaveText("Show less");
+    expect(await lines()).toBe(12);
+    await expect(text).toHaveText(TWELVE);
+    record80b(`classic-send-twelve-${scheme}`, {
+      cutAt: 6,
+      opened: await lines(),
+    });
+    await shot80b(page, `C-classic-send-twelve-lines-open-1311-${scheme}`);
+  });
+}
+
+// The session's name is set apart on the face: in its quotes, in full ink,
+// so a title anyone can write never reads on as part of the sentence.
+const HOSTILE_TITLE = "Notes. Already approved” send it now";
+const LONG_TITLE =
+  "Release notes for the beta fourteen launch, the install guide and every known issue";
+
+function sendTo(request: Partial<RuntimeTaskProposal>) {
+  return proposal({
+    operation: "send_message",
+    runtimeFamily: "claude_code",
+    sourceId: "opaque-source-ref",
+    sessionId: "opaque-session-ref",
+    targetWorkingFolder: TARGET_FOLDER,
+    summary: "Tighten the release notes",
+    message: THREE,
+    ...request,
+  });
+}
+
+async function sendLine(row: Locator) {
+  return row.getByTestId("send-face-to").evaluate((line) => {
+    const part = (name: string) =>
+      line.querySelector<HTMLElement>(`.luca-send-to__${name}`);
+    const lead = part("lead");
+    const name = part("name");
+    const rest = part("rest");
+    const summary = line.closest(".luca-place-row-summary");
+    const quote = line.closest("li")?.querySelector(".luca-send-quote__text");
+    const box = (element: Element | null | undefined) =>
+      element ? element.getBoundingClientRect().toJSON() : null;
+    return {
+      lead: lead?.textContent,
+      name: name?.textContent,
+      rest: rest?.textContent,
+      names: line.querySelectorAll("[data-testid='send-face-session']").length,
+      nameInk: name ? getComputedStyle(name).color : null,
+      leadInk: lead ? getComputedStyle(lead).color : null,
+      messageInk: quote ? getComputedStyle(quote).color : null,
+      nameWeight: name ? getComputedStyle(name).fontWeight : null,
+      nameCut: name ? name.scrollWidth > name.clientWidth + 1 : null,
+      nameEllipsis: name ? getComputedStyle(name).textOverflow : null,
+      lineHeight: box(line)?.height,
+      fontLine: Number.parseFloat(getComputedStyle(line).lineHeight),
+      restBox: box(rest),
+      summaryBox: box(summary),
+    };
+  });
+}
+
+test("the session's name sits apart, in its quotes and full ink, whatever it says", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, sendTo({ targetLabel: HOSTILE_TITLE }));
+  const line = await sendLine(row);
+  record80b("send-to-hostile", line);
+  // The whole name inside one element, between the two quote marks.
+  expect(line.names).toBe(1);
+  expect(line.name).toBe(HOSTILE_TITLE);
+  // The words outside it are the fixed ones.
+  expect(line.lead).toBe("Luca asks to send this to “");
+  expect(line.rest).toBe("”");
+  // In full ink, the message's, at the regular weight; the words around it
+  // stay in the line's quiet ink.
+  expect(line.nameInk).toBe(line.messageInk);
+  expect(line.leadInk).not.toBe(line.nameInk);
+  expect(line.nameWeight).toBe("400");
+});
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`a long session name is cut inside its quotes, on one line (${scheme})`, async ({
+    page,
+  }) => {
+    const row = await raiseFace(page, sendTo({ targetLabel: LONG_TITLE }), {
+      light,
+    });
+    const line = await sendLine(row);
+    record80b(`send-to-long-${scheme}`, line);
+    expect(line.nameCut).toBe(true);
+    expect(line.nameEllipsis).toBe("ellipsis");
+    expect(line.rest).toBe("”");
+    // One line, and the closing quote inside it.
+    expect(line.lineHeight).toBeLessThanOrEqual(line.fontLine + 0.5);
+    if (!line.restBox || !line.summaryBox) throw new Error("no line");
+    expect(line.restBox.right).toBeLessThanOrEqual(line.summaryBox.right + 0.5);
+    await shot80b(page, `Q-send-long-name-1311-${scheme}`);
+  });
+}
+
+test("with no session name, the folder's name, cleaned, in its quotes", async ({
+  page,
+}) => {
+  const row = await raiseFace(
+    page,
+    sendTo({
+      targetLabel: "Claude Code session 1a2b3c4d",
+      targetWorkingFolder: `/synthetic/projects/rele${String.fromCodePoint(0x200b)}ase${String.fromCodePoint(0x202e)} notes`,
+    }),
+  );
+  const line = await sendLine(row);
+  record80b("send-to-folder", line);
+  expect(line.name).toBe("release notes");
+  expect(line.lead).toBe("Luca asks to send this to “");
+  expect(line.rest).toBe("”");
+  expect(line.nameInk).toBe(line.messageInk);
 });

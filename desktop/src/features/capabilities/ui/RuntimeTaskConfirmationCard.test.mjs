@@ -7,7 +7,10 @@ import {
   RuntimeTaskConfirmationCard,
   privateAskAccessSelection,
 } from "./RuntimeTaskConfirmationCard.tsx";
-import { runtimeTaskProposalDefaultResponse } from "./RuntimeTaskProposalConfirmation.tsx";
+import {
+  runtimeTaskProposalDefaultResponse,
+  runtimeTaskProposalDefaultsLine,
+} from "./RuntimeTaskProposalConfirmation.tsx";
 
 const draft = {
   conversationId: "private-chat",
@@ -302,4 +305,48 @@ test("a send's details are App, Permissions, Working folder and the note (WP-80b
   assert.doesNotMatch(html, /Please tighten the release notes/);
   assert.doesNotMatch(html, /Requested with/);
   assert.doesNotMatch(html, /runtime-task-message/);
+});
+
+test("with no face above it, a send's card shows the message itself", () => {
+  const html = render({
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Please tighten the release notes.",
+  });
+  assert.match(html, /data-testid="runtime-task-message"/);
+  assert.match(html, /Please tighten the release notes\./);
+  assert.match(html, /aria-label="Close"/);
+});
+
+test("the faint line says a lasting grant whenever Run sends one", () => {
+  const proposal = {
+    ...draft,
+    proposalId: "remembered",
+    options: undefined,
+    canRememberPrivateAsk: true,
+  };
+  const api = (rememberAccess) => ({
+    runtimeFamily: "claude_code",
+    workingFolder: "/synthetic/picked",
+    permissionMode: "normal",
+    useClaudeApi: true,
+    rememberAccess,
+  });
+  for (const rememberAccess of [true, false]) {
+    const chosen = api(rememberAccess);
+    const sent = runtimeTaskProposalDefaultResponse(
+      proposal,
+      "/default",
+      true,
+      chosen,
+    );
+    const line = runtimeTaskProposalDefaultsLine(proposal, "/default", chosen);
+    assert.equal(sent.rememberAccess, rememberAccess);
+    assert.equal(line.includes("Claude API, remembered"), rememberAccess);
+    assert.equal(line.startsWith("Claude API"), true);
+    assert.equal(line.endsWith("picked"), true);
+  }
 });
