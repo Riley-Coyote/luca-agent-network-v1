@@ -130,3 +130,25 @@ test("made while the window is hidden, its two minutes start then", () => {
   w.pass(LET_GO_AFTER_MS);
   assert.equal(c.snapshot().hold, null);
 });
+
+test("told to let go now: as the two minutes running out, only while hidden", () => {
+  const w = world();
+  const c = make(w);
+  // On screen it changes nothing.
+  c.letGoNow();
+  assert.deepEqual(c.snapshot(), { visible: true, hold: 1 });
+  hide(w, c);
+  w.pass(30_000);
+  let told = 0;
+  c.subscribe(() => told++);
+  c.letGoNow();
+  assert.deepEqual(c.snapshot(), { visible: false, hold: null });
+  assert.equal(w.timers.size, 0);
+  // Its timer is gone with it: nothing fires later, and saying it twice
+  // changes nothing.
+  w.pass(LET_GO_AFTER_MS);
+  c.letGoNow();
+  assert.equal(told, 1);
+  show(w, c);
+  assert.deepEqual(c.snapshot(), { visible: true, hold: 2 });
+});

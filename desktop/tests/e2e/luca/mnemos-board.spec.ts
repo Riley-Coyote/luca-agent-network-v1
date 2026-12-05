@@ -1024,10 +1024,21 @@ test("(8) Shared: add, correct, let go asked twice; each exactly one request", a
   const fix = page.getByTestId("mnemos-shared-correct-text");
   await expect(fix).toHaveValue("We keep the harbour log in pencil.");
   await fix.fill("We keep the harbour log in soft pencil.");
+  // A correction moves no count, and the notebook was read moments ago; as
+  // the person's own write it is read at the next check all the same, not
+  // held for the minute (WP-85, Decided 3).
+  const lifeReads = async () =>
+    (await probeOf(page)).calls.filter(
+      (c) =>
+        c.cmd === "read_mnemos_place" &&
+        (c.args?.request as { part?: string } | undefined)?.part === "life",
+    ).length;
+  const lifeBefore = await lifeReads();
   await page.getByTestId("mnemos-shared-correct-send").click();
   await expect(page.getByTestId("mnemos-shared-said")).toHaveText(
     "Corrected. Your earlier words stay in the archive.",
   );
+  await expect.poll(lifeReads, { timeout: 7_000 }).toBeGreaterThan(lifeBefore);
   expect((await writes(page, "shared")).slice(1)).toEqual([
     {
       command: "shared",

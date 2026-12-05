@@ -102,9 +102,17 @@ export function summaryOf(said: unknown): BookSummary {
     const n = num(value);
     if (n !== null) (counts as Record<string, number>)[key] = n;
   }
+  // The memories by state, where the engine gives them: a memory gone
+  // quiet or let go elsewhere moves these, not the total.
+  const states: Record<string, number> = {};
+  for (const [key, value] of Object.entries(obj(obj(o.counts).states))) {
+    const n = num(value);
+    if (n !== null) states[key] = n;
+  }
   return {
     missing: bool(o.missing),
     counts,
+    ...(Object.keys(states).length ? { states } : {}),
     unread: num(o.unread) ?? 0,
     waiting: num(o.waiting) ?? 0,
     changeToken: str(o.change_token),

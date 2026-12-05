@@ -78,31 +78,21 @@ export function lifeForFrame(life: BookLife, version?: string): BookLife {
 }
 
 /**
- * Whether two readings of the memories draw the same mind: the same
- * memories, in the same order, each in the same state, with the same ties
- * (to whom, of what kind, which way). How often each was recalled, how easy
- * to reach, how strong a tie: none of that changes what is drawn.
+ * Whether a reading brings the frame nothing new: the same memories (the
+ * place keeps every unchanged memory, and a list where none changed, as
+ * the very objects it held: `keepSame`) and the same recall log. Anything
+ * changed, a count included, is handed over (WP-85): the picture is never
+ * more than one reading behind the lists.
  */
-export function sameShape(a: NotebookMemories, b: NotebookMemories): boolean {
-  if (a === b || a.memories === b.memories) return true;
-  if (a.memories.length !== b.memories.length) return false;
-  for (let i = 0; i < a.memories.length; i++) {
-    const x = a.memories[i];
-    const y = b.memories[i];
-    if (!x || !y) return false;
-    if (x === y) continue;
-    if (x.id !== y.id || x.state !== y.state) return false;
-    const tx = x.ties ?? [];
-    const ty = y.ties ?? [];
-    if (tx.length !== ty.length) return false;
-    for (let k = 0; k < tx.length; k++) {
-      const p = tx[k];
-      const q = ty[k];
-      if (!p || !q || p[0] !== q[0] || p[1] !== q[1] || p[5] !== q[5])
-        return false;
-    }
-  }
-  return true;
+export function sameReading(a: NotebookMemories, b: NotebookMemories): boolean {
+  if (a === b) return true;
+  if (a.memories !== b.memories) return false;
+  const x = recalledOf(a);
+  const y = recalledOf(b);
+  if (x.length !== y.length) return false;
+  const p = x.at(-1);
+  const q = y.at(-1);
+  return p?.[0] === q?.[0] && p?.[1] === q?.[1];
 }
 
 /** One recall, as the engine logs it: which memory came back, and when. */

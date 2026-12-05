@@ -37,6 +37,10 @@ export type PlaceClock = {
   subscribe: (heard: () => void) => () => void;
   /** Stops its timer (the place left). */
   stop: () => void;
+  /** Lets go now, exactly as the two minutes running out would: only while
+   *  the window is hidden, and only once. For a word from outside the page
+   *  that the time is up (the app's native side, on its own timer). */
+  letGoNow: () => void;
 };
 
 export function placeClock(
@@ -96,6 +100,10 @@ export function placeClock(
     stop() {
       if (timer !== null) world.cancel(timer);
       timer = null;
+    },
+    letGoNow() {
+      if (timer !== null) world.cancel(timer);
+      letGo();
     },
   };
 }

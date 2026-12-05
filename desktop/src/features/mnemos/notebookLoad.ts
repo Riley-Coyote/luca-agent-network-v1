@@ -135,11 +135,18 @@ export function countsMoved(
     summary.waiting !== held.waiting
   )
     return true;
-  const a = summary.counts as Record<string, number | undefined>;
-  const b = held.counts as Record<string, number | undefined>;
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys) if (a[key] !== b[key]) return true;
-  return false;
+  const differ = (
+    a: Record<string, number | undefined>,
+    b: Record<string, number | undefined>,
+  ) => {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const key of keys) if (a[key] !== b[key]) return true;
+    return false;
+  };
+  return (
+    differ(summary.counts, held.counts) ||
+    differ(summary.states ?? {}, held.states ?? {})
+  );
 }
 
 /** Why a moved token is read now or later (WP-85, Decided 3). */
@@ -214,17 +221,21 @@ export function keepSame(
 }
 
 /** The parts read again after a summary whose token moved: `life`, and the
- *  memories only when `life` says their version moved. */
+ *  memories only when `life` says their version moved. What is held is
+ *  asked for (`held`) only between the waits, never kept across one: a
+ *  reading let go while this one is out is gone at once. */
 export async function readAgain(
   ask: Ask,
-  before: Loaded,
+  held: () => Loaded,
   summary: BookSummary,
 ): Promise<{ next: Loaded; fetched: ("life" | "memories")[] }> {
   const life = await loadLife(ask);
   const fetched: ("life" | "memories")[] = ["life"];
-  let memories = before.memories;
+  let memories = held().memories;
   if (!memories || (life.memory.version ?? "") !== memories.version) {
-    memories = keepSame(before.memories, await loadMemories(ask));
+    memories = null;
+    const read = await loadMemories(ask);
+    memories = keepSame(held().memories, read);
     fetched.push("memories");
   }
   return {
@@ -245,7 +256,7 @@ export async function refresh(
 ): Promise<{ next: Loaded; fetched: ("summary" | "life" | "memories")[] }> {
   const summary = await loadSummary(ask);
   if (unchanged(summary, before)) return { next: before, fetched: ["summary"] };
-  const { next, fetched } = await readAgain(ask, before, summary);
+  const { next, fetched } = await readAgain(ask, () => before, summary);
   return { next, fetched: ["summary", ...fetched] };
 }
 

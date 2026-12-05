@@ -6,12 +6,21 @@ import type { BookLife } from "./book";
 import { hourState, nextWords, scheduleOf, soonest } from "./boardWords";
 import { arcsOf, DIAL, dialSentence, hourOfDay, pointAt, ticks } from "./dial";
 
-/** The dial's now, read again each minute while it is on screen. */
+/** The dial's now, read again each minute while the window is on screen
+ *  (hidden, it rests: the place is kept, not watched), and as it comes
+ *  back. */
 function useMinute(): Date {
   const [now, setNow] = React.useState(() => new Date());
   React.useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") setNow(new Date());
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
   return now;
 }

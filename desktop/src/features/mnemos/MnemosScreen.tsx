@@ -84,11 +84,13 @@ export function MnemosScreen() {
   // The one hook for drafts that hold a mind's words (`drafts.ts`): hidden
   // two minutes, another mind shown, or the place left, they go with the
   // words.
+  // In render, not an effect: a room mounting with the new holding reads
+  // its draft as it mounts, before any effect could let it go.
   const holdBefore = React.useRef(clock.hold);
-  React.useEffect(() => {
-    if (holdBefore.current !== clock.hold) letGoMindWordsDrafts();
+  if (holdBefore.current !== clock.hold) {
     holdBefore.current = clock.hold;
-  }, [clock.hold]);
+    letGoMindWordsDrafts();
+  }
   const mindInView = mind?.id ?? null;
   const mindBefore = React.useRef(mindInView);
   React.useEffect(() => {
@@ -209,7 +211,7 @@ function MindCard({
   const engine = useEngine(mind.id, open);
   const newer = engine.kind === "newer";
   const read = useNotebook(ask, mind.id, hold, open && newer, visible);
-  const picture = usePictures(mind.id, hold);
+  const picture = usePictures(mind.id, open && newer ? hold : null);
   const oldReader = useReader(mind, engine.kind === "older");
   const { life, memories, summary } = read;
   const notebook = React.useMemo((): NotebookView | null => {

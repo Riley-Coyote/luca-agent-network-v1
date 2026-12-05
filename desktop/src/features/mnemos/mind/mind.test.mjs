@@ -17,7 +17,7 @@ import {
   nothingToDraw,
   REFUSED,
   recalledOf,
-  sameShape,
+  sameReading,
 } from "./mindFeed.ts";
 import { inkOnPaper, MindFrame, memoryStorage } from "./mindFrame.ts";
 
@@ -521,49 +521,35 @@ test("an empty mind has nothing to draw; a mind with one memory awake does", () 
   );
 });
 
-test("the frame is handed new memories only when what it draws changed", () => {
-  const tie = (to, w = 0.5, kind = "co_activated", out = 1) => [
-    to,
-    kind,
-    w,
-    null,
-    "agent",
-    out,
+test("the frame is handed every reading that changed anything, and none that changed nothing", () => {
+  const list = [
+    { id: "a", recalls: 1 },
+    { id: "b", recalls: 2 },
   ];
-  const m = (id, more = {}) => ({
-    id,
-    state: "active",
-    acc: 0.5,
-    recalls: 1,
-    ties: [tie(id === "a" ? "b" : "a")],
-    ...more,
-  });
-  const base = { version: "v1", memories: [m("a"), m("b")] };
+  const log = [["a", "2026-12-01T00:00:00Z"]];
+  const held = { version: "v1", memories: list, recalledLog: log };
+  // Read again, nothing changed: the place kept the very list (`keepSame`),
+  // only the version moved: nothing is handed over.
+  assert.equal(
+    sameReading(held, { ...held, version: "v2", recalledLog: [...log] }),
+    true,
+  );
+  // A count moved (a recall): a new list, handed over.
   const counted = {
-    version: "v2",
-    memories: [m("a", { recalls: 4, acc: 0.9, ties: [tie("b", 0.8)] }), m("b")],
+    version: "v3",
+    memories: [{ id: "a", recalls: 2 }, list[1]],
+    recalledLog: [...log, ["a", "2026-12-02T00:00:00Z"]],
   };
-  assert.equal(sameShape(base, counted), true);
-  assert.equal(sameShape(base, { ...base, memories: [m("a"), m("c")] }), false);
+  assert.equal(sameReading(held, counted), false);
+  // The recall log alone moved: handed over too.
   assert.equal(
-    sameShape(base, {
-      ...base,
-      memories: [m("a", { state: "archived" }), m("b")],
+    sameReading(held, {
+      ...held,
+      recalledLog: [["a", "2026-12-02T00:00:00Z"]],
     }),
     false,
   );
-  assert.equal(
-    sameShape(base, { ...base, memories: [m("a", { ties: [] }), m("b")] }),
-    false,
-  );
-  assert.equal(
-    sameShape(base, {
-      ...base,
-      memories: [m("a", { ties: [tie("b", 0.5, "co_activated", 0)] }), m("b")],
-    }),
-    false,
-  );
-  assert.equal(sameShape(base, { ...base, memories: [m("a")] }), false);
+  assert.equal(sameReading(held, held), true);
 });
 
 test("the frame's life says the memories are the version it was handed", async () => {

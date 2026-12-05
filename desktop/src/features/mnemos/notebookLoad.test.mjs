@@ -8,6 +8,7 @@ import {
   loadMemories,
   NOTHING_LOADED,
   READ_AGAIN_EVERY_MS,
+  readAgain,
   readerOfNotebook,
   readNow,
   refresh,
@@ -245,6 +246,9 @@ test("the notebook's shapes are guarded, forgivingly", () => {
     change_token: "abc",
   });
   assert.deepEqual(summary.counts, { memories: 3 });
+  // The states come through on their own, numbers only.
+  assert.deepEqual(summary.states, { active: 3 });
+  assert.equal(summaryOf({ counts: { memories: 1 } }).states, undefined);
   assert.equal(summary.changeToken, "abc");
   assert.equal(summary.unread, 0);
 
@@ -380,6 +384,23 @@ test("a summary's counts: moved only when a count, the unread or the waiting dif
     countsMoved(s({ memories: 3 }, { unread: 1 }), s({ memories: 3 })),
     true,
   );
+  // One let go elsewhere while another was kept: the total holds, the
+  // states move.
+  const states = (active, archived) => ({ active, dormant: 0, archived });
+  assert.equal(
+    countsMoved(
+      s({ memories: 3 }, { states: states(3, 1) }),
+      s({ memories: 3 }, { states: states(3, 0) }),
+    ),
+    true,
+  );
+  assert.equal(
+    countsMoved(
+      s({ memories: 3 }, { states: states(3, 0) }),
+      s({ memories: 3 }, { states: states(3, 0) }),
+    ),
+    false,
+  );
   const held = { ...NOTHING_LOADED, token: "t", life: {}, memories: {} };
   assert.equal(unchanged(s({}), held), true);
   assert.equal(unchanged(s({}, { changeToken: "u" }), held), false);
@@ -402,4 +423,24 @@ test("a moved token is read now, or once the minute is up when it moved no count
   assert.equal(readNow({ ...calm, arriving: true }), true);
   assert.equal(readNow({ ...calm, empty: true }), true);
   assert.equal(readNow({ ...calm, lastRead: null }), true);
+});
+
+test("a reading again asks for what is held only when it needs it", async () => {
+  const { state, ask } = engine(4);
+  const { next: first } = await refresh(ask, NOTHING_LOADED);
+  state.token = "t2";
+  state.version = "v2";
+  // Let go while the reading is out: it keeps nothing of the old reading.
+  let asked = 0;
+  const { next } = await readAgain(
+    ask,
+    () => {
+      asked++;
+      return asked === 1 ? first : NOTHING_LOADED;
+    },
+    { changeToken: "t2", counts: {}, missing: false, unread: 0, waiting: 0 },
+  );
+  assert.equal(asked, 2);
+  assert.notEqual(next.memories.memories[0], first.memories.memories[0]);
+  assert.equal(next.memories.version, "v2");
 });

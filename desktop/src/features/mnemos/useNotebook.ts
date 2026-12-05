@@ -86,7 +86,9 @@ export function useNotebook(
     wrote: false,
     failed: false,
   });
-  if (reading.current.hold !== holding)
+  if (reading.current.hold !== holding) {
+    // The old holding's reading goes now, even from a loop still out.
+    reading.current.loaded = NOTHING_LOADED;
     reading.current = {
       hold: holding,
       loaded: NOTHING_LOADED,
@@ -94,12 +96,26 @@ export function useNotebook(
       wrote: false,
       failed: false,
     };
+  }
   // A holding let go, or another begun: what was held goes from memory.
   React.useEffect(() => {
     setHeld((before) =>
       before.hold === holding ? before : { hold: holding, state: NOTHING },
     );
   }, [holding]);
+  // ...and from React's own spare: React keeps the previous render of this
+  // card (its hooks' state and memos) to reuse for the next one, so after
+  // the render that cleared the reading, the one before it, which still
+  // holds the whole reading, stays reachable until the card renders again;
+  // hidden, nothing else would make it. One more render with nothing in it
+  // replaces that spare too.
+  const [, renderAgain] = React.useReducer((n: number) => n + 1, 0);
+  const cleared = React.useRef<number | null | undefined>(undefined);
+  React.useEffect(() => {
+    if (held.state !== NOTHING || cleared.current === held.hold) return;
+    cleared.current = held.hold;
+    renderAgain();
+  }, [held]);
   React.useEffect(
     () =>
       onPlaceWrite((wrote) => {
@@ -118,10 +134,24 @@ export function useNotebook(
     let arriving = true;
     const turn = async () => {
       try {
-        const before = mine.loaded;
         const summary = await loadSummary(ask);
         if (!current) return;
-        if (unchanged(summary, before)) {
+        // What is held is looked at here, after the wait, and not kept past
+        // this step (`readAgain`).
+        const step = ((before: Loaded) =>
+          unchanged(summary, before)
+            ? "same"
+            : readNow({
+                  empty: !(before.life && before.memories),
+                  wrote: mine.wrote,
+                  arriving,
+                  countsMoved: countsMoved(summary, before.summary),
+                  lastRead: mine.lastRead,
+                  now: Date.now(),
+                })
+              ? "read"
+              : "later")(mine.loaded);
+        if (step === "same") {
           // Nothing changed: nothing is set, nothing renders.
           if (mine.failed) {
             mine.failed = false;
@@ -130,18 +160,18 @@ export function useNotebook(
               state: { ...h.state, failed: null },
             }));
           }
-        } else if (
-          readNow({
-            empty: !(before.life && before.memories),
-            wrote: mine.wrote,
-            arriving,
-            countsMoved: countsMoved(summary, before.summary),
-            lastRead: mine.lastRead,
-            now: Date.now(),
-          })
-        ) {
+        } else if (step === "read") {
+          // A write heard during this reading is the next one's; one before
+          // it is forgotten only once this reading lands.
+          const wrote = mine.wrote;
           mine.wrote = false;
-          const { next } = await readAgain(ask, before, summary);
+          let next: Loaded;
+          try {
+            ({ next } = await readAgain(ask, () => mine.loaded, summary));
+          } catch (error) {
+            if (wrote) mine.wrote = true;
+            throw error;
+          }
           if (!current) return;
           mine.loaded = next;
           mine.lastRead = Date.now();
