@@ -59,9 +59,21 @@ function trace(status, overrides = {}) {
     turnId: "turn-a",
     startedAt: 100,
     status,
+    entries: [],
     ...overrides,
   };
 }
+
+const ranOutEntries = [
+  {
+    id: "permission-ran-out",
+    sequence: 3,
+    kind: "permission",
+    text: "No answer in time",
+    roomText: "No answer in time",
+    status: "failed",
+  },
+];
 
 test("a started process is not presented as ready, and absent status stays unknown", () => {
   assert.deepEqual(residentDrawerPresentation(input()), {
@@ -319,4 +331,44 @@ test("a question open here reads as waiting for your answer (WP-82)", () => {
       "Working",
     );
   }
+});
+
+// Join follow-up: the drawer uses the trail heading's words for a turn that
+// ended because nobody answered in time, and no fault mark.
+test("a turn that ran out stopped waiting; a turn that failed still failed", () => {
+  assert.deepEqual(
+    residentDrawerPresentation(
+      input({ traces: [trace("failed", { entries: ranOutEntries })] }),
+    ),
+    { label: "Last turn stopped waiting", mark: "present", replying: false },
+  );
+  assert.deepEqual(
+    residentDrawerPresentation(
+      input({
+        managed: managed("failed", {
+          failure: "runtime",
+          dispatchReceiptId: "dispatch-a",
+        }),
+        traces: [trace("failed", { entries: ranOutEntries })],
+      }),
+    ),
+    { label: "Stopped waiting", mark: "present", replying: false },
+  );
+  // Another dispatch's trail cannot speak for this live turn.
+  assert.deepEqual(
+    residentDrawerPresentation(
+      input({
+        managed: managed("failed", {
+          failure: "runtime",
+          dispatchReceiptId: "dispatch-b",
+        }),
+        traces: [trace("failed", { entries: ranOutEntries })],
+      }),
+    ),
+    { label: "Failed", mark: "fault", replying: false },
+  );
+  assert.deepEqual(
+    residentDrawerPresentation(input({ traces: [trace("failed")] })),
+    { label: "Last turn failed", mark: "fault", replying: false },
+  );
 });

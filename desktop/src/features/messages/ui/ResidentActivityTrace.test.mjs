@@ -192,7 +192,7 @@ test("the phrase names the object for the owner and follows the open step", () =
 
 test("the settled disclosure starts closed, counts tools only and preserves event order", () => {
   const html = render();
-  assert.match(html, /Luca worked for 8m 19s · 2 steps/);
+  assert.match(html, /Luca worked for 8m · 2 steps/);
   assert.match(html, /<details class="resident-activity-disclosure">/);
   assert.doesNotMatch(html, /<details[^>]*\bopen(?:=|\s|>)/);
   assert.match(html, /<summary[^>]*data-activity-trace-summary/);
@@ -261,9 +261,9 @@ test("unexpected thought records cannot become narration or enter the disclosure
 
 test("cancelled, failed and interrupted records report their actual outcomes", () => {
   const summaries = {
-    cancelled: "Luca stopped after 8m 19s · 2 steps",
-    failed: "Luca&#x27;s work failed after 8m 19s · 2 steps",
-    interrupted: "Luca&#x27;s work was interrupted after 8m 19s · 2 steps",
+    cancelled: "Luca stopped after 8m · 2 steps",
+    failed: "Luca&#x27;s work failed after 8m · 2 steps",
+    interrupted: "Luca&#x27;s work was interrupted after 8m · 2 steps",
   };
   for (const [status, expected] of Object.entries(summaries)) {
     const html = render({ status });
@@ -379,6 +379,55 @@ test("a card that ran out reads No answer in time and nothing more", () => {
         : /Declined a command · declined/,
     );
   }
+});
+
+// Join follow-up: a turn that ended because nobody answered in time stopped
+// waiting; its work did not fail. Twelve hours and two minutes reads "12h".
+test("a turn that ran out stopped waiting, and a turn that really failed still failed", () => {
+  const ranOutLine = {
+    ...entry(
+      "permission-ran-out",
+      5,
+      "permission",
+      "No answer in time",
+      "No answer in time",
+    ),
+    status: "failed",
+  };
+  const twelveHours = { endedAt: startedAt + 722 * 60_000, status: "failed" };
+  for (const privateConversation of [true, false]) {
+    const ranOut = render(
+      { ...twelveHours, entries: [ranOutLine, firstActivity] },
+      { privateConversation },
+    );
+    assert.ok(ranOut.includes("Luca stopped waiting after 12h · 1 step"));
+    assert.doesNotMatch(ranOut, /failed after|work failed|722m/);
+
+    const failed = render(
+      { ...twelveHours, entries: [firstActivity] },
+      { privateConversation },
+    );
+    assert.ok(failed.includes("Luca&#x27;s work failed after 12h · 1 step"));
+    assert.doesNotMatch(failed, /stopped waiting/);
+
+    // A card ran out earlier, the turn went on, then failed on its own.
+    const failedLater = render(
+      {
+        ...twelveHours,
+        entries: [
+          ranOutLine,
+          { ...latestActivity, sequence: 6, status: "failed" },
+        ],
+      },
+      { privateConversation },
+    );
+    assert.ok(failedLater.includes("Luca&#x27;s work failed after 12h"));
+    assert.doesNotMatch(failedLater, /stopped waiting/);
+  }
+  // Only a failed turn can have stopped waiting: a stop is still a stop.
+  const stopped = render({ status: "cancelled", entries: [ranOutLine] });
+  assert.ok(stopped.includes("Luca stopped after 8m"));
+  assert.doesNotMatch(stopped, /stopped waiting/);
 });
 
 test("a permission decision joins the record with its own mark and never becomes the phrase", () => {

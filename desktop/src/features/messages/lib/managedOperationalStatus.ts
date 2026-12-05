@@ -35,12 +35,16 @@ export type ManagedOperationalCopy = {
  * `modelUnreachable` is the desktop's own check, not the runtime's word: while
  * a silent turn's model can't be reached from this Mac the live row says so,
  * and a turn that then dies says why instead of blaming the resident.
+ *
+ * `ranOut` comes from the turn's own trail (`activityTraceRanOut`): a turn
+ * that ended because nobody answered in time says that, not that it broke.
  */
 export function managedOperationalCopy(
   phase: ManagedPresentationDisplayPhase,
   failure: ManagedPresentationFailure | null,
   handoffTargetName: string | null = null,
   modelUnreachable: ManagedModelUnreachable | null = null,
+  ranOut = false,
 ): ManagedOperationalCopy | null {
   const modelName = modelUnreachable
     ? (modelUnreachable.provider ?? "the model")
@@ -64,6 +68,11 @@ export function managedOperationalCopy(
     };
   }
   if (phase !== "failed" && phase !== "needs_attention") return null;
+  // Nobody answered a question or an approval in time and the turn ended
+  // there (WP-82): the resident stopped waiting, it did not break.
+  if (ranOut) {
+    return { label: "Stopped waiting · No answer in time", tone: "quiet" };
+  }
   switch (failure) {
     case "unavailable":
       return {
@@ -457,16 +466,35 @@ export function managedActivityRunSummary(
 export const MANAGED_ELAPSED_VISIBLE_AFTER_MS = 60_000;
 
 /**
- * A quiet whole-unit duration for both live and completed resident work.
- * Seconds are intentionally absent: below a minute the value is noise, and
- * above it a minute-resolution label stays still instead of ticking beside a
- * message the owner is trying to read.
+ * The app's one elapsed formatter, for live and completed resident work alike.
+ * Under an hour whole minutes ("42m"); from an hour, hours and minutes
+ * ("3h 5m", and "1h" at exactly sixty minutes); from ten hours whole hours
+ * only ("12h"), since minutes beside half a day are noise. Above a minute the
+ * label stays still instead of ticking beside a message the owner is reading.
+ *
+ * Below a minute it is null, unless the caller is a live clock or a trail
+ * heading, which say seconds there ("42s") as they always have.
  */
-export function managedElapsedReadout(ms: number): string | null {
-  if (ms < MANAGED_ELAPSED_VISIBLE_AFTER_MS) return null;
+export function managedElapsedReadout(
+  ms: number,
+  secondsBelowAMinute: true,
+): string;
+export function managedElapsedReadout(
+  ms: number,
+  secondsBelowAMinute?: boolean,
+): string | null;
+export function managedElapsedReadout(
+  ms: number,
+  secondsBelowAMinute = false,
+): string | null {
+  if (ms < MANAGED_ELAPSED_VISIBLE_AFTER_MS) {
+    return secondsBelowAMinute
+      ? `${Math.max(0, Math.floor(ms / 1_000))}s`
+      : null;
+  }
   const totalMinutes = Math.floor(ms / MANAGED_ELAPSED_VISIBLE_AFTER_MS);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   if (hours === 0) return `${minutes}m`;
-  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+  return hours >= 10 || minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }

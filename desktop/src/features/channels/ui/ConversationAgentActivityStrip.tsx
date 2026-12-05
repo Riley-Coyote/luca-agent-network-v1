@@ -20,6 +20,8 @@ import {
   managedElapsedReadout,
   managedOperationalCopy,
 } from "@/features/messages/lib/managedOperationalStatus";
+import { activityTraceRanOut } from "@/features/messages/activity/activityTraceProjection";
+import { useConversationActivityTraces } from "@/features/messages/activity/useActivityTrace";
 import { cn } from "@/shared/lib/cn";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import {
@@ -913,6 +915,8 @@ function ConversationAgentActivityStripBody({
   );
   const { localStates, stopResidents, clearLocalState } =
     useResidentStopControl({ channelId, presentationActivity });
+  // The turn's own trail is the one place that knows a card ran out (WP-82).
+  const activityTraces = useConversationActivityTraces(channelId);
 
   const activeKeys = React.useMemo(() => {
     const keys: string[] = [];
@@ -995,6 +999,13 @@ function ConversationAgentActivityStripBody({
                 processActivity?.failure
                   ? (processActivity.modelUnreachable ?? null)
                   : null,
+                activityTraces.some(
+                  (trace) =>
+                    normalizePubkey(trace.residentPubkey) === key &&
+                    trace.dispatchReceiptId ===
+                      processActivity?.dispatchReceiptId &&
+                    activityTraceRanOut(trace),
+                ),
               )?.label ?? null),
         dismissUiKey:
           isDismissableState(state) && processActivity?.uiKey
@@ -1007,6 +1018,7 @@ function ConversationAgentActivityStripBody({
     return items;
   }, [
     activeKeys,
+    activityTraces,
     channelId,
     knownAgents,
     localStates,

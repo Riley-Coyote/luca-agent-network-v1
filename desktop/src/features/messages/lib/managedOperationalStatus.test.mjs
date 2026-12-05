@@ -93,6 +93,45 @@ describe("managed operational presentation", () => {
     );
   });
 
+  it("says a turn that ran out stopped waiting, not that it broke", () => {
+    const ranOut = {
+      label: "Stopped waiting · No answer in time",
+      tone: "quiet",
+    };
+    for (const phase of ["failed", "needs_attention"]) {
+      for (const failure of ["runtime", "publication", "unavailable", null]) {
+        assert.deepEqual(
+          managedOperationalCopy(phase, failure, null, null, true),
+          ranOut,
+        );
+      }
+    }
+    assert.deepEqual(
+      managedOperationalCopy(
+        "failed",
+        "runtime",
+        null,
+        { provider: "Claude" },
+        true,
+      ),
+      ranOut,
+    );
+    // Only an ending can have stopped waiting; a turn that really failed
+    // keeps its own words.
+    assert.equal(
+      managedOperationalCopy("thinking", null, null, null, true),
+      null,
+    );
+    assert.equal(
+      managedOperationalCopy("stopped", null, null, null, true).label,
+      "Stopped · Response may be incomplete",
+    );
+    assert.equal(
+      managedOperationalCopy("failed", "runtime").label,
+      "Resident stopped unexpectedly",
+    );
+  });
+
   it("extracts only the body-free A2A handoff name", () => {
     assert.equal(
       managedHandoffTargetName("@Luca, can you check this?"),
@@ -457,5 +496,30 @@ describe("rich activity", () => {
     assert.equal(managedElapsedReadout(240_000), "4m");
     assert.equal(managedElapsedReadout(3_600_000), "1h");
     assert.equal(managedElapsedReadout(4_320_000), "1h 12m");
+  });
+
+  // Join follow-up: one rule in the one formatter. Minutes under an hour,
+  // hours and minutes from an hour, whole hours from ten.
+  it("reads hours from an hour and whole hours from ten", () => {
+    const minutes = (count) => count * 60_000;
+    assert.equal(managedElapsedReadout(minutes(59)), "59m");
+    assert.equal(managedElapsedReadout(minutes(60)), "1h");
+    assert.equal(managedElapsedReadout(minutes(61)), "1h 1m");
+    assert.equal(managedElapsedReadout(minutes(185)), "3h 5m");
+    assert.equal(managedElapsedReadout(minutes(599)), "9h 59m");
+    assert.equal(managedElapsedReadout(minutes(600)), "10h");
+    assert.equal(managedElapsedReadout(minutes(722)), "12h");
+    assert.equal(managedElapsedReadout(minutes(722) + 59_999), "12h");
+  });
+
+  it("says seconds below a minute only for a clock or a heading", () => {
+    assert.equal(managedElapsedReadout(42_000), null);
+    assert.equal(managedElapsedReadout(42_999, true), "42s");
+    assert.equal(managedElapsedReadout(0, true), "0s");
+    assert.equal(managedElapsedReadout(-500, true), "0s");
+    assert.equal(managedElapsedReadout(59_999, true), "59s");
+    // From a minute the clock and the heading read like everything else.
+    assert.equal(managedElapsedReadout(499_000, true), "8m");
+    assert.equal(managedElapsedReadout(722 * 60_000, true), "12h");
   });
 });

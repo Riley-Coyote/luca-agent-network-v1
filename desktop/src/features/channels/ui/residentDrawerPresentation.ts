@@ -1,4 +1,5 @@
 import type { ChannelAgentActivity } from "@/features/agents/activeAgentTurnsStore";
+import { activityTraceRanOut } from "@/features/messages/activity/activityTraceProjection";
 import type { ActivityTrace } from "@/features/messages/activity/activityTraceTypes";
 import type { ManagedConversationActivity } from "@/features/messages/managedPresentationTypes";
 import type {
@@ -88,6 +89,15 @@ export function residentDrawerPresentation({
     case "stopped":
       return result("Cancelled", "present");
     case "failed":
+      // Nobody answered its question or approval in time (WP-82): the same
+      // words the trail's heading uses, and no fault mark.
+      if (
+        latestTrace &&
+        managedTurn.dispatchReceiptId === latestTrace.dispatchReceiptId &&
+        activityTraceRanOut(latestTrace)
+      ) {
+        return result("Stopped waiting", "present");
+      }
       return result(
         managedTurn.failure === "publication"
           ? "Reply not published"
@@ -187,7 +197,9 @@ export function residentDrawerPresentation({
     case "cancelled":
       return result("Last turn cancelled", "present");
     case "failed":
-      return result("Last turn failed", "fault");
+      return latestTrace && activityTraceRanOut(latestTrace)
+        ? result("Last turn stopped waiting", "present")
+        : result("Last turn failed", "fault");
     case "interrupted":
       return result("Last turn interrupted", "unavailable");
   }

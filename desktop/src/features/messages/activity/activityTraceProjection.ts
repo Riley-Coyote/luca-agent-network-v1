@@ -1,4 +1,8 @@
-import type { ActivityTrace, ActivityTraceLookup } from "./activityTraceTypes";
+import type {
+  ActivityTrace,
+  ActivityTraceEntry,
+  ActivityTraceLookup,
+} from "./activityTraceTypes";
 import type { TimelineMessage } from "../types";
 import { managedDispatchReceiptIdFromTags } from "../managedPresentationProtocol";
 import {
@@ -13,6 +17,34 @@ const CONTROL_RECEIPTS = new Set([
   "Background work disabled.",
   "Resident memory paused. Existing notes were not deleted.",
 ]);
+
+/**
+ * The host's line for a question or approval nobody answered in time
+ * (`NO_ANSWER_IN_TIME` in managed_permission.rs, owner and room alike).
+ */
+export const NO_ANSWER_IN_TIME = "No answer in time";
+
+/**
+ * Did this turn end because a question or an approval ran out (WP-82)? The
+ * host ends such a turn as failed, and the ran-out line is the last thing on
+ * its trail. A turn that failed for any other reason, even one that had a
+ * card run out earlier and went on, keeps its own word.
+ */
+export function activityTraceRanOut(
+  trace: Pick<ActivityTrace, "status" | "entries">,
+): boolean {
+  if (trace.status !== "failed") return false;
+  const last = trace.entries.reduce<ActivityTraceEntry | null>(
+    (latest, entry) =>
+      !latest || entry.sequence > latest.sequence ? entry : latest,
+    null,
+  );
+  return (
+    last?.kind === "permission" &&
+    last.text === NO_ANSWER_IN_TIME &&
+    last.roomText === NO_ANSWER_IN_TIME
+  );
+}
 
 /** Native, local control receipts are not resident replies or publication proof.
  * Accept only the closed host vocabulary, never arbitrary activity narration.

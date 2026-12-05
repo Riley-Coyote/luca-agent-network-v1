@@ -13,8 +13,13 @@ import { TurnContextReceipt } from "./TurnContextReceipt";
 import "./ResidentActivityTrace.css";
 import { WorkPlan } from "@/shared/ui/WorkPlan";
 import { type WaitingKind, waitingLine } from "@/shared/lib/waitingOnYou";
-import { companionControlReceiptText } from "../activity/activityTraceProjection";
 import {
+  activityTraceRanOut,
+  companionControlReceiptText,
+  NO_ANSWER_IN_TIME,
+} from "../activity/activityTraceProjection";
+import {
+  managedElapsedReadout,
   readableActivityLabel,
   toolActivityPhrase,
 } from "../lib/managedOperationalStatus";
@@ -55,13 +60,6 @@ export type ResidentActivityTraceProps = {
 /** One replacement, in place: out for half of it, in for the other half. */
 const PHRASE_SWAP_MS = 160;
 
-function elapsedLabel(milliseconds: number): string {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return seconds % 60 === 0 ? `${minutes}m` : `${minutes}m ${seconds % 60}s`;
-}
-
 function summaryLabel(
   trace: ActivityTrace,
   residentName: string,
@@ -70,7 +68,7 @@ function summaryLabel(
   const duration =
     trace.endedAt === null
       ? null
-      : elapsedLabel(trace.endedAt - trace.startedAt);
+      : managedElapsedReadout(trace.endedAt - trace.startedAt, true);
   const steps = trace.plan?.steps.length
     ? `${trace.plan.steps.filter((step) => step.status === "completed").length} of ${trace.plan.steps.length} plan steps completed`
     : `${stepCount}${trace.truncated ? "+" : ""} ${stepCount === 1 && !trace.truncated ? "step" : "steps"}`;
@@ -78,20 +76,17 @@ function summaryLabel(
     case "cancelled":
       return `${residentName} stopped${duration ? ` after ${duration}` : ""} · ${steps}`;
     case "failed":
-      return `${residentName}'s work failed${duration ? ` after ${duration}` : ""} · ${steps}`;
+      // A question or an approval nobody answered in time ended it (WP-82):
+      // the resident stopped waiting, its work did not fail.
+      return activityTraceRanOut(trace)
+        ? `${residentName} stopped waiting${duration ? ` after ${duration}` : ""} · ${steps}`
+        : `${residentName}'s work failed${duration ? ` after ${duration}` : ""} · ${steps}`;
     case "interrupted":
       return `${residentName}'s work was interrupted${duration ? ` after ${duration}` : ""} · ${steps}`;
     default:
       return `${residentName} worked${duration ? ` for ${duration}` : ""} · ${steps}`;
   }
 }
-
-/**
- * The host's line for a question or approval nobody answered in time
- * (`NO_ANSWER_IN_TIME` in managed_permission.rs, owner and room alike). Nobody
- * declined it, so the trail says it and nothing more (WP-82).
- */
-const NO_ANSWER_IN_TIME = "No answer in time";
 
 function entryText(
   entry: ActivityTraceEntry,
@@ -359,9 +354,9 @@ export function ResidentActivityTrace({
               className="resident-activity-elapsed text-xs leading-none tabular-nums"
               data-activity-elapsed
               role="timer"
-              aria-label={`Elapsed ${elapsedLabel(now - trace.startedAt)}`}
+              aria-label={`Elapsed ${managedElapsedReadout(now - trace.startedAt, true)}`}
             >
-              {elapsedLabel(now - trace.startedAt)}
+              {managedElapsedReadout(now - trace.startedAt, true)}
             </span>
             <button
               className="resident-activity-stop text-xs leading-none"
@@ -409,6 +404,8 @@ export function ResidentActivityTrace({
                 if (!text) return null;
                 const permission = entry.kind === "permission";
                 const declined = entry.status === "failed";
+                // Nobody declined a card that ran out, so its line says
+                // that and nothing more (WP-82).
                 const ranOut = permission && text === NO_ANSWER_IN_TIME;
                 const Mark = declined ? ShieldX : ShieldCheck;
                 return (

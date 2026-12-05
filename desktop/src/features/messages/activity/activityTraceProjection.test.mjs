@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   activityTraceLookupForMessage,
+  activityTraceRanOut,
   companionControlReceiptText,
   projectActivityTraceMessages,
   provisionalReplyAfterNarration,
@@ -194,5 +195,82 @@ test("a permission decision between two narrations changes nothing about the rep
       true,
     ),
     "You allowed once: git status",
+  );
+});
+
+// Join follow-up: only a failed turn whose trail ends on the ran-out line
+// stopped waiting; everything else keeps its own ending.
+test("a turn ran out only when its trail ends on the line nobody answered", () => {
+  const line = (sequence, kind, text, roomText = text, status = "failed") => ({
+    id: `entry-${sequence}`,
+    sequence,
+    kind,
+    text,
+    roomText,
+    status,
+  });
+  const ranOut = line(4, "permission", "No answer in time");
+  const read = line(
+    2,
+    "activity",
+    "Reading notes.md",
+    "Reading a file",
+    "done",
+  );
+  assert.equal(
+    activityTraceRanOut(trace({ status: "failed", entries: [ranOut, read] })),
+    true,
+  );
+  for (const status of ["completed", "cancelled", "interrupted", "working"])
+    assert.equal(
+      activityTraceRanOut(trace({ status, entries: [read, ranOut] })),
+      false,
+    );
+  assert.equal(
+    activityTraceRanOut(trace({ status: "failed", entries: [] })),
+    false,
+  );
+  // A card ran out, the turn went on, then failed for its own reason.
+  assert.equal(
+    activityTraceRanOut(
+      trace({
+        status: "failed",
+        entries: [ranOut, line(5, "activity", "Running tests")],
+      }),
+    ),
+    false,
+  );
+  // The words alone are not enough: it must be the host's permission line,
+  // the same for the owner and the room.
+  assert.equal(
+    activityTraceRanOut(
+      trace({
+        status: "failed",
+        entries: [line(4, "narration", "No answer in time")],
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    activityTraceRanOut(
+      trace({
+        status: "failed",
+        entries: [
+          line(4, "permission", "No answer in time", "Declined a command"),
+        ],
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    activityTraceRanOut(
+      trace({
+        status: "failed",
+        entries: [
+          line(4, "permission", "You said no: git push", "Declined a command"),
+        ],
+      }),
+    ),
+    false,
   );
 });

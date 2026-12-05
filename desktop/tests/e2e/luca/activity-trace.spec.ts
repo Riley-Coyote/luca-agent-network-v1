@@ -351,7 +351,7 @@ test("a settled record stays above its signed reply and hydrates again after rel
   const trace = page.locator('[data-activity-trace="activity-test-dispatch"]');
   const summary = trace.locator("[data-activity-trace-summary]");
   const row = page.getByTestId("message-row").filter({ has: trace });
-  await expect(summary).toHaveText("Luca worked for 8m 19s · 2 steps");
+  await expect(summary).toHaveText("Luca worked for 8m · 2 steps");
   await expect(row).toContainText("Hey team — checking in.");
   await expect(trace.locator("details")).not.toHaveAttribute("open");
   await summary.focus();
@@ -380,7 +380,7 @@ test("a settled record stays above its signed reply and hydrates again after rel
   await capture(page, "trace-settled-expanded");
   await page.reload();
   await page.getByTestId(`channel-${ROOM}`).click();
-  await expect(summary).toHaveText("Luca worked for 8m 19s · 2 steps");
+  await expect(summary).toHaveText("Luca worked for 8m · 2 steps");
   await expect(row).toContainText("Hey team — checking in.");
   await expect(trace.locator("details")).not.toHaveAttribute("open");
   await summary.click();

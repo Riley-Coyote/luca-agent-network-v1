@@ -2,6 +2,7 @@ import { canShowPrivateActivityDetails } from "../activity/activityTracePrivacy"
 import { useActivityTrace } from "@/features/messages/activity/useActivityTrace";
 import {
   activityTraceLookupForMessage,
+  activityTraceRanOut,
   provisionalReplyAfterNarration,
 } from "@/features/messages/activity/activityTraceProjection";
 import { ResidentActivityTrace } from "./ResidentActivityTrace";
@@ -141,23 +142,10 @@ export type ThreadDepthGuideAction = {
 };
 
 /**
- * WP-STRIP1 · how long this resident has been working, at the right of the
- * row. Seconds while seconds are the news, then minutes, then hours — the
- * lab's reading, unchanged.
- */
-function elapsedLabel(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
-}
-
-/**
  * A clock that only exists while a resident is working. It is mounted by the
  * live row and unmounted the moment the turn settles, so a quiet thread runs
- * no timers at all.
+ * no timers at all. WP-STRIP1 · seconds while seconds are the news, then the
+ * app's one elapsed reading.
  */
 function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
   const [now, setNow] = React.useState(() => Date.now());
@@ -165,13 +153,12 @@ function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
     const id = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(id);
   }, []);
-  const seconds = Math.max(0, Math.floor((now - startedAtMs) / 1_000));
   return (
     <span
       className="shrink-0 text-xs leading-[1.35] tabular-nums text-white/[0.3]"
       data-testid="resident-elapsed"
     >
-      {elapsedLabel(seconds)}
+      {managedElapsedReadout(now - startedAtMs, true)}
     </span>
   );
 }
@@ -821,6 +808,7 @@ export const MessageRow = React.memo(
         managed.failure
           ? (managed.modelUnreachable ?? null)
           : statusLineModelUnreachable,
+        activityTrace ? activityTraceRanOut(activityTrace) : false,
       );
       if (!status) return null;
       return (

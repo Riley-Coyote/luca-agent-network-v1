@@ -438,6 +438,11 @@ test("a question that ran out leaves one trail line, as an approval does", async
   await expect(card).toHaveCount(0);
   const record = page.locator('[data-activity-trace="ran-out-dispatch"]');
   await expect(record).toBeVisible({ timeout: 10_000 });
+  // Luca stopped waiting; its work did not fail. Twelve hours and two
+  // minutes read as whole hours.
+  const heading = record.locator("[data-activity-trace-summary]");
+  await expect(heading).toHaveText("Luca stopped waiting after 12h · 1 step");
+  await expect(heading).not.toContainText("failed");
   await record.locator("summary").click();
   // The same line an approval that ran out leaves, and nothing more: nobody
   // declined it.
