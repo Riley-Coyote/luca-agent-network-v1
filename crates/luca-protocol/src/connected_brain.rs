@@ -503,6 +503,9 @@ pub enum RepositoryToolOperationV1 {
     /// Read exact, granted native-session candidates; creates no work.
     ListRuntimeTaskSessions,
     ReadRuntimeTaskResult,
+    /// Read where one of this resident's own tasks stands, and a finished
+    /// sent message's reply; raises no card and changes nothing.
+    CheckRuntimeTaskSession,
     List,
     Tree,
     Search,

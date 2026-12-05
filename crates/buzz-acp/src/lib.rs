@@ -4209,6 +4209,7 @@ mod agent_draft_prompt_tests {
             "propose_repository_connection",
             "propose_runtime_task",
             "read_runtime_task_result",
+            "check_runtime_task_session",
             "send_agent_inbox_message",
             "read_agent_inbox",
             "read_agent_inbox_task",

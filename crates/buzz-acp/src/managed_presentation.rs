@@ -1599,6 +1599,7 @@ pub(crate) fn plain_tool_label(update: &serde_json::Value) -> Option<&'static st
         ("luca-repositories", "list_resident_runtimes") => Some("Checking available agents"),
         ("luca-repositories", "propose_runtime_task") => Some("Preparing a delegated task"),
         ("luca-repositories", "list_runtime_task_sessions") => Some("Looking through your sessions"),
+        ("luca-repositories", "check_runtime_task_session") => Some("Checking on a session"),
         ("luca-repositories", "propose_resident") => Some("Preparing an agent"),
         ("luca-repositories", "propose_project") => Some("Asking to start a project"),
         (server, "list_inbox" | "read_inbox" | "inbox_list" | "inbox_read")
@@ -2338,6 +2339,7 @@ mod tests {
             ("mcp__luca-repositories__list_resident_runtimes", "Checking available agents"),
             ("mcp__luca-repositories__propose_runtime_task", "Preparing a delegated task"),
             ("mcp__luca-repositories__list_runtime_task_sessions", "Looking through your sessions"),
+            ("mcp__luca-repositories__check_runtime_task_session", "Checking on a session"),
             ("mcp__luca-repositories__get_runtime_task", "Using a tool"),
             ("mcp__luca-repositories__propose_project", "Asking to start a project"),
             ("mcp__third-party__todo", "Using a tool"),
