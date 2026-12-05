@@ -301,6 +301,63 @@ async fn leaving_the_place_tells_the_page_nothing() {
 }
 
 #[tokio::test]
+async fn a_process_opened_while_hidden_ends_at_the_limit_from_its_opening() {
+    let rig = rig();
+    rig.start("plain").await;
+    let first = rig.place.pid().unwrap();
+    let told = Told::default();
+    rig.place
+        .shown(false, Duration::from_millis(150), tell(&told, rig.place));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(ended(first));
+    // Opened again while still hidden (a read the limit had ended).
+    rig.start("plain").await;
+    let second = rig.place.pid().unwrap();
+    rig.place
+        .opened(Duration::from_millis(300), tell(&told, rig.place));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(rig.place.pid().is_some(), "not before its own two minutes");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(ended(second));
+    assert!(rig.place.pid().is_none());
+    assert_eq!(*told.lock().unwrap(), vec![true, true]);
+}
+
+#[tokio::test]
+async fn a_process_opened_while_shown_keeps_running() {
+    let rig = rig();
+    let told = Told::default();
+    rig.place
+        .shown(true, Duration::from_millis(150), tell(&told, rig.place));
+    rig.start("plain").await;
+    rig.place
+        .opened(Duration::from_millis(150), tell(&told, rig.place));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rig.place.pid().is_some(), "opened on screen: no limit");
+    assert!(told.lock().unwrap().is_empty());
+    rig.place.end().await;
+}
+
+#[tokio::test]
+async fn shown_again_after_an_opening_while_hidden_keeps_it_running() {
+    let rig = rig();
+    rig.start("plain").await;
+    let told = Told::default();
+    rig.place
+        .shown(false, Duration::from_millis(150), tell(&told, rig.place));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    rig.start("plain").await;
+    rig.place
+        .opened(Duration::from_millis(250), tell(&told, rig.place));
+    rig.place
+        .shown(true, Duration::from_millis(250), tell(&told, rig.place));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(rig.place.pid().is_some(), "shown again before the limit");
+    assert_eq!(*told.lock().unwrap(), vec![true]);
+    rig.place.end().await;
+}
+
+#[tokio::test]
 async fn the_process_ends_when_the_app_exits() {
     let rig = rig();
     rig.start("plain").await;

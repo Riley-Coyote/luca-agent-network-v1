@@ -214,6 +214,9 @@ pub async fn open_mnemos_mind(
         )
         .await
         .map_err(|fail| fail.code().to_owned())?;
+    // Opened while the window is hidden (a read the limit had ended, say):
+    // the two minutes start again from here.
+    place().opened(HIDDEN_LIMIT, tell_page(app));
     Ok(true)
 }
 
@@ -346,13 +349,18 @@ pub async fn mnemos_place_shown(
     visible: bool,
 ) -> Result<(), String> {
     main_window(&window)?;
-    place().shown(visible, HIDDEN_LIMIT, move || {
-        // If the place was left while hidden, this timer still runs: it ends
-        // nothing new, and the word reaches no listener (the page stopped
-        // listening when it left); a mounted place could only let go.
-        let _ = app.emit_to("main", HIDDEN_LIMIT_EVENT, ());
-    });
+    place().shown(visible, HIDDEN_LIMIT, tell_page(app));
     Ok(())
+}
+
+/// Tells the main window the hidden limit came, with nothing in the telling.
+/// If the place was left while hidden, the timer still runs: it ends nothing
+/// new, and the word reaches no listener (the page stopped listening when it
+/// left); a mounted place could only let go.
+fn tell_page(app: AppHandle) -> impl FnOnce() + Send + 'static {
+    move || {
+        let _ = app.emit_to("main", HIDDEN_LIMIT_EVENT, ());
+    }
 }
 
 /// The app is exiting: the process ends now.

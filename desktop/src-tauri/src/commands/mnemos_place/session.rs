@@ -215,14 +215,19 @@ pub(crate) fn studio_of(home: &Path, agent: &str) -> PathBuf {
 /// The most a picture may weigh (the notebook's own `MOST_BYTES`).
 pub(crate) const MOST_PICTURE: u64 = 6 * 1024 * 1024;
 
+/// The lowest bit of the place's mark: set while the page's last word was
+/// that the window is hidden.
+const HIDDEN_BIT: u64 = 1;
+
 /// The place's one process, and what it knows.
 pub(crate) struct Place {
     session: Mutex<Option<Session>>,
     /// The process itself, apart from the session, so it can be stopped at
     /// once even while a request waits on it.
     child: StdMutex<Option<Child>>,
-    /// Bumped whenever the window is shown or hidden: a hidden timer ends
-    /// the process only if nothing happened since it started.
+    /// Bumped whenever the window is shown or hidden, or the limit starts
+    /// again: a hidden timer ends the process only if nothing happened since
+    /// it started. Its lowest bit is the page's last word (`HIDDEN_BIT`).
     shown: AtomicU64,
 }
 
@@ -474,10 +479,34 @@ impl Place {
         after: Duration,
         at_limit: impl FnOnce() + Send + 'static,
     ) {
-        let mark = self.shown.fetch_add(1, Ordering::SeqCst) + 1;
-        if visible {
+        let next = |mark: u64| ((mark | HIDDEN_BIT) + 1) | u64::from(!visible);
+        let Ok(before) = self
+            .shown
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |m| Some(next(m)))
+        else {
             return;
+        };
+        if !visible {
+            self.limit(next(before), after, at_limit);
         }
+    }
+
+    /// A process was just opened: if the page's last word was hidden, the
+    /// limit starts again from now, exactly as a new hiding would, so no
+    /// process opened while hidden outlives it. Shown, nothing changes.
+    pub(crate) fn opened(&'static self, after: Duration, at_limit: impl FnOnce() + Send + 'static) {
+        let restart = |mark: u64| (mark & HIDDEN_BIT != 0).then(|| mark + 2);
+        if let Ok(before) = self
+            .shown
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, restart)
+        {
+            self.limit(before + 2, after, at_limit);
+        }
+    }
+
+    /// After `after`, if `mark` is still current, the process ends and then
+    /// `at_limit` runs.
+    fn limit(&'static self, mark: u64, after: Duration, at_limit: impl FnOnce() + Send + 'static) {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(after).await;
             if self.shown.load(Ordering::SeqCst) == mark {

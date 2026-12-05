@@ -53,7 +53,11 @@ import { createRoot } from "react-dom/client";
 
 import { HIDDEN_LIMIT_EVENT } from "./api.ts";
 import { LET_GO_AFTER_MS } from "./placeClock.ts";
-import { useHiddenLimit, usePlaceClock } from "./useMnemosSession.ts";
+import {
+  useHiddenLimit,
+  useMnemosSession,
+  usePlaceClock,
+} from "./useMnemosSession.ts";
 
 /**
  * The app's native side, made up: it keeps who listens to which event, and
@@ -217,6 +221,106 @@ test("the place's clock: the limit lets go while hidden; a second word changes n
   assert.deepEqual(shownHolds.at(-1), { visible: true, hold: 1 });
   await act(async () => {
     shownRoot.unmount();
+    await settle();
+  });
+});
+
+/**
+ * A made-up engine for one made-up mind, "wren": `closed` is the process
+ * having ended (the hidden limit); opening it starts it again. Counts every
+ * opening, read and write.
+ */
+function engine() {
+  const e = { closed: false, opens: 0, reads: 0, writes: 0 };
+  mockIPC((command) => {
+    if (command === "open_mnemos_mind") {
+      e.opens += 1;
+      e.closed = false;
+      return true;
+    }
+    if (command === "read_mnemos_place") {
+      e.reads += 1;
+      if (e.closed) throw new Error("not_open");
+      return { kind: "journal", entries: [] };
+    }
+    if (command === "write_mnemos_place") {
+      e.writes += 1;
+      if (e.closed) throw new Error("not_open");
+      return { kind: "written" };
+    }
+    return null;
+  });
+  return e;
+}
+
+async function session() {
+  const seen = { phases: [], latest: null };
+  function Session() {
+    const s = useMnemosSession("wren");
+    seen.latest = s;
+    seen.phases.push(s.phase);
+    return null;
+  }
+  const root = await mount(React.createElement(Session));
+  return { seen, root };
+}
+
+const JOURNAL = { command: "journal", last: 5 };
+
+test("a read that finds the engine ended while hidden does not open it again; shown, the next one does, once", async () => {
+  const e = engine();
+  const { seen, root } = await session();
+  assert.equal(e.opens, 1);
+  assert.deepEqual(seen.phases.at(-1), { kind: "open" });
+  const rendered = seen.phases.length;
+
+  // Hidden two minutes: the process ended.
+  document.visibilityState = "hidden";
+  e.closed = true;
+  await act(async () => {
+    await assert.rejects(seen.latest.ask(JOURNAL), /not_open/);
+    await settle();
+  });
+  assert.equal(e.opens, 1, "not opened again while hidden");
+  assert.equal(e.reads, 1, "nothing retried");
+  assert.equal(seen.phases.length, rendered, "the phase was not touched");
+  assert.deepEqual(seen.phases.at(-1), { kind: "open" });
+
+  // Shown: the next read opens it once and reads.
+  document.visibilityState = "visible";
+  let answer;
+  await act(async () => {
+    answer = await seen.latest.ask(JOURNAL);
+    await settle();
+  });
+  assert.deepEqual(answer, { kind: "journal", entries: [] });
+  assert.equal(e.opens, 2, "opened again once, on screen");
+  assert.equal(e.reads, 3);
+  assert.deepEqual(seen.phases.at(-1), { kind: "open" });
+  await act(async () => {
+    root.unmount();
+    await settle();
+  });
+});
+
+test("a write that finds the engine ended while hidden is not reopened or sent again", async () => {
+  const e = engine();
+  const { seen, root } = await session();
+  const rendered = seen.phases.length;
+  document.visibilityState = "hidden";
+  e.closed = true;
+  await act(async () => {
+    await assert.rejects(
+      seen.latest.send({ command: "leave_note", text: "made-up words" }),
+      /not_open/,
+    );
+    await settle();
+  });
+  assert.equal(e.opens, 1, "not opened again while hidden");
+  assert.equal(e.writes, 1, "sent once, not again");
+  assert.equal(seen.phases.length, rendered, "the phase was not touched");
+  await act(async () => {
+    root.unmount();
     await settle();
   });
 });
