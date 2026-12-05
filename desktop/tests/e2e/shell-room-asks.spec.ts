@@ -197,7 +197,10 @@ async function boot(
     longQuestion = false,
     mode = "dark",
     running = false,
+    extraTasks = [],
   }: {
+    /** More runtime tasks in the room (a hand-off, say). */
+    extraTasks?: unknown[];
     baseURL?: string;
     flag?: boolean;
     hash?: string;
@@ -239,7 +242,10 @@ async function boot(
     managedInputs: longQuestion ? [QUESTION, LONG_QUESTION] : [QUESTION],
     managedPermissions: [PERMISSION],
     runtimeTaskProposals: [PROPOSAL],
-    runtimeTasks: running ? [FINISHED, RUNNING] : [FINISHED],
+    runtimeTasks: [
+      ...(running ? [FINISHED, RUNNING] : [FINISHED]),
+      ...extraTasks,
+    ],
   } as never);
   await expect(async () => {
     await page.goto(`${baseURL ?? ""}/#${hash}`);
@@ -436,8 +442,9 @@ for (const [width, height] of [
       // instead of making the owner reopen it just to remember the question.
       expect(folded?.label).toContain(PERMISSION.request.title);
       expect(folded?.label).toContain("Waiting · 3");
+      // Three asks: the heading carries their count.
       expect(shown?.labels.map((each) => each.toLowerCase())).toEqual([
-        "needs you",
+        "needs you · 3",
       ]);
       // Shown where 40% can't hold an ask: just its label and that ask.
       if (rest.folded && shown?.stack) {
@@ -559,6 +566,79 @@ test("running work and its details lie in the stack", async ({ page }) => {
   expect(trayBox.y).toBeGreaterThanOrEqual(read.stack.y);
 });
 
+// ── work under asks: one right edge, one mark line, and a counted heading ─
+const HANDOFF = {
+  channelName: "general",
+  residentPubkey: LUCA,
+  runtimeFamily: "claude_code" as const,
+  summary: "Pass the release note to the open session",
+  state: "awaiting_native" as const,
+  startedAt: isoAgo(20),
+  updatedAt: isoAgo(10),
+  workingFolder: "/synthetic/projects/release",
+  operation: "send_message" as const,
+  controlOwner: "native_app" as const,
+  targetLabel: "Release notes",
+  taskId: "handoff-under-asks",
+};
+
+test("work under asks ends on the asks' line, its marks on one line, its heading counted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1311, height: 995 });
+  await boot(page, { running: true, extraTasks: [HANDOFF] });
+  await settle(page, 1311);
+  const stack = page.getByTestId("room-stack");
+  await expect(stack.locator(".luca-runtime-task-item")).toHaveCount(1);
+  await expect(stack.locator(".luca-handoff-item")).toHaveCount(1);
+  const edges = await stack.evaluate((element) => {
+    const right = (el: Element | null | undefined) =>
+      el ? el.getBoundingClientRect().right : null;
+    return {
+      hide: right(element.querySelector('[data-testid="room-stack-hide"]')),
+      // Each ask's line, and the permission's last answer on it.
+      asks: [
+        ...element.querySelectorAll(".luca-room-stack__asks > .luca-ask"),
+      ].map((ask) => ask.getBoundingClientRect().right),
+      allowOnce: right(
+        element.querySelector('[data-permission-choice="once"]'),
+      ),
+      stop: right(
+        [...element.querySelectorAll(".luca-runtime-task-item button")].find(
+          (b) => b.textContent?.includes("Stop"),
+        ),
+      ),
+      dismiss: right(
+        [...element.querySelectorAll(".luca-handoff-item button")].find((b) =>
+          b.textContent?.includes("Dismiss"),
+        ),
+      ),
+      marks: [...element.querySelectorAll(".luca-handoff-item__mark")].map(
+        (mark) => mark.getBoundingClientRect().left,
+      ),
+      subhead: element.querySelector(".luca-room-stack__subhead")?.textContent,
+      head: element.querySelector(".luca-room-stack__head .type-eyebrow")
+        ?.textContent,
+    };
+  });
+  measure("work-under-asks", edges);
+  const line = edges.hide ?? 0;
+  expect(edges.asks.length).toBe(3);
+  for (const each of [
+    ...edges.asks,
+    edges.allowOnce,
+    edges.stop,
+    edges.dismiss,
+  ])
+    expect(Math.abs((each ?? 0) - line)).toBeLessThanOrEqual(1);
+  expect(edges.marks).toHaveLength(2);
+  expect(
+    Math.abs((edges.marks[0] ?? 0) - (edges.marks[1] ?? 0)),
+  ).toBeLessThanOrEqual(1);
+  expect(edges.head).toBe("Needs you · 3");
+  expect(edges.subhead).toBe("Current work · 2");
+});
+
 // ── d4 · "Jump to latest" above the stack ────────────────────────────────
 async function fill(page: Page, count: number, parentEventId?: string) {
   await expect
@@ -614,6 +694,50 @@ test("jump to latest above the stack, in the room and a thread", async ({
   const log: string[] = [];
   await boot(page, { log });
   await settle(page, 1440);
+  // At rest with three asks, the first two show whole: every one of their
+  // buttons is in view, above the message box, and nothing lies over it.
+  const reachable = await page.evaluate(() => {
+    const composerTop =
+      document
+        .querySelector(
+          '[data-testid="channel-composer-overlay"] [data-testid="message-composer"]',
+        )
+        ?.getBoundingClientRect().top ?? 0;
+    const asks = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-testid="room-stack"] .luca-room-stack__asks > .luca-ask',
+      ),
+    ];
+    return {
+      asks: asks.length,
+      buttons: asks.slice(0, 2).map((ask) =>
+        [...ask.querySelectorAll<HTMLButtonElement>("button")]
+          .filter((button) => button.offsetParent !== null)
+          .map((button) => {
+            const box = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              box.left + box.width / 2,
+              box.top + box.height / 2,
+            );
+            return {
+              name: (button.textContent ?? "").trim(),
+              inView: box.height > 0 && box.bottom <= composerTop + 0.5,
+              uncovered: Boolean(hit && button.contains(hit)),
+            };
+          }),
+      ),
+    };
+  });
+  expect(reachable.asks).toBe(3);
+  for (const buttons of reachable.buttons) {
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons)
+      expect(button, button.name).toEqual({
+        name: button.name,
+        inView: true,
+        uncovered: true,
+      });
+  }
   const root = await fill(page, 1);
   await fill(page, 24);
   await page.waitForTimeout(800);

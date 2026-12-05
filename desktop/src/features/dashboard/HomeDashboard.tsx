@@ -347,7 +347,7 @@ export function HomeDashboard({
                   </h1>
                   <p>
                     {tab === "work"
-                      ? "Recorded tasks and sessions in your current native profiles."
+                      ? "Tasks and sessions from your apps."
                       : needs.count || taskAttention.length
                         ? "Review what’s waiting, or ask Luca to help with the next step."
                         : tasks.length
@@ -385,8 +385,8 @@ export function HomeDashboard({
               </div>
               {taskQuery.isError ? (
                 <p className="pf-home-card-error" role="alert">
-                  Recorded tasks could not be refreshed. Any previously loaded
-                  receipts are shown below; this does not mean the work stopped.
+                  Couldn’t refresh your tasks. Below is what was last read; the
+                  work may still be going.
                 </p>
               ) : null}
               {tab === "overview" &&
@@ -476,10 +476,7 @@ export function HomeDashboard({
                 </section>
               ) : null}
               {tab === "overview" ? (
-                <section
-                  className="pf-home-harnesses"
-                  aria-label="Harness workspaces"
-                >
+                <section className="pf-home-harnesses" aria-label="Your apps">
                   {(["claude_code", "codex"] as const).map((runtime) => {
                     const status = connections.data?.find(
                       (entry) => entry.runtimeId === runtime,
@@ -559,14 +556,12 @@ export function HomeDashboard({
               <footer className="pf-home-freshness">
                 <span>
                   {taskQuery.isError
-                    ? "Last loaded receipts"
+                    ? "From the last check"
                     : taskQuery.dataUpdatedAt
                       ? `Updated ${new Date(taskQuery.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
-                      : "Loading local receipts"}
+                      : "Reading…"}
                 </span>
-                <span>
-                  Open a harness workspace for session history and actions.
-                </span>
+                <span>Open an app’s page to see its sessions.</span>
               </footer>
             </div>
           )}

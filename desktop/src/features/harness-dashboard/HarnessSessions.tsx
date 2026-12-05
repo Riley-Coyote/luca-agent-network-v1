@@ -93,8 +93,6 @@ export function HarnessSessions({
   const [query, setQuery] = React.useState("");
   const [filter, setFilter] = React.useState("All sessions");
   const [automatedOpen, setAutomatedOpen] = React.useState(false);
-  // The foot counts the person's own sessions; automated runs have theirs.
-  const ownCount = rows.filter((row) => !row.automated).length;
   const matches = rows.filter(
     (row) =>
       (filter === "All sessions" || isHarnessRowOpen(row)) &&
@@ -103,11 +101,7 @@ export function HarnessSessions({
         .includes(query.toLocaleLowerCase()),
   );
   return (
-    <aside
-      className="hws-catalogue"
-      aria-label="Session catalogue"
-      aria-busy={loading}
-    >
+    <aside className="hws-catalogue" aria-label="Sessions" aria-busy={loading}>
       <div className="hws-search">
         <Search size={15} aria-hidden />
         <input
@@ -125,7 +119,7 @@ export function HarnessSessions({
             onChange={(event) => setFilter(event.target.value)}
           >
             <option>All sessions</option>
-            <option>Open sessions</option>
+            <option>Open now</option>
           </select>
           <ChevronDown size={12} aria-hidden />
         </label>
@@ -142,7 +136,7 @@ export function HarnessSessions({
       <div className="hws-session-groups">
         {error && !rows.length ? (
           <div className="hws-empty-list" role="alert">
-            <h2>Sessions couldn’t be refreshed</h2>
+            <h2>Couldn’t read {name}’s sessions</h2>
             <p>{error}</p>
             <button type="button" onClick={onRefresh}>
               Try again
@@ -150,7 +144,7 @@ export function HarnessSessions({
           </div>
         ) : loading && !rows.length ? (
           <div className="hws-empty-list" role="status">
-            <p>Reading local sessions…</p>
+            <p>Reading sessions…</p>
           </div>
         ) : !rows.length ? (
           <div className="hws-empty-list">
@@ -228,10 +222,7 @@ export function HarnessSessions({
       </div>
       <div className="hws-catalogue-foot">
         <div className="hws-foot-line">
-          <span>
-            {ownCount === 1 ? "1 session" : `${ownCount} sessions`} · On this
-            Mac
-          </span>
+          <span>On this Mac</span>
           <Popover>
             <PopoverTrigger asChild>
               <button

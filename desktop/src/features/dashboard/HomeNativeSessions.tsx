@@ -67,9 +67,9 @@ export function HomeNativeSessions({
   const catalogues = useHomeNativeSessionLists(companion);
   const recorded = new Set(tasks.map((task) => task.taskId));
   return (
-    <section className="pf-home-work" aria-label="Native session catalogue">
+    <section className="pf-home-work" aria-label="Sessions in your apps">
       <div className="pf-home-section-head">
-        <h2>Native sessions</h2>
+        <h2>Sessions in your apps</h2>
       </div>
       {catalogues.map((catalogue, index) => {
         const runtime = index === 0 ? "claude_code" : "codex";
@@ -83,13 +83,13 @@ export function HomeNativeSessions({
           <React.Fragment key={runtime}>
             {catalogue.isError ? (
               <p className="pf-home-card-error" role="status">
-                {HARNESS_NAMES[runtime]} sessions could not be read. Open its
-                workspace to retry.
+                Couldn’t read {HARNESS_NAMES[runtime]}’s sessions. Try again
+                from its page.
               </p>
             ) : null}
             {catalogue.isLoading ? (
               <p className="pf-home-empty">
-                Loading {HARNESS_NAMES[runtime]} sessions…
+                Reading {HARNESS_NAMES[runtime]}’s sessions…
               </p>
             ) : null}
             {sessions.map((session) => (
@@ -100,21 +100,23 @@ export function HomeNativeSessions({
                   onClick={() => onOpen(runtime, session)}
                 >
                   <HarnessFace runtimeId={runtime} size={19} />
+                  {/* An untitled session's title is a made-up label with its
+                      id in it: it is named by its folder instead. */}
                   <span className="pf-home-work-title">
-                    {session.title}
-                    <small>{session.workspace || HARNESS_NAMES[runtime]}</small>
+                    {session.titled
+                      ? session.title
+                      : session.workspace || HARNESS_NAMES[runtime]}
+                    <small>
+                      {session.titled
+                        ? session.workspace || HARNESS_NAMES[runtime]
+                        : HARNESS_NAMES[runtime]}
+                    </small>
                   </span>
                   <span className="pf-home-work-state">
-                    {session.liveState === "live"
-                      ? "Open in native app"
-                      : session.liveState === "saved"
-                        ? "Saved session"
-                        : "Activity unknown"}
-                    <small>
-                      {session.updatedAt
-                        ? dashboardTaskTime(session.updatedAt)
-                        : "Time unavailable"}
-                    </small>
+                    {session.liveState === "live" ? "Open now" : null}
+                    {session.updatedAt ? (
+                      <small>{dashboardTaskTime(session.updatedAt)}</small>
+                    ) : null}
                   </span>
                   <ArrowUpRight size={14} />
                 </button>
@@ -131,9 +133,7 @@ export function HomeNativeSessions({
       {catalogues.every(
         (query) => query.isSuccess && !query.data.sessions.length,
       ) ? (
-        <p className="pf-home-empty">
-          No native sessions found in your current profiles.
-        </p>
+        <p className="pf-home-empty">No sessions yet.</p>
       ) : null}
     </section>
   );

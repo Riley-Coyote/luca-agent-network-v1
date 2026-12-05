@@ -540,7 +540,7 @@ export function HarnessSessionDetail({
       throw new Error(
         "This page takes text only. Remove attachments before sending.",
       );
-    if (!ownTarget) throw new Error("Nothing is selected to send to.");
+    if (!ownTarget) throw new Error("Pick a session first.");
     const own = onOwnSend({
       target: ownTarget,
       text: content,
@@ -550,7 +550,7 @@ export function HarnessSessionDetail({
     followNewest();
     try {
       if (!target)
-        throw new Error("This target is not ready. Nothing was sent.");
+        throw new Error("This session isn’t ready yet. Nothing was sent.");
       if (newTask) {
         if (!canStart || !folder)
           throw new Error("Choose a folder before sending.");
@@ -561,9 +561,7 @@ export function HarnessSessionDetail({
         target.sourceId !== sourceId ||
         target.sessionId !== exactSession.sessionId
       )
-        throw new Error(
-          "This session is not ready for a message. Nothing was sent.",
-        );
+        throw new Error("This session isn’t ready yet. Nothing was sent.");
       const started = await onDispatch({
         ...target,
         summary: content.trim().slice(0, 160),
@@ -612,12 +610,11 @@ export function HarnessSessionDetail({
       residentPubkey,
       residentName: "Luca",
       runtimeFamily,
-      summary: `Continue ${row?.title ?? "this session"}`,
+      summary: row?.title ?? "this session",
       prompt: "Continue this session from where we left off.",
       operation: "continue_session",
       sourceId,
       sessionId: exactSession.sessionId,
-      targetLabel: row?.title,
       targetWorkingFolder: exactSession.workingFolder,
     });
   };
@@ -671,10 +668,12 @@ export function HarnessSessionDetail({
             <ArrowLeft size={16} aria-hidden />
           </button>
           <div>
-            <h2>{goneRow.title}</h2>
-            <p>
+            <h2 title={goneRow.title}>{goneRow.title}</h2>
+            <p title={goneRow.workingFolder || undefined}>
               <Folder size={12} aria-hidden />
-              {goneRow.workingFolder || "Working folder unavailable"}
+              {goneRow.workingFolder
+                ? folderName(goneRow.workingFolder)
+                : "Folder not found"}
             </p>
           </div>
         </header>
@@ -699,7 +698,7 @@ export function HarnessSessionDetail({
           onClick={onStart}
           disabled={!canStart}
         >
-          New task <Plus size={14} aria-hidden />
+          <Plus size={14} aria-hidden /> New task
         </button>
       </div>
     );
@@ -772,11 +771,15 @@ export function HarnessSessionDetail({
           <ArrowLeft size={16} aria-hidden />
         </button>
         <div>
-          <h2>{newTask ? "New task" : row?.title}</h2>
+          <h2 title={newTask ? undefined : row?.title}>
+            {newTask ? "New task" : row?.title}
+          </h2>
           {newTask ? null : (
-            <p>
+            <p title={row?.workingFolder || undefined}>
               <Folder size={12} aria-hidden />
-              {row?.workingFolder || "Working folder unavailable"}
+              {row?.workingFolder
+                ? folderName(row.workingFolder)
+                : "Folder not found"}
             </p>
           )}
         </div>
@@ -843,7 +846,7 @@ export function HarnessSessionDetail({
               ) : null
             ) : task && quietLine !== "record" ? (
               <p className="hws-transcript-origin">
-                A task’s record, not the whole session.
+                Only this task is shown, not the whole session.
               </p>
             ) : null}
             {!newTask &&
@@ -869,7 +872,7 @@ export function HarnessSessionDetail({
             transcript.value &&
             !transcript.value.messages.length ? (
               <p className="hws-inline-status">
-                No readable messages are available in this session.
+                There are no messages to show.
               </p>
             ) : null}
             {!newTask && !exactSession && task ? (
@@ -901,11 +904,19 @@ export function HarnessSessionDetail({
                 )}
               </ol>
             ) : null}
-            {shownSends.map((own) => (
+            {shownSends.map((own, index) => (
               <Turn key={own.id} own label="You" content={own.text}>
+                {/* Delivered is said once: under the newest message, and
+                    not while the line below says the work is running. An
+                    earlier one stays in place, unseen, so the message keeps
+                    its state. */}
                 <p
                   className="hws-own-status"
                   data-status={own.status}
+                  hidden={
+                    own.status === "delivered" &&
+                    (index < shownSends.length - 1 || nativeRunning)
+                  }
                   role={own.status === "failed" ? "alert" : "status"}
                 >
                   {own.status === "sending"
@@ -961,6 +972,7 @@ export function HarnessSessionDetail({
             {confirmation ? (
               <div className="hws-confirmation">
                 <RuntimeTaskConfirmationCard
+                  askedByYou
                   draft={confirmation}
                   onCancel={() => setConfirmation(null)}
                   onConfirm={confirmContinuation}
@@ -969,7 +981,11 @@ export function HarnessSessionDetail({
               </div>
             ) : null}
             {taskLine ? (
-              <div className="hws-work-line" role="status">
+              <div
+                className="hws-work-line"
+                data-state={needsYou ? "waiting" : undefined}
+                role="status"
+              >
                 {!needsYou &&
                 (task?.state === "active" || task?.state === "queued") ? (
                   <span className="hws-running" />
@@ -985,7 +1001,7 @@ export function HarnessSessionDetail({
             ) : nativeRunning ? (
               <div className="hws-work-line" role="status">
                 <span className="hws-running" />
-                Running in {name}
+                Working in {name}
                 {canOpen ? (
                   <button type="button" onClick={openInApp}>
                     Open
@@ -1044,11 +1060,11 @@ export function HarnessSessionDetail({
                     </button>
                   </>
                 ) : quietLine === "record" ? (
-                  `A finished task’s record. Continue it in ${name}.`
+                  `This task is done. To keep going, open it in ${name}.`
                 ) : (
                   // The app's own reason is free text written for engineers;
                   // the page says one plain line instead.
-                  `Messages can’t be sent from here. Continue it in ${name}.`
+                  `You can’t send from here. Continue in ${name}.`
                 )}
               </p>
             ) : null}

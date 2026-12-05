@@ -49,8 +49,12 @@
   )::before {
   content: "";
   position: absolute;
-  inset: 0 var(--luca-temporary-inset, 24px)
-    calc(-1 * var(--luca-temporary-tuck, 18px));
+  /* Its right side also gives way to the Quick Chat button with the stack
+   * (--luca-stack-clear, shell-finish.css). */
+  inset: 0
+    calc(var(--luca-temporary-inset, 24px) + var(--luca-stack-clear, 0px))
+    calc(-1 * var(--luca-temporary-tuck, 18px))
+    var(--luca-temporary-inset, 24px);
   z-index: -1;
   pointer-events: none;
   border-radius: 20px 20px 0 0;
@@ -65,6 +69,15 @@
 :root[data-luca-frame] .luca-room-stack:not([data-has-asks])::before {
   /* Status text arrives immediately; its backing must arrive with it. */
   --luca-temporary-sheet-motion: none;
+  --luca-temporary-inset: 8px;
+}
+/* Asks with work rows under them: the sheet widens to the work rows' 8, so
+ * their marks and buttons stay on it. The asks' text line does not move. */
+:root[data-luca-frame]
+  .luca-room-stack[data-has-asks]:has(
+    .luca-handoff-item,
+    .luca-runtime-task-item
+  )::before {
   --luca-temporary-inset: 8px;
 }
 
@@ -164,7 +177,11 @@
   padding-inline: 44px;
   padding-bottom: 4px;
 }
-:root[data-luca-frame] .luca-room-stack[data-has-asks] .luca-room-stack__asks {
+/* The asks and the "Current work" heading under them share one side
+ * padding, here and at narrow widths, so they keep one left edge. */
+:root[data-luca-frame]
+  .luca-room-stack[data-has-asks]
+  :is(.luca-room-stack__asks, .luca-room-stack__subhead) {
   padding-inline: 44px;
 }
 :root[data-luca-frame] .luca-room-stack__asks > .luca-ask + .luca-ask {
@@ -391,7 +408,11 @@
   }
   :root[data-luca-frame]
     .luca-room-stack[data-has-asks]
-    :is(.luca-room-stack__head, .luca-room-stack__asks) {
+    :is(
+      .luca-room-stack__head,
+      .luca-room-stack__asks,
+      .luca-room-stack__subhead
+    ) {
     padding-inline: 24px;
   }
   :root[data-luca-frame]

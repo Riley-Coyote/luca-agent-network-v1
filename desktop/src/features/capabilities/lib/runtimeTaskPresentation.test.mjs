@@ -56,7 +56,7 @@ function receiptMarkup(props) {
   );
 }
 
-function confirmation(draft) {
+function confirmation(draft, props = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -77,6 +77,7 @@ function confirmation(draft) {
         onCancel: () => {},
         onConfirm: async () => {},
         onConfirmed: () => {},
+        ...props,
       }),
     ),
   );
@@ -160,7 +161,7 @@ describe("runtime task presentation", () => {
     assert.match(html, />Run<\/button>/);
   });
 
-  it("locks exact-session confirmations without exposing opaque refs or Full Access", () => {
+  it("says an exact session's app and folder, never offers them, and exposes no opaque refs or Full Access", () => {
     for (const operation of ["send_message", "continue_session"]) {
       const html = confirmation({
         operation,
@@ -170,12 +171,24 @@ describe("runtime task presentation", () => {
         targetLabel: "The requested native session",
         workingFolder: "/synthetic/wrong-fallback",
       });
-      assert.equal((html.match(/<select/g) ?? []).length, 1);
-      assert.match(html, /<select[^>]*disabled/);
+      // Fixed for a session that exists: said as words, not drawn as
+      // controls that can't be used.
+      assert.equal((html.match(/<select/g) ?? []).length, 0);
+      // The label quiet, the value in ink.
       assert.match(
         html,
-        /<button[^>]*disabled[^>]*><svg[\s\S]*?\/synthetic\/exact-project/,
+        /<span>App<\/span><span class="text-ink">Codex<\/span>/,
       );
+      assert.match(
+        html,
+        /<span>Working folder<\/span><span[^>]*title="\/synthetic\/exact-project"[^>]*>\/synthetic\/exact-project<\/span>/,
+      );
+      // No button, disabled or not, holds the folder: each button is read
+      // on its own, start tag to end tag (buttons never nest).
+      const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+      assert.ok(buttons.length > 0);
+      for (const button of buttons)
+        assert.doesNotMatch(button, /\/synthetic\/exact-project/);
       assert.match(
         html,
         /The ones it had in Codex|The ones it had in Claude Code/,
@@ -193,15 +206,15 @@ describe("runtime task presentation", () => {
       if (operation === "continue_session") {
         assert.match(
           html,
-          /First make sure this session isn&#x27;t open anywhere else/,
+          /If this session is open in another window, close it there first\./,
         );
-        assert.match(
-          html,
-          /Polyphonic can&#x27;t tell whether another window is using it/,
-        );
+        assert.doesNotMatch(html, /open anywhere else|can&#x27;t tell/);
       } else {
         assert.doesNotMatch(html, /open anywhere else|another window/);
-        assert.match(html, /Sent isn&#x27;t done/);
+        assert.match(
+          html,
+          /This sends your message to Codex, which does the work from there\. To approve or stop anything, use Codex\./,
+        );
       }
     }
   });
@@ -231,11 +244,31 @@ describe("runtime task presentation", () => {
       operation: "continue_session",
       residentName: "Iris",
     });
-    assert.match(continued, /lets Iris bring one summary of it back/);
+    assert.match(
+      continued,
+      /When it’s done, Iris adds one short summary to your chat with Iris\. Nothing else starts\./,
+    );
+    // Iris asked: the card says so (only the person's own draft leaves it out).
+    assert.match(continued, /Requested with Iris/);
     assert.match(
       confirmation({ operation: "continue_session", residentName: "" }),
-      /lets them bring one summary of it back/,
+      /When it’s done, one short summary is added to this chat\. Nothing else starts\./,
     );
+  });
+
+  it("names no resident as asking when the person made the draft on that page", () => {
+    const draft = {
+      operation: "continue_session",
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetWorkingFolder: "/synthetic/exact-project",
+    };
+    assert.match(confirmation(draft), /Requested with Luca/);
+    const own = confirmation(draft, { askedByYou: true });
+    assert.doesNotMatch(own, /Requested with/);
+    // Presentation only: the rest of the card is the same.
+    assert.match(own, />Continue<\/button>/);
+    assert.match(own, /The ones it had in Codex/);
   });
 
   it("never dispatches an existing-session confirmation with missing target metadata", () => {
@@ -308,6 +341,29 @@ describe("runtime task presentation", () => {
     );
   });
 
+  it("the classic hand-off card names a real session and never a made-up label", () => {
+    const handoff = (targetLabel) =>
+      receiptMarkup({
+        tasks: [
+          task({
+            state: "awaiting_native",
+            controlOwner: "native_app",
+            runtimeFamily: "claude_code",
+            targetLabel,
+          }),
+        ],
+        onRetrySynthesis: async () => {},
+      });
+    const madeUp = handoff("Claude Code session 95695a4c");
+    assert.doesNotMatch(madeUp, /session 95695a4c/);
+    // Without a real name the sentence starts on its own words.
+    assert.match(
+      madeUp,
+      /<p class="mt-2 text-xs text-ink-muted">Polyphonic is not observing/,
+    );
+    assert.match(handoff("Release notes"), /Release notes\. Polyphonic/);
+  });
+
   it("confirmation authorizes one result summary only for run and continuation", () => {
     for (const operation of [undefined, "new_task"]) {
       const html = confirmation({ operation });
@@ -321,7 +377,7 @@ describe("runtime task presentation", () => {
     const continued = confirmation({ operation: "continue_session" });
     assert.match(
       continued,
-      /lets this one task run, and lets Luca bring one summary of it back to this conversation/,
+      /When it’s done, Luca adds one short summary to your chat with Luca\./,
     );
     assert.match(continued, /Nothing else starts/);
     const queued = confirmation({ operation: "send_message" });
@@ -329,7 +385,7 @@ describe("runtime task presentation", () => {
       queued,
       /one summary|one result summary|authorizes another/,
     );
-    assert.match(queued, /Sent isn&#x27;t done/);
+    assert.match(queued, /To approve or stop anything, use Codex\./);
   });
 
   it("delivery phases never equate prepared or submitted with publication", () => {

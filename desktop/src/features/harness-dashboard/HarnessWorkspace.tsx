@@ -415,17 +415,14 @@ function HarnessWorkspaceScope({
         mounted.current,
       )
     )
-      throw new Error(
-        "The selection changed before sending. Return to the original draft; nothing was sent.",
-      );
+      throw new Error("You switched sessions while sending. Nothing was sent.");
     if (
       input.conversationId !== conversationId ||
       input.residentPubkey !== residentPubkey ||
       input.runtimeFamily !== runtimeFamily
     )
       throw new Error("Luca’s conversation changed. Nothing was sent.");
-    if (sendingRef.current.has(expected))
-      throw new Error("This selection is already sending.");
+    if (sendingRef.current.has(expected)) throw new Error("Already sending.");
     sendingRef.current.add(expected);
     setSendingKeys(new Set(sendingRef.current));
     try {
@@ -567,7 +564,7 @@ function HarnessWorkspaceScope({
         />
       </div>
       <div className="hws-navigation">
-        <nav aria-label="Harness sections">
+        <nav aria-label="Sections">
           {(["Sessions", "Usage", "Connection"] as const).map((tab) => (
             <button
               key={tab}
@@ -582,8 +579,7 @@ function HarnessWorkspaceScope({
       </div>
       {!homeReady ? (
         <div className="hws-connection-warning" role="status">
-          Luca’s conversation is loading. Existing tasks continue; new work is
-          unavailable until its exact conversation is ready.
+          Getting your chat with Luca ready. New tasks can start in a moment.
         </div>
       ) : null}
       {view === "Sessions" ? (

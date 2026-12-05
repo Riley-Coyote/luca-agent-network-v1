@@ -368,8 +368,14 @@
   container-type: inline-size;
 }
 
+/* Only the box at the foot meets the launcher: an empty chat's box floats
+ * in the middle (ChannelPane's data-first-message), clear of it, and stays
+ * centred. */
 :root[data-luca-frame]:has(.qc-launcher)
-  [data-testid="channel-composer-overlay"]
+  [data-testid="channel-composer-overlay"]:not(
+    [data-first-message] *,
+    [data-first-message-draining] *
+  )
   footer.luca-measure {
   padding-right: max(
     0px,
@@ -378,6 +384,37 @@
       max(20px, (100cqw - var(--mn-reading-measure, 552px)) / 2)
     )
   );
+}
+
+/* The stack above it (asks and current work, and their sheet) gives way by
+ * the same amount, so its buttons never sit past the box or over Send. */
+:root[data-luca-frame]:has(.qc-launcher)
+  [data-testid="channel-composer-overlay"]:not(
+    [data-first-message] *,
+    [data-first-message-draining] *
+  )
+  .luca-room-stack {
+  --luca-stack-clear: max(
+    0px,
+    calc(
+      var(--luca-quickchat-clear) -
+      max(20px, (100cqw - var(--mn-reading-measure, 552px)) / 2)
+    )
+  );
+  padding-right: var(--luca-stack-clear);
+}
+
+/* When the first message sends the box to the foot, it gives way on the
+ * same curve and in the same time as it travels (firstMessageView.css), so
+ * it moves on one line, not down and then sideways. With reduced motion
+ * there is no travel, and nothing here. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-luca-frame]
+    [data-first-message-column][data-first-message-leaving]
+    [data-testid="channel-composer-overlay"]
+    :is(footer.luca-measure, .luca-room-stack) {
+    transition: padding-right 760ms cubic-bezier(0.22, 1.06, 0.36, 1);
+  }
 }
 
 /* ── Paper's unread dot ──────────────────────────────────────────────

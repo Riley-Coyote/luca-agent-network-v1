@@ -17,6 +17,7 @@ import {
   retryRuntimeTaskDelivery,
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
+import { handoffSessionName } from "../lib/runtimeTaskHandoff";
 import {
   runtimeTaskNativeHandoff,
   runtimeTaskReceiptLabel,
@@ -349,7 +350,11 @@ export function RuntimeTaskResultReceipt({
       ) : null}
       {nativeHandoff ? (
         <p className="mt-2 text-xs text-ink-muted">
-          {task.targetLabel ? `${task.targetLabel}. ` : ""}
+          {/* A session's real name only: a made-up label ("Claude Code
+              session 95695a4c") is never shown, as in the new look. */}
+          {handoffSessionName(task.targetLabel)
+            ? `${handoffSessionName(task.targetLabel)}. `
+            : ""}
           {task.error
             ? `${task.error} `
             : task.state === "failed" || task.state === "interrupted"

@@ -289,7 +289,7 @@ async function openClaudePage(page: Page) {
   await expect(workspace).toBeVisible();
   // Luca's conversation is found: the page can act for it.
   await expect(
-    workspace.getByText("Luca’s conversation is loading.", { exact: false }),
+    workspace.getByText("Getting your chat with Luca ready.", { exact: false }),
   ).toHaveCount(0);
   return workspace;
 }
@@ -397,7 +397,12 @@ test("the seen state: a finished task with no native row opens its record", asyn
   await expect(workspace.locator(".hws-transcript")).toContainText(
     FINISHED_RESULT,
   );
-  await expect(workspace.locator(".hws-detail-head")).toContainText(
+  // The folder by its own name; the whole path is its title.
+  await expect(workspace.locator(".hws-detail-head p")).toHaveText(
+    HARNESS_FIXTURE_FOLDER.split("/").at(-1) ?? "",
+  );
+  await expect(workspace.locator(".hws-detail-head p")).toHaveAttribute(
+    "title",
     HARNESS_FIXTURE_FOLDER,
   );
   await expect(workspace.locator(".hws-work-line")).toContainText(/^Finished /);
@@ -669,9 +674,15 @@ test("a page opened while the window is hidden still reads its sessions and stat
   await expect(workspace.locator(".hws-catalogue-foot")).not.toContainText(
     "Current-profile metadata only",
   );
+  // The foot says where; the list's own rows are the count.
   await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
-    "1 session · On this Mac",
+    "On this Mac",
   );
+  await expect(
+    workspace.locator(
+      '.hws-session-groups section:not([aria-label="Automated runs"]) .hws-session-row',
+    ),
+  ).toHaveCount(1);
   expect(await commandCount(page, "list_harness_sessions")).toBeGreaterThan(0);
   expect(await commandCount(page, "get_claude_api_connection")).toBeGreaterThan(
     0,
@@ -858,11 +869,11 @@ test("a finished record with no session says where to continue", async ({
   await row(page, FINISHED_TITLE).click();
   await expect(
     workspace.getByText(
-      "A finished task’s record. Continue it in Claude Code.",
+      "This task is done. To keep going, open it in Claude Code.",
       { exact: true },
     ),
   ).toBeVisible();
-  await expect(workspace).not.toContainText("Messages can’t be sent");
+  await expect(workspace).not.toContainText("You can’t send from here");
 });
 
 test("the Connection tab says a failed check in its own row, with Try again", async ({
@@ -927,8 +938,13 @@ async function openOwnerScreen(page: Page) {
   await expect(detail.getByTestId("message-composer")).toBeVisible();
   await expect(detail).not.toContainText("exact session");
   await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
-    "48 sessions · On this Mac",
+    "On this Mac",
   );
+  await expect(
+    workspace.locator(
+      '.hws-session-groups section:not([aria-label="Automated runs"]) .hws-session-row',
+    ),
+  ).toHaveCount(48);
   return { workspace, detail };
 }
 
@@ -1730,6 +1746,9 @@ test.describe("WP-74: the app page is a chat", () => {
     expect(at1311.edges.right).toBeLessThanOrEqual(0.5);
     expect(at1311.fixed).toEqual([]);
     report("box_bottom_gap_px", at1311.boxBottomGap);
+    // With no row under it, the box rests on the footer's own 0.75rem: no
+    // empty band kept for a toolbar this page doesn't draw.
+    expect(at1311.boxBottomGap).toBeLessThan(20);
     await oldWords(page, "open-session");
     await still(page, "01-open-session-at-rest-1311.png");
 
@@ -1924,7 +1943,13 @@ test.describe("WP-74: the app page is a chat", () => {
     });
     await expect(own.locator(".hws-own-status")).toHaveText("Delivered");
     const line = workspace.locator(".hws-work-line");
-    await expect(line).toHaveText("Running in Claude Code");
+    await expect(line).toHaveText("Working in Claude Code");
+    // Said once: the line says it now, so the bubble keeps its state unseen.
+    await expect(own.locator(".hws-own-status")).toHaveAttribute(
+      "data-status",
+      "delivered",
+    );
+    await expect(own.locator(".hws-own-status")).toBeHidden();
     // Claude Code can't open a chat from here today, so no Open.
     await expect(line.getByRole("button")).toHaveCount(0);
     await still(page, "08-sent-delivered-1311.png");
@@ -1992,6 +2017,59 @@ test.describe("WP-74: the app page is a chat", () => {
     ).toBeVisible();
     // The words are kept once, in the bubble; the box is clear.
     await expect(editor).toHaveText("");
+    // The fade over the foot starts at this page's box, below the last line:
+    // "Not delivered · Try again" is sharp, and Try again is what a click
+    // at its centre reaches.
+    await waitForAnimations(page);
+    const foot = await page.evaluate(() => {
+      const veil = document.querySelector<HTMLElement>(
+        ".hws-dock .luca-conversation-veil-bottom.luca-scroll-edge",
+      );
+      const line = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.hws-turn[data-role="own"] .hws-own-status',
+        ),
+      ].at(-1);
+      const retry = line?.querySelector<HTMLElement>("button");
+      const box = document
+        .querySelector<HTMLElement>(
+          '.hws-conversation [data-testid="message-composer"]',
+        )
+        ?.getBoundingClientRect();
+      const dock = veil?.closest<HTMLElement>(".hws-dock");
+      if (!veil || !dock || !line || !retry || !box) return null;
+      const edge = veil.getBoundingClientRect();
+      // The fade's top is the box's top: the veil's own measure, less 3rem.
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const r = retry.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2,
+      );
+      return {
+        edgeBoxTop: getComputedStyle(veil)
+          .getPropertyValue("--edge-box-top")
+          .trim(),
+        dockTop: dock.getBoundingClientRect().top,
+        fadeTop: edge.bottom - (edge.height - 3 * rem),
+        composerTop: box.top,
+        lineBottom: line.getBoundingClientRect().bottom,
+        retryHit: Boolean(hit && retry.contains(hit)),
+      };
+    });
+    report("failed_send_foot", foot);
+    expect(foot).not.toBeNull();
+    expect(foot?.edgeBoxTop).toBe("calc(100% - 3rem)");
+    expect(
+      Math.abs((foot?.fadeTop ?? 0) - (foot?.dockTop ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((foot?.fadeTop ?? 0) - (foot?.composerTop ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    expect(foot?.fadeTop ?? 0).toBeGreaterThanOrEqual(foot?.lineBottom ?? 1e9);
+    expect(foot?.retryHit).toBe(true);
     await still(page, "10-send-failed-1311.png");
     await page.evaluate((sessionId) => {
       const session =
@@ -2004,6 +2082,13 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(
       workspace.locator('.hws-turn[data-role="own"] .hws-own-status').last(),
     ).toHaveText("Delivered");
+    // Said once, by the line, while the work runs in the other app.
+    await expect(workspace.locator(".hws-work-line")).toHaveText(
+      "Working in Claude Code",
+    );
+    await expect(
+      workspace.locator('.hws-turn[data-role="own"] .hws-own-status').last(),
+    ).toBeHidden();
     await expect(
       workspace.locator(".hws-turn").filter({ hasText: text }),
     ).toHaveCount(1);
@@ -2024,7 +2109,7 @@ test.describe("WP-74: the app page is a chat", () => {
       "not the whole session",
     );
     await expect(workspace.locator(".hws-dock .hws-quiet-line")).toHaveText(
-      "A finished task’s record. Continue it in Claude Code.",
+      "This task is done. To keep going, open it in Claude Code.",
     );
     await expect(workspace.locator(".hws-work-line")).toContainText(
       /^Finished /,
@@ -2041,7 +2126,7 @@ test.describe("WP-74: the app page is a chat", () => {
     const workspace = await openClaudePage(page);
     await row(page, CANNOT_SEND_TITLE).click();
     await expect(workspace.locator(".hws-dock .hws-quiet-line")).toHaveText(
-      "Messages can’t be sent from here. Continue it in Claude Code.",
+      "You can’t send from here. Continue in Claude Code.",
     );
     await expect(workspace.locator(".hws-transcript")).toContainText(
       "the notes fit one screen",
@@ -2107,8 +2192,13 @@ test.describe("WP-74: the app page is a chat", () => {
       list.locator('section[aria-label="Open now"] .hws-session-row'),
     ).toHaveCount(3);
     await expect(workspace.locator(".hws-catalogue-foot")).toContainText(
-      "7 sessions · On this Mac",
+      "On this Mac",
     );
+    await expect(
+      workspace.locator(
+        '.hws-session-groups section:not([aria-label="Automated runs"]) .hws-session-row',
+      ),
+    ).toHaveCount(7);
     await oldWords(page, "list");
     await still(page, "12-list-automated-closed-1311.png");
     await toggle.click();
@@ -2627,6 +2717,10 @@ test.describe("WP-74: the app page is a chat", () => {
     await taskRow.click();
     const approval = workspace.locator(".hws-column .hws-approval");
     await expect(approval).toHaveCount(1);
+    // The app page says its one-time answer in full, as a room's ask does.
+    await expect(
+      approval.locator('[data-testid="needs-you-permission-once"]'),
+    ).toHaveText("Allow once");
     // In the flow of messages, last, above the box, with no caption.
     const lastInColumn = await workspace
       .locator(".hws-column > *")
@@ -2718,7 +2812,7 @@ test.describe("WP-74: the app page is a chat", () => {
     );
     await sendInto(page, "Is it up yet?");
     await expect(workspace.locator(".hws-work-line")).toHaveText(
-      "Running in Claude Code",
+      "Working in Claude Code",
     );
     await page.evaluate(() => {
       const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
@@ -2732,7 +2826,7 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(failure).toBeInViewport();
     await expect(workspace).not.toContainText("Native transcript");
     await expect(workspace).not.toContainText("Refresh sessions");
-    await expect(workspace).not.toContainText("Running in");
+    await expect(workspace).not.toContainText("Working in");
     // The box is the session's own: usable, with its words.
     await expect(
       workspace.locator(".hws-composer [data-placeholder]").first(),
@@ -2824,6 +2918,11 @@ test.describe("WP-74: the app page is a chat", () => {
       "policy",
     ])
       await expect(card).not.toContainText(word);
+    // The person asked, here: no resident is named as asking. The title is
+    // said once, and what can't change is said, not drawn as a control.
+    await expect(card).not.toContainText("Requested with");
+    await expect(card).not.toContainText("Continue Move");
+    await expect(card.getByRole("combobox")).toHaveCount(0);
     await still(page, "22-continue-card-1311.png");
   });
 

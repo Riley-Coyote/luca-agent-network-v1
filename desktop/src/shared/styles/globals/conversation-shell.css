@@ -822,6 +822,19 @@
     );
   }
 
+  /* The app page's veil reaches 3rem above what stands at its foot, and the
+   * newest words rest just above that: the cover stops at the dock's top,
+   * so they are never half hidden. */
+  :root:root[data-luca-shell][data-luca-frame]
+    .hws-dock
+    .luca-conversation-veil-bottom.luca-scroll-edge {
+    background: linear-gradient(
+      to top,
+      hsl(var(--background)) calc(100% - 4rem),
+      hsl(var(--background) / 0) calc(100% - 3rem)
+    );
+  }
+
   .luca-scroll-edge-blur,
   .luca-scroll-edge-dim {
     display: none;

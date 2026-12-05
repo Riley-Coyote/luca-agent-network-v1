@@ -816,7 +816,7 @@ test("the harness workspace opens a recorded task inline without starting work",
 }) => {
   await boot(page, { hash: "/apps/claude" });
   const row = page
-    .getByRole("complementary", { name: "Session catalogue" })
+    .getByRole("complementary", { name: "Sessions", exact: true })
     .getByRole("button", { name: /^Fix the failing build/ });
   await expect(row).toBeVisible({ timeout: 20_000 });
   await row.click();

@@ -433,6 +433,10 @@
   color: hsl(var(--mn-ink));
 }
 
+:root[data-luca-shell] .luca-activity-item__action:active {
+  opacity: 0.6;
+}
+
 :root[data-luca-shell] .luca-activity-item__action:disabled {
   cursor: default;
   opacity: 0.48;
@@ -652,12 +656,71 @@
   display: flex;
 }
 
+/* Luca's own task beside a hand-off: the heading still names them. */
+:root[data-luca-frame]
+  .luca-room-stack:has(.luca-handoff-item)
+  .luca-room-stack__head[data-kind="work"] {
+  display: flex;
+}
+
+/* A heading's count ("Needs you · 3"): the heading's own eyebrow and ink,
+ * with figures that stand on the line like its capitals. */
+:root[data-luca-frame] .luca-room-stack__count {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+/* Under asks, the work that sits with them has its own heading, on the
+ * stack's text line, shown only while there is such work. */
+:root[data-luca-frame] .luca-room-stack__subhead {
+  color: hsl(var(--mn-ink-faint));
+  display: none;
+  padding: 14px 44px 0;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack:has(.luca-handoff-item, .luca-runtime-task-item)
+  .luca-room-stack__subhead {
+  display: block;
+}
+
+/* Under asks, the work rows keep their mark and buttons on the asks' wider
+ * sheet: their right edge meets the asks' (36 + the row's own 8 = 44). Luca's
+ * own task row and a hand-off row alike, so Stop, Dismiss, the asks' buttons
+ * and Hide end on one line. Without asks every row keeps 36 and 8, and
+ * there they already end together. */
+:root[data-luca-frame]
+  .luca-room-stack[data-has-asks]
+  :is(.luca-activity-shelf__handoff, .luca-activity-shelf__inner) {
+  padding-inline: 36px;
+}
+
+/* With no resident at work the slots' grid is empty: it takes no room, so
+ * a row's buttons end where every other row's do. */
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-activity-shelf__slots:not(:has(.luca-activity-item)) {
+  display: none;
+}
+
 /* A delegated request replaces the empty-chat greeting, not its composer,
  * and so does a message handed to another app (WP-76). Keep the normal
  * greeting untouched when no work occupies this space. */
 :root[data-luca-frame]
   .luca-room-stack:has(.luca-runtime-task-item, .luca-handoff-item)
   + .luca-first-message-greeting-slot {
+  visibility: hidden;
+}
+
+/* The classic layout (Settings → Appearance) has no stack: its work and its
+ * hand-off card sit in the overlay above the greeting, and replace it the
+ * same way, so the eyes and the name are never painted over them. */
+:root:not([data-luca-frame])
+  [data-testid="channel-composer-overlay"]:has(
+    .luca-runtime-task-item,
+    .luca-handoff-item,
+    [data-testid="runtime-task-result-receipt"]
+  )
+  .luca-first-message-greeting-slot {
   visibility: hidden;
 }
 
@@ -759,6 +822,65 @@
 :root[data-luca-shell] .luca-handoff-item .luca-handoff-item__word {
   flex: none;
   margin-left: auto;
+}
+
+/* The name leads. A calm word is a quiet tag after it; a word that wants a
+ * glance rises above it, with a mark of its own shape (a ring for unsure, a
+ * filled dot for failed), so tone never rests on colour alone. Keyed by the
+ * row's tone (runtimeTaskHandoff.ts), never by its stage. */
+:root[data-luca-shell]
+  .luca-handoff-item[data-handoff-tone="calm"]
+  .luca-handoff-item__word {
+  color: hsl(var(--mn-ink-faint));
+  font-family: var(--font-ui);
+  font-size: var(--type-label-size);
+  letter-spacing: 0;
+}
+
+:root[data-luca-shell]
+  .luca-handoff-item:is(
+    [data-handoff-tone="unsure"],
+    [data-handoff-tone="failed"]
+  )
+  .luca-handoff-item__word {
+  color: hsl(var(--mn-ink));
+}
+
+:root[data-luca-shell]
+  .luca-handoff-item:is(
+    [data-handoff-tone="unsure"],
+    [data-handoff-tone="failed"]
+  )
+  .luca-handoff-item__word::before {
+  border-radius: 50%;
+  content: "";
+  display: inline-block;
+  height: 6px;
+  margin-right: 7px;
+  vertical-align: 0.15em;
+  width: 6px;
+}
+
+:root[data-luca-shell]
+  .luca-handoff-item[data-handoff-tone="unsure"]
+  .luca-handoff-item__word::before {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+:root[data-luca-shell]
+  .luca-handoff-item[data-handoff-tone="failed"]
+  .luca-handoff-item__word::before {
+  background: hsl(var(--destructive));
+}
+
+/* The row's buttons keep their room while there are none (Sending…), so the
+ * word stays put when Dismiss appears. */
+:root[data-luca-shell] .luca-handoff-item__actions {
+  display: inline-flex;
+  flex: none;
+  gap: 10px;
+  justify-content: flex-end;
+  min-width: 3.875rem;
 }
 
 /* Errors carry their task's name as well as the provider's diagnostic.

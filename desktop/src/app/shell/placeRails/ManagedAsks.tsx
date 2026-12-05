@@ -143,11 +143,15 @@ export function useAskFocusHandoff(
  *  action preview, where it runs and what Always remembers behind Details. */
 export function PermissionAsk({
   common,
+  fullWords = false,
   pending,
   surface = false,
   summary,
 }: {
   common: AskCommon;
+  /** The app page says its answers in full ("Allow once"), as a room's ask
+   *  does, and keeps the row's own order. */
+  fullWords?: boolean;
   pending: PendingManagedPermission;
   /** Conversation-only presentation; the authority and wire values stay shared. */
   surface?: boolean;
@@ -249,9 +253,9 @@ export function PermissionAsk({
             ? busyLabel(each.key)
             : companionSetup
               ? each.label
-              : surface && each.key === "once"
+              : (surface || fullWords) && each.key === "once"
                 ? "Allow once"
-                : surface && each.key === "always"
+                : (surface || fullWords) && each.key === "always"
                   ? "Always here"
                   : each.label}
         </PlaceQuietButton>

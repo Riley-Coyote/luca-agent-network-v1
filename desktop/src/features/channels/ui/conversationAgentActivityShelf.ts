@@ -357,6 +357,60 @@ export function roomStackReach({
   return { rest, whole };
 }
 
+/**
+ * The stack's resting height when its rows don't all fit. The stack never
+ * ends through a line of text: it ends at a row's bottom, or just under the
+ * first line of the row the rest height cuts (the peek), which says there is
+ * more without giving up a row that fits whole.
+ *
+ * A row counts by what a reader can see: the stack is cut where the message
+ * box begins, and `under` is how much of the stack's foot lies behind the
+ * box (measured, never assumed). `rows` are the body's rows in order, each
+ * with its top (from the top of the body's content), its height and where
+ * its first line of text ends (`firstLine`, from the row's top; null when
+ * unknown); `label` is the head above the body.
+ *
+ * - Every row fits whole: the rest height stands.
+ * - Only the row the rest height cuts may peek, and only when its first line
+ *   shows whole above the box; otherwise (or with no known first line) the
+ *   stack ends at the bottom of the last whole row.
+ * - The first row never peeks: where even it is cut, the rest height stands
+ *   and the stack folds as before.
+ *
+ * Never taller than `rest`, and a fixed point: given its own result as
+ * `rest`, with nothing else changed, it returns the same number.
+ */
+export function roomStackPeek({
+  label,
+  rest,
+  rows,
+  under = 0,
+}: {
+  label: number;
+  rest: number;
+  rows: readonly { top: number; height: number; firstLine?: number | null }[];
+  under?: number;
+}): number {
+  const foot = Math.max(0, under);
+  const cut = rows.findIndex(
+    (row) => label + row.top + row.height + foot > rest,
+  );
+  const row = rows[cut];
+  const above = rows[cut - 1];
+  if (cut <= 0 || !row || !above) return rest;
+  const ends = (bottom: number) =>
+    Math.min(rest, Math.ceil(label + bottom + foot));
+  const line = row.firstLine;
+  if (
+    line != null &&
+    line > 0 &&
+    line < row.height &&
+    label + row.top + line + foot <= rest
+  )
+    return ends(row.top + line);
+  return ends(above.top + above.height);
+}
+
 /** Whether the rest height can't hold its label and one whole ask. */
 export function roomStackTooSmall({
   firstAsk,

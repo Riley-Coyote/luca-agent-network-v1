@@ -633,7 +633,7 @@ test("quiet notice batch dismisses durably without a conveyor belt or task mutat
   // A hand-off's one place is its row in Current work (WP-76).
   await expect(notice).toContainText("Claude Code task needs attention");
   await expect(page.getByTestId("handoff-row-uncertain-two")).toContainText(
-    "Not confirmed",
+    "Not sure it arrived",
   );
   await expect(notice).not.toContainText(failures[0].summary);
   await expect(notice).not.toContainText("Handle approvals");
@@ -688,12 +688,12 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
   const notice = page.getByTestId("runtime-task-notice");
   // A hand-off's one place is its row in Current work (WP-76).
   const row = page.getByTestId(`handoff-row-${failure.taskId}`);
-  await expect(row).toContainText("Not confirmed");
+  await expect(row).toContainText("Not sure it arrived");
   await expect(notice).toHaveCount(0);
   await expect(
     row.getByRole("button", { name: "Open in Codex" }),
   ).toBeVisible();
-  await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await row.getByRole("button", { name: "Dismiss Codex" }).click();
   await emitTask(page, {
     ...failure,
@@ -706,7 +706,7 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
     updatedAt: new Date(Date.now() + 3000).toISOString(),
     error: "A different confirmed failure",
   });
-  await expect(row).toContainText("Not confirmed");
+  await expect(row).toContainText("Not sure it arrived");
   await expect(notice).toHaveCount(0);
 });
 
@@ -843,12 +843,15 @@ for (const light of [false, true]) {
     await expect(receipt).toContainText("Codex task needs attention");
     await expect(receipt).not.toContainText("Completed with Claude Code");
 
-    for (const width of [1440, 1280, 1024, 390]) {
+    for (const width of [1440, 1280, 1024, 800, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(stack).toBeVisible();
       const paint = await stack.evaluate((element) => {
         const style = getComputedStyle(element, "::before");
         const rect = element.getBoundingClientRect();
+        const footer = document.querySelector(
+          '[data-testid="channel-composer-overlay"] footer.luca-measure',
+        );
         return {
           fill: style.backgroundColor,
           content: style.content,
@@ -856,6 +859,10 @@ for (const light of [false, true]) {
           isolation: getComputedStyle(element).isolation,
           left: parseFloat(style.left),
           right: parseFloat(style.right),
+          stackClear: parseFloat(getComputedStyle(element).paddingRight),
+          footerClear: footer
+            ? parseFloat(getComputedStyle(footer).paddingRight)
+            : null,
           width: rect.width,
         };
       });
@@ -864,7 +871,12 @@ for (const light of [false, true]) {
       expect(paint.animation).toBe("none");
       expect(paint.isolation).toBe("isolate");
       expect(paint.left).toBe(8);
-      expect(paint.right).toBe(8);
+      // The stack gives way to the quick-chat button by exactly as much as
+      // the message box does, and its backing by the same amount; where the
+      // page is wide enough, by nothing.
+      expect(paint.stackClear).toBe(paint.footerClear);
+      expect(paint.right).toBe(8 + paint.stackClear);
+      if (width >= 1024) expect(paint.stackClear).toBe(0);
       for (const control of [
         receipt.getByRole("button", {
           name: "Review task notices",
@@ -1031,7 +1043,7 @@ test("the close control dismisses the card as well", async ({ page }) => {
   await open(page);
   const card = await raise(page);
 
-  const close = card.getByRole("button", { name: "Cancel runtime task" });
+  const close = card.getByRole("button", { name: "Close" });
   await expect(close).toBeEnabled();
   await close.click();
   await expect(card).toHaveCount(0);
@@ -1130,13 +1142,14 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(
     card.getByText("The exact requested Codex session"),
   ).toBeVisible();
-  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "App" })).toHaveValue(
-    "codex",
+  // Fixed for an existing session: said as plain words, never drawn as a
+  // control that can't be used.
+  await expect(card.getByRole("combobox", { name: "App" })).toHaveCount(0);
+  await expect(card.getByText("Codex", { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: TARGET_FOLDER })).toHaveCount(
+    0,
   );
-  await expect(
-    card.getByRole("button", { name: TARGET_FOLDER }),
-  ).toBeDisabled();
+  await expect(card.getByText(TARGET_FOLDER, { exact: true })).toBeVisible();
   await expect(
     card.getByRole("combobox", { name: "Permission mode" }),
   ).toHaveCount(0);
@@ -1144,7 +1157,9 @@ test("a native-app follow-up locks the exact target and preserves its permission
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   await expect(card.getByText("opaque-session-ref")).toHaveCount(0);
   await expect(card).not.toContainText("one result summary");
-  await expect(card).toContainText("Sent isn't done");
+  await expect(card).toContainText(
+    "This sends your message to Codex, which does the work from there. To approve or stop anything, use Codex.",
+  );
   await captureMockState(page, "runtime-task-send-confirmation.png");
   const send = card.getByRole("button", { name: "Send", exact: true });
   await expect(send).toBeEnabled();
@@ -1190,13 +1205,13 @@ test("saved-session continuation offers Continue, not a new task or target overr
     card.getByRole("button", { name: "Continue", exact: true }),
   ).toBeEnabled();
   await expect(card).toContainText(
-    "First make sure this session isn't open anywhere else",
+    "If this session is open in another window, close it there first.",
   );
+  // Luca asked for this one: the card says so.
+  await expect(card).toContainText("Requested with Luca");
+  await expect(card).not.toContainText("open anywhere else");
   await expect(card).toContainText(
-    "Polyphonic can't tell whether another window is using it",
-  );
-  await expect(card).toContainText(
-    "lets Luca bring one summary of it back to this conversation",
+    "Luca adds one short summary to your chat with Luca. Nothing else starts.",
   );
   await captureMockState(page, "runtime-task-continue-confirmation.png");
   await card.getByRole("button", { name: "Continue", exact: true }).click();
@@ -1230,7 +1245,7 @@ test("missing native refs never fall back to the prior task folder", async ({
   await expect(
     card.getByRole("button", { name: "Send", exact: true }),
   ).toBeDisabled();
-  await expect(card.getByRole("combobox", { name: "App" })).toBeDisabled();
+  await expect(card.getByRole("combobox", { name: "App" })).toHaveCount(0);
   await expect(card.getByText(PRIOR_FOLDER, { exact: true })).toHaveCount(0);
   expect(await responses(page)).toEqual([]);
 });

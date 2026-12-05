@@ -6,6 +6,7 @@ import {
   type RoomStackMode,
   roomStackFit,
   roomStackFolded,
+  roomStackPeek,
   roomStackReach,
   roomStackScrollDelta,
   roomStackTooSmall,
@@ -16,6 +17,79 @@ import {
  *  details (PlaceAskRow's panel). A permission's Details is not a form. */
 const FORM_SELECTOR =
   '.luca-ask-panel :is(.luca-ask-form, [data-testid="runtime-task-confirmation"])';
+
+/** The rows in the stack's body, each one thing to read: an ask, the work
+ *  line, a hand-off, a receipt, a notice, an opened run. */
+const ROW_SELECTOR = [
+  ".luca-room-stack__asks > .luca-ask",
+  ".luca-activity-shelf__inner",
+  ".luca-activity-shelf__handoff",
+  ".luca-work-tray__run",
+  '[data-testid="runtime-task-result-receipt"]',
+  ".luca-task-notice",
+].join(", ");
+
+/** How many rows of current work the body holds: Luca's own task, each
+ *  resident at work, each hand-off (each a `.luca-activity-item`), shown,
+ *  outside the asks. */
+const WORK_ITEM = ".luca-activity-item";
+function workCountIn(body: HTMLElement): number {
+  return [...body.querySelectorAll<HTMLElement>(WORK_ITEM)].filter(
+    (item) =>
+      item.offsetParent !== null &&
+      !item.closest(".luca-room-stack__asks") &&
+      !item.parentElement?.closest(WORK_ITEM),
+  ).length;
+}
+
+/** A panel heading's count: " · 3" when it holds two or more, else nothing.
+ *  The figures line up with the words (conversationAgentActivityShelf.css). */
+function HeadingCount({ count }: { count: number }) {
+  return count > 1 ? (
+    <span className="luca-room-stack__count"> · {count}</span>
+  ) : null;
+}
+
+/** Where a row's first line of visible text ends, from the row's top; null
+ *  when it has none. Text hidden for screen readers only (1px) is skipped. */
+function firstLineBottom(row: HTMLElement, rowTop: number): number | null {
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent?.trim()) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const line = range.getClientRects()[0];
+    if (line && line.width > 1 && line.height > 1) return line.bottom - rowTop;
+  }
+  return null;
+}
+
+/** Where each shown row of the body sits: its top from the top of the body's
+ *  content (so scrolling doesn't move it), its height and where its first
+ *  line of text ends. A row inside another row counts as part of it. Numbers
+ *  only; roomStackPeek decides. */
+function bodyRows(
+  body: HTMLElement,
+): { top: number; height: number; firstLine: number | null }[] {
+  const found = [...body.querySelectorAll<HTMLElement>(ROW_SELECTOR)].filter(
+    (row) => row.offsetParent !== null,
+  );
+  const top = body.getBoundingClientRect().top - body.scrollTop;
+  return found
+    .filter(
+      (row) => !found.some((other) => other !== row && other.contains(row)),
+    )
+    .map((row) => {
+      const box = row.getBoundingClientRect();
+      return {
+        top: box.top - top,
+        height: box.height,
+        firstLine: firstLineBottom(row, box.top),
+      };
+    })
+    .filter((row) => row.height > 0)
+    .sort((left, right) => left.top - right.top);
+}
 
 /**
  * A room's asks and its current work, as one stack in the page between the
@@ -71,12 +145,16 @@ export function ConversationRoomStack({
     setModeFor(resetKey);
     setMode("rest");
   }
+  // `rest` is the plain rest height (what folding is decided by); `resting`
+  // is the height the stack rests at (roomStackPeek).
   const [reach, setReach] = React.useState<{
     rest: number;
+    resting: number;
     whole: number;
   } | null>(null);
   const [label, setLabel] = React.useState(0);
   const [firstAsk, setFirstAsk] = React.useState(0);
+  const [workCount, setWorkCount] = React.useState(0);
   const [formOpen, setFormOpen] = React.useState(false);
 
   const tooSmall = reach
@@ -107,7 +185,7 @@ export function ConversationRoomStack({
         "--luca-temporary-tuck",
         `${Math.max(18, (composer?.getBoundingClientRect().top ?? stackBox.bottom) - stackBox.bottom + 18)}px`,
       );
-      const next = roomStackReach({
+      const reach = roomStackReach({
         above: stackBox.top - parent.getBoundingClientRect().top,
         conversation:
           (composer?.getBoundingClientRect().top ?? sectionBox.bottom) -
@@ -119,8 +197,33 @@ export function ConversationRoomStack({
         ),
         stackBottom: stackBox.bottom - sectionBox.top,
       });
+      // At rest, where the rows don't all fit, the stack ends at a row's
+      // bottom or just under the first line of the row it cuts, never
+      // through a line of text. Only at rest:
+      // while a form is open the height is the plain reach, and folding is
+      // always decided by the plain rest height, so the cut never feeds back
+      // into what is shown.
+      const body = bodyRef.current;
+      const answering = Boolean(stack.querySelector(FORM_SELECTOR));
+      const composerTop = composer?.getBoundingClientRect().top;
+      const next = {
+        ...reach,
+        resting:
+          body && body.offsetParent !== null && !answering
+            ? roomStackPeek({
+                label: body.getBoundingClientRect().top - stackBox.top,
+                rest: reach.rest,
+                rows: bodyRows(body),
+                under:
+                  composerTop === undefined ? 0 : stackBox.bottom - composerTop,
+              })
+            : reach.rest,
+      };
       setReach((previous) =>
-        previous && previous.rest === next.rest && previous.whole === next.whole
+        previous &&
+        previous.rest === next.rest &&
+        previous.resting === next.resting &&
+        previous.whole === next.whole
           ? previous
           : next,
       );
@@ -136,7 +239,8 @@ export function ConversationRoomStack({
       setFirstTitle(
         row?.querySelector(".luca-place-row-title")?.textContent ?? "",
       );
-      setFormOpen(Boolean(stack.querySelector(FORM_SELECTOR)));
+      setFormOpen(answering);
+      if (body && body.offsetParent !== null) setWorkCount(workCountIn(body));
       edges();
     };
     // Where the body scrolls, its edge fades on the side with more to read,
@@ -270,7 +374,7 @@ export function ConversationRoomStack({
         reach
           ? ({
               "--luca-room-stack-fit": `${Math.min(reach.whole, label + firstAsk + ROOM_STACK_EDGE_FADE)}px`,
-              "--luca-room-stack-rest": `${reach.rest}px`,
+              "--luca-room-stack-rest": `${reach.resting}px`,
               "--luca-room-stack-whole": `${reach.whole}px`,
             } as React.CSSProperties)
           : undefined
@@ -303,6 +407,7 @@ export function ConversationRoomStack({
           <>
             <h2 className="type-eyebrow">
               {askCount > 0 ? "Needs you" : "Current work"}
+              <HeadingCount count={askCount > 0 ? askCount : workCount} />
             </h2>
             {askCount > 0 ? (
               <button
@@ -331,6 +436,14 @@ export function ConversationRoomStack({
       >
         {askCount > 0 ? (
           <ul className="luca-ask-list luca-room-stack__asks">{asks}</ul>
+        ) : null}
+        {/* Shown only while work rows sit under the asks
+         * (conversationAgentActivityShelf.css). */}
+        {askCount > 0 ? (
+          <h2 className="type-eyebrow luca-room-stack__subhead">
+            Current work
+            <HeadingCount count={workCount} />
+          </h2>
         ) : null}
         {children}
       </div>

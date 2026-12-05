@@ -38,6 +38,8 @@ import {
   useRuntimeTaskHandoffRows,
 } from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
+import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
+import { HarnessLogo } from "@/shared/ui/HarnessLogo";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import {
   EMPTY_ACTIVITY_SHELF_SLOTS,
@@ -219,6 +221,8 @@ function RuntimeTaskCompactItem({
 }) {
   const action = runtimeTaskAction(task);
   const { goAppTask } = useAppNavigation();
+  // The new look only: the classic row has no margin to hang a mark in.
+  const shellFrame = useShellFrameEnabled();
   const needsAttention =
     task.state === "failed" || task.state === "interrupted";
   return (
@@ -227,6 +231,17 @@ function RuntimeTaskCompactItem({
         className="luca-activity-item luca-runtime-task-item"
         data-activity-state={task.state}
       >
+        {/* The app's mark, hung in the margin as a hand-off's row hangs it. */}
+        {shellFrame ? (
+          <span aria-hidden className="luca-handoff-item__mark">
+            <HarnessLogo
+              appearance="brand"
+              decorative
+              harness={task.runtimeFamily === "codex" ? "codex" : "claude"}
+              size={14}
+            />
+          </span>
+        ) : null}
         <button
           className="luca-activity-item__resident"
           onClick={onToggle}

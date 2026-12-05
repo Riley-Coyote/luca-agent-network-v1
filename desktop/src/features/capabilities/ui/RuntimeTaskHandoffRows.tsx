@@ -236,6 +236,7 @@ export function RuntimeTaskHandoffLine({
       <div
         className="luca-activity-item luca-handoff-item"
         data-handoff-stage={row.stage}
+        data-handoff-tone={row.tone}
         data-testid={`handoff-row-${row.taskId}`}
       >
         <span aria-hidden className="luca-handoff-item__mark">
@@ -247,49 +248,63 @@ export function RuntimeTaskHandoffLine({
           />
         </span>
         <span className="luca-activity-item__state">
-          <span className="luca-activity-item__label">{row.label}</span>
+          {/* The mark names the app to the eye; a screen reader hears it. */}
+          <span className="sr-only">{row.app}: </span>
+          <span className="luca-activity-item__label" title={row.label}>
+            {row.shown}
+          </span>
           <span className="luca-activity-item__label luca-handoff-item__word">
             {row.word}
           </span>
         </span>
-        {row.canOpen ? (
-          <button
-            aria-label={`Open in ${row.app}, ${name}`}
-            className="luca-activity-item__action"
-            disabled={opening}
-            onClick={() => {
-              setOpening(true);
-              void openRuntimeTaskSession(row.taskId)
-                .catch(() => undefined)
-                .finally(() => setOpening(false));
-            }}
-            type="button"
-          >
-            Open in {row.app}
-          </button>
-        ) : null}
-        {row.canRetry ? (
-          <button
-            aria-label={`Retry ${name}`}
-            className="luca-activity-item__action"
-            onClick={() => void retryRuntimeTask(row.taskId)}
-            type="button"
-          >
-            <RotateCcw aria-hidden className="size-3" />
-            Retry
-          </button>
-        ) : null}
-        {row.dismissable ? (
-          <button
-            aria-label={`Dismiss ${name}`}
-            className="luca-activity-item__action"
-            onClick={() => onDismiss(row.taskId)}
-            type="button"
-          >
-            <X aria-hidden className="size-3" />
-            Dismiss
-          </button>
-        ) : null}
+        {/* Holds its width when it is empty, so the word never moves when
+         * Dismiss appears. */}
+        <span className="luca-handoff-item__actions">
+          {row.canOpen ? (
+            <button
+              aria-label={
+                // Unique by its label alone: name the session. Otherwise the
+                // row's unique name keeps two equal rows apart.
+                name === row.label && row.shown !== row.app
+                  ? `Open ${row.shown} in ${row.app}`
+                  : `Open in ${row.app}, ${name}`
+              }
+              className="luca-activity-item__action"
+              disabled={opening}
+              onClick={() => {
+                setOpening(true);
+                void openRuntimeTaskSession(row.taskId)
+                  .catch(() => undefined)
+                  .finally(() => setOpening(false));
+              }}
+              type="button"
+            >
+              Open in {row.app}
+            </button>
+          ) : null}
+          {row.canRetry ? (
+            <button
+              aria-label={`Try again: ${name}`}
+              className="luca-activity-item__action"
+              onClick={() => void retryRuntimeTask(row.taskId)}
+              type="button"
+            >
+              <RotateCcw aria-hidden className="size-3" />
+              Try again
+            </button>
+          ) : null}
+          {row.dismissable ? (
+            <button
+              aria-label={`Dismiss ${name}`}
+              className="luca-activity-item__action"
+              onClick={() => onDismiss(row.taskId)}
+              type="button"
+            >
+              <X aria-hidden className="size-3" />
+              Dismiss
+            </button>
+          ) : null}
+        </span>
       </div>
     </div>
   );

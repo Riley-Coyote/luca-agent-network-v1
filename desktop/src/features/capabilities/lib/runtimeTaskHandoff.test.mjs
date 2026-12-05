@@ -58,7 +58,7 @@ describe("the hand-off row table", () => {
     assert.deepEqual(words, {
       queued: "Sending…",
       awaiting_native: "Delivered",
-      interrupted: "Not confirmed",
+      interrupted: "Not sure it arrived",
       failed: "Not delivered",
     });
   });
@@ -111,6 +111,44 @@ describe("the hand-off row table", () => {
     assert.equal(
       handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.label,
       "Codex",
+    );
+  });
+
+  it("gives each state a tone: calm while it goes well, unsure or failed when not", () => {
+    const tones = Object.fromEntries(
+      ["queued", "awaiting_native", "interrupted", "failed"].map((state) => [
+        state,
+        handoffRow(task({ state }))?.tone,
+      ]),
+    );
+    assert.deepEqual(tones, {
+      queued: "calm",
+      awaiting_native: "calm",
+      interrupted: "unsure",
+      failed: "failed",
+    });
+    // Only the three tones there are; a problem is never calm.
+    for (const row of Object.values(HANDOFF_STAGE_ROWS)) {
+      if (!row) continue;
+      assert.ok(["calm", "unsure", "failed"].includes(row.tone), row.word);
+      assert.equal(row.problem, row.tone !== "calm", row.word);
+    }
+  });
+
+  it("shows the session's name alone, and the app's name only without one", () => {
+    const named = handoffRow(task({ targetLabel: "Release notes" }));
+    assert.equal(named?.shown, "Release notes");
+    // The full label stays for screen readers and the buttons' names.
+    assert.equal(named?.label, "Claude Code · Release notes");
+    assert.equal(handoffRow(task())?.shown, "Claude Code");
+    assert.equal(
+      handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.shown,
+      "Codex",
+    );
+    // Never a made-up label or a session's id where a person reads.
+    assert.equal(
+      handoffRow(task({ targetLabel: "Codex session 0a1b2c3d" }))?.shown,
+      "Claude Code",
     );
   });
 
@@ -174,7 +212,7 @@ describe("which hand-off rows the conversation shows", () => {
     });
     assert.deepEqual(
       shown.map((row) => row.word),
-      ["Not confirmed", "Not delivered"],
+      ["Not sure it arrived", "Not delivered"],
     );
     assert.equal(
       visibleHandoffRows([unconfirmed], {
@@ -303,7 +341,7 @@ describe("which hand-off rows the conversation shows", () => {
         ...visibleOptions,
         dismissedRevision: () => unconfirmedAt,
       }).map((row) => row.word),
-      ["Not confirmed"],
+      ["Not sure it arrived"],
     );
     assert.deepEqual(
       visibleHandoffRows([unconfirmed], {
@@ -331,7 +369,7 @@ describe("which hand-off rows the conversation shows", () => {
     const names = handoffAccessibleNames(rows);
     assert.deepEqual(Object.fromEntries(names), {
       a: "Claude Code, Delivered, 1",
-      b: "Claude Code, Not confirmed",
+      b: "Claude Code, Not sure it arrived",
       c: "Claude Code, Delivered, 2",
       d: "Claude Code · Fix the composer",
       e: "Codex · Weekly report",

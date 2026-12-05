@@ -457,7 +457,9 @@ test("a native follow-up keeps exact references and never reports queue acceptan
   await expect(own.locator(".hws-own-status")).toHaveText("Delivered");
   // Its work runs in Codex, which can open that chat; Polyphonic can't stop it.
   const line = page.locator(".hws-work-line");
-  await expect(line).toContainText("Running in Codex");
+  await expect(line).toContainText("Working in Codex");
+  // Said once: the line says it now, so the bubble keeps its state unseen.
+  await expect(own.locator(".hws-own-status")).toBeHidden();
   await expect(line.getByRole("button", { name: "Open" })).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "Stop", exact: true }),

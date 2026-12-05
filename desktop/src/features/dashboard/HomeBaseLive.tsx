@@ -860,7 +860,9 @@ function LeftOff({
             >
               <Face mark={row.mark} />
               <span className="pf-home-base-words">
-                <span className="pf-home-base-lead">{row.name}</span>
+                <span className="pf-home-base-lead" title={row.name}>
+                  {row.name}
+                </span>
               </span>
               <span className="pf-home-base-pickup">Pick up</span>
               <span className="pf-home-base-time">{when}</span>

@@ -20,9 +20,19 @@ export type HandoffStage =
   | "finished"
   | "needs_you";
 
+/**
+ * How a row's word stands beside its name. `calm` is a quiet tag after the
+ * name; `unsure` and `failed` rise above it, each with its own mark, so a
+ * problem never reads as a success and never by colour alone. Keyed by tone,
+ * not by stage, so a later stage takes the look of the tone it has.
+ */
+export type HandoffTone = "calm" | "unsure" | "failed";
+
 type HandoffStageRow = {
   /** The one word the row says at its right. */
   word: string;
+  /** How loud the word is (`HandoffTone`). */
+  tone: HandoffTone;
   /** Delivered work is not current for long: the next message clears it. */
   leavesOnNextMessage: boolean;
   /** The owner may close the row themselves. */
@@ -37,24 +47,28 @@ export const HANDOFF_STAGE_ROWS: Readonly<
 > = {
   sending: {
     word: "Sending…",
+    tone: "calm",
     leavesOnNextMessage: false,
     dismissable: false,
     problem: false,
   },
   delivered: {
     word: "Delivered",
+    tone: "calm",
     leavesOnNextMessage: true,
     dismissable: true,
     problem: false,
   },
   not_confirmed: {
-    word: "Not confirmed",
+    word: "Not sure it arrived",
+    tone: "unsure",
     leavesOnNextMessage: false,
     dismissable: true,
     problem: true,
   },
   not_delivered: {
     word: "Not delivered",
+    tone: "failed",
     leavesOnNextMessage: false,
     dismissable: true,
     problem: true,
@@ -87,10 +101,15 @@ export type HandoffRow = {
   taskId: string;
   stage: HandoffStage;
   word: string;
+  tone: HandoffTone;
   /** "Claude Code" or "Codex". */
   app: string;
-  /** "Claude Code · {the session's name}", or the app's name alone. */
+  /** "Claude Code · {the session's name}", or the app's name alone: what a
+   *  screen reader hears and the buttons' names are made of. */
   label: string;
+  /** What the row shows: the session's name alone (the mark already names
+   *  the app), or the app's name when the session has none. */
+  shown: string;
   runtimeFamily: RuntimeTaskProjection["runtimeFamily"];
   canOpen: boolean;
   canRetry: boolean;
@@ -132,8 +151,10 @@ export function handoffRow(task: RuntimeTaskProjection): HandoffRow | null {
     taskId: task.taskId,
     stage,
     word: row.word,
+    tone: row.tone,
     app,
     label: name ? `${app} · ${name}` : app,
+    shown: name ?? app,
     runtimeFamily: task.runtimeFamily,
     // The app can open only a Codex chat it sent to (open_runtime_task_native_session).
     canOpen:
@@ -158,7 +179,7 @@ export function handoffRevision(task: RuntimeTaskProjection): string {
 /**
  * Whether a dismissal still covers the hand-off. It covers the hand-off only
  * in the state it was dismissed in: a later change to a state that wants a
- * glance (Not confirmed, Not delivered, or a different failure) brings the row
+ * glance (Not sure it arrived, Not delivered, or a different failure) brings the row
  * back, once; a change to a calm state does not.
  */
 export function handoffStillDismissed(

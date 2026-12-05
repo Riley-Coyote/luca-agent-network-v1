@@ -27,6 +27,8 @@ import { Button, type ButtonProps } from "@/shared/ui/button";
 
 type ManagedPermissionCardProps = {
   pending: PendingManagedPermission;
+  /** The app page's approval: tighter, and its one-time answer says it in
+   *  full ("Allow once"), as a room's ask does. */
   compact?: boolean;
   /** Who asks, in the ask's words ("Atlas asks"); drawn under the frame. */
   summary?: string;
@@ -119,6 +121,7 @@ export function ManagedPermissionCard({
           "data-pending-id": pending.pendingId,
           "data-testid": "managed-permission-card",
         }}
+        fullWords={compact}
         pending={pending}
         surface={bare}
         summary={summary ?? "Asks you"}
@@ -224,7 +227,9 @@ export function ManagedPermissionCard({
                   ? "Sending…"
                   : companionSetup
                     ? "Approve"
-                    : "Once"}
+                    : compact
+                      ? "Allow once"
+                      : "Once"}
               </Button>
               {canRemember ? (
                 <Button
@@ -253,7 +258,9 @@ export function ManagedPermissionCard({
                 >
                   {resolving === wireTense
                     ? busyLabel(wireTense)
-                    : config.label}
+                    : compact && tense === "once"
+                      ? "Allow once"
+                      : config.label}
                 </Button>
               );
             })

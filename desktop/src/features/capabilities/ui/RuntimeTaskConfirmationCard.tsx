@@ -71,11 +71,16 @@ export function privateAskAccessSelection(
 }
 
 export function RuntimeTaskConfirmationCard({
+  askedByYou = false,
   draft,
   onCancel,
   onConfirm,
   onConfirmed,
 }: {
+  /** Presentation only: the person made this draft on the page showing the
+   *  card (an app page's Continue), so no resident is named as asking. It
+   *  never reaches the draft or what is confirmed. */
+  askedByYou?: boolean;
   draft: RuntimeTaskDraft;
   onCancel: () => void;
   onConfirm: (details: RuntimeTaskConfirmationDetails) => Promise<unknown>;
@@ -191,6 +196,13 @@ export function RuntimeTaskConfirmationCard({
       })
       .finally(() => setIsStarting(false));
   };
+  const title = existingSession
+    ? draft.operation === "send_message"
+      ? "Send to this session"
+      : "Continue this session"
+    : draft.canRememberPrivateAsk
+      ? "Ask Claude Code"
+      : "Run task";
   const confirmLabel = isStarting
     ? existingSession
       ? "Sending…"
@@ -205,29 +217,21 @@ export function RuntimeTaskConfirmationCard({
 
   return (
     <section
-      aria-label="Confirm runtime task"
+      aria-label={title}
       className="pointer-events-auto mb-2 rounded-2xl border border-border/55 bg-plate/95 p-4 shadow-xl backdrop-blur-xl"
       data-testid="runtime-task-confirmation"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-ink">
-            {existingSession
-              ? draft.operation === "send_message"
-                ? "Send to this session"
-                : "Continue this session"
-              : draft.canRememberPrivateAsk
-                ? "Ask Claude Code"
-                : "Run task"}
-          </p>
-          <p className="mt-0.5 text-xs text-ink-muted">
-            {existingSession
-              ? "Only this session, in its own folder."
-              : "Nothing starts until you confirm these exact details."}
-          </p>
+          <p className="text-sm font-semibold text-ink">{title}</p>
+          {existingSession ? null : (
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Nothing starts until you confirm these exact details.
+            </p>
+          )}
         </div>
         <Button
-          aria-label="Cancel runtime task"
+          aria-label="Close"
           className="size-7 rounded-full"
           onClick={onCancel}
           size="icon"
@@ -283,45 +287,51 @@ export function RuntimeTaskConfirmationCard({
       {!apiSelected ? (
         <>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1 text-xs text-ink-muted">
-              {existingSession ? "App" : "Runtime"}
-              <select
-                className="h-9 rounded-lg border border-border/55 bg-background px-2.5 text-sm text-ink outline-none focus-visible:border-ring"
-                disabled={
-                  existingSession ||
-                  isStarting ||
-                  runtimeQuery.isLoading ||
-                  availableTargets.length === 0
-                }
-                onChange={(event) =>
-                  setTarget(event.currentTarget.value as RuntimeTarget)
-                }
-                value={target}
-              >
-                {existingSession ? (
-                  <option value={target}>{runtimeTargetLabel(target)}</option>
-                ) : !targetReady ? (
-                  <option disabled value={target}>
-                    {runtimeTargetLabel(target)} —{" "}
-                    {runtimeQuery.isLoading
-                      ? "checking"
-                      : runtimeQuery.isError
-                        ? "could not verify"
-                        : "unavailable"}
-                  </option>
-                ) : null}
-                {!existingSession &&
-                  availableTargets.map((runtime) => (
+            {existingSession ? (
+              // Fixed for a session that already exists: said, not offered.
+              <div className="grid gap-1 text-xs text-ink-muted">
+                <span>App</span>
+                <span className="text-ink">{runtimeTargetLabel(target)}</span>
+              </div>
+            ) : (
+              <label className="grid gap-1 text-xs text-ink-muted">
+                Runtime
+                <select
+                  className="h-9 rounded-lg border border-border/55 bg-background px-2.5 text-sm text-ink outline-none focus-visible:border-ring"
+                  disabled={
+                    isStarting ||
+                    runtimeQuery.isLoading ||
+                    availableTargets.length === 0
+                  }
+                  onChange={(event) =>
+                    setTarget(event.currentTarget.value as RuntimeTarget)
+                  }
+                  value={target}
+                >
+                  {!targetReady ? (
+                    <option disabled value={target}>
+                      {runtimeTargetLabel(target)} —{" "}
+                      {runtimeQuery.isLoading
+                        ? "checking"
+                        : runtimeQuery.isError
+                          ? "could not verify"
+                          : "unavailable"}
+                    </option>
+                  ) : null}
+                  {availableTargets.map((runtime) => (
                     <option key={runtime.runtimeId} value={runtime.runtimeId}>
                       {runtime.label}
                     </option>
                   ))}
-              </select>
-            </label>
+                </select>
+              </label>
+            )}
             {existingSession ? (
               <div className="grid gap-1 text-xs text-ink-muted">
                 <span>Permissions</span>
-                <span>The ones it had in {runtimeTargetLabel(target)}</span>
+                <span className="text-ink">
+                  The ones it had in {runtimeTargetLabel(target)}
+                </span>
               </div>
             ) : (
               <label className="grid gap-1 text-xs text-ink-muted">
@@ -347,34 +357,52 @@ export function RuntimeTaskConfirmationCard({
             )}
           </div>
 
-          <div className="mt-3 grid gap-1">
-            <span className="text-xs text-ink-muted">Working folder</span>
-            <button
-              className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-border/55 bg-background px-2.5 text-left text-sm text-ink hover:bg-plate"
-              disabled={isStarting || existingSession}
-              onClick={() => {
-                void pickRuntimeTaskFolder().then((folder) => {
-                  if (folder) {
-                    setWorkingFolder(folder);
-                    setError(null);
-                  }
-                });
-              }}
-              type="button"
-            >
-              <FolderOpen
-                aria-hidden
-                className="size-4 shrink-0 text-ink-muted"
-              />
-              <span className="truncate">
-                {workingFolder || "Choose a project or working folder"}
+          {existingSession ? (
+            <div className="mt-3 grid min-w-0 gap-1 text-xs text-ink-muted">
+              <span>Working folder</span>
+              <span
+                className="truncate text-ink"
+                title={workingFolder || undefined}
+              >
+                {workingFolder || "Folder not found"}
               </span>
-            </button>
-          </div>
+            </div>
+          ) : (
+            <div className="mt-3 grid gap-1">
+              <span className="text-xs text-ink-muted">Working folder</span>
+              <button
+                className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-border/55 bg-background px-2.5 text-left text-sm text-ink hover:bg-plate"
+                disabled={isStarting}
+                onClick={() => {
+                  void pickRuntimeTaskFolder().then((folder) => {
+                    if (folder) {
+                      setWorkingFolder(folder);
+                      setError(null);
+                    }
+                  });
+                }}
+                type="button"
+              >
+                <FolderOpen
+                  aria-hidden
+                  className="size-4 shrink-0 text-ink-muted"
+                />
+                <span className="truncate">
+                  {workingFolder || "Choose a project or working folder"}
+                </span>
+              </button>
+            </div>
+          )}
         </>
       ) : null}
 
-      <div className="mt-3 rounded-xl bg-background/70 px-3 py-2.5">
+      {/* What is being asked, read-only: on the app page (asked by you) it is
+          plain ink text; elsewhere it sits on its plate with who asked. */}
+      <div
+        className={
+          askedByYou ? "mt-3" : "mt-3 rounded-xl bg-background/70 px-3 py-2.5"
+        }
+      >
         {existingSession && draft.targetLabel ? (
           <p className="line-clamp-2 text-sm font-medium text-ink">
             {draft.targetLabel}
@@ -383,16 +411,18 @@ export function RuntimeTaskConfirmationCard({
         <p className="line-clamp-2 text-sm font-medium text-ink">
           {draft.summary}
         </p>
-        <p className="mt-1 text-xs text-ink-muted">
-          Requested with {draft.residentName}
-        </p>
+        {askedByYou ? null : (
+          <p className="mt-1 text-xs text-ink-muted">
+            Requested with {draft.residentName}
+          </p>
+        )}
       </div>
 
       {existingSession ? (
         <p className="mt-3 text-xs text-ink-muted">
           {draft.operation === "send_message"
-            ? `This sends your message to ${runtimeTargetLabel(target)}. Sent isn't done: approvals and stopping stay in ${runtimeTargetLabel(target)}.`
-            : `First make sure this session isn't open anywhere else. Polyphonic can't tell whether another window is using it. It continues as the same session, in its own folder, with the permissions it had in ${runtimeTargetLabel(target)}.`}
+            ? `This sends your message to ${runtimeTargetLabel(target)}, which does the work from there. To approve or stop anything, use ${runtimeTargetLabel(target)}.`
+            : "If this session is open in another window, close it there first."}
         </p>
       ) : null}
       {draft.operation !== "send_message" ? (
@@ -404,10 +434,14 @@ export function RuntimeTaskConfirmationCard({
               "This approves one answer in this private chat."
             )
           ) : existingSession ? (
-            <>
-              Confirming lets this one task run, and lets {asker} bring one
-              summary of it back to this conversation. Nothing else starts.
-            </>
+            draft.residentName.trim() ? (
+              <>
+                When it’s done, {asker} adds one short summary to your chat with{" "}
+                {asker}. Nothing else starts.
+              </>
+            ) : (
+              "When it’s done, one short summary is added to this chat. Nothing else starts."
+            )
           ) : (
             <>
               Confirming authorizes this exact task and one result summary by{" "}
@@ -471,7 +505,8 @@ export function RuntimeTaskConfirmationCard({
         </p>
       ) : null}
 
-      <div className="mt-4 flex justify-end gap-2">
+      {/* Centred on one line: the app page's Continue is taller than Cancel. */}
+      <div className="mt-4 flex items-center justify-end gap-2">
         {shellFrame ? (
           <PlaceQuietButton disabled={isStarting} onClick={onCancel}>
             Cancel
@@ -488,6 +523,11 @@ export function RuntimeTaskConfirmationCard({
         )}
         {shellFrame ? (
           <PlaceQuietButton
+            // The app page's one main action: its solid primary, as "+ New
+            // task" (harnessWorkspace.css .hws-primary).
+            className={
+              askedByYou ? "luca-quiet-button hws-primary" : "luca-quiet-button"
+            }
             data-testid="runtime-task-confirm"
             disabled={isStarting || !targetReady || !workingFolder}
             onClick={confirm}

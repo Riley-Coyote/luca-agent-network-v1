@@ -21,6 +21,7 @@ import {
   reconcileActivityShelfSlots,
   roomStackFit,
   roomStackFolded,
+  roomStackPeek,
   roomStackReach,
   roomStackScrollDelta,
   roomStackTooSmall,
@@ -431,6 +432,95 @@ describe("a room's stack (WP-23)", () => {
       }),
       { rest: 474, whole: 474 },
     );
+  });
+
+  // The rows at 1440 × 900: three asks and a work line under a 38px label,
+  // each ask's first line (its title) ending 33px down.
+  const asks = [
+    { top: 0, height: 108, firstLine: 33 },
+    { top: 108, height: 105, firstLine: 33 },
+    { top: 213, height: 129, firstLine: 33 },
+    { top: 342, height: 60, firstLine: 22 },
+  ];
+
+  it("peeks at the first line of the row the rest height cuts", () => {
+    // 304 holds two asks whole (to 251) and cuts the third (to 380): the
+    // third's title shows, 38 + 213 + 33. Both asks above stay whole.
+    assert.equal(roomStackPeek({ label: 38, rest: 304, rows: asks }), 284);
+    // Everything fits: the rest height stands.
+    assert.equal(roomStackPeek({ label: 38, rest: 500, rows: asks }), 500);
+    assert.equal(roomStackPeek({ label: 38, rest: 440, rows: asks }), 440);
+    // No rows: nothing to cut.
+    assert.equal(roomStackPeek({ label: 38, rest: 120, rows: [] }), 120);
+  });
+
+  it("ends at the last whole row where the first line doesn't fit", () => {
+    // 270 cuts the third ask, and its title would need 284: the stack ends
+    // at the second ask's bottom, 38 + 108 + 105, never through it.
+    const rest = roomStackPeek({ label: 38, rest: 270, rows: asks });
+    assert.equal(rest, 251);
+    const second = asks[1];
+    assert.ok(
+      !(rest > 38 + second.top && rest < 38 + second.top + second.height),
+      "a whole row is never cut",
+    );
+    // A row whose first line is unknown doesn't peek either.
+    const unknown = asks.map((row, index) =>
+      index === 2 ? { ...row, firstLine: null } : row,
+    );
+    assert.equal(roomStackPeek({ label: 38, rest: 304, rows: unknown }), 251);
+  });
+
+  it("never cuts the first row: the rest height stands and folding decides", () => {
+    // The numbers at 800 × 500: 144 cuts the first ask (to 146).
+    assert.equal(roomStackPeek({ label: 38, rest: 144, rows: asks }), 144);
+    assert.equal(roomStackPeek({ label: 38, rest: 100, rows: asks }), 100);
+  });
+
+  it("counts a row by what shows above the message box", () => {
+    // 10px of the stack's foot under the box: the third ask's title ends at
+    // 284 on screen, so the stack is 294 tall.
+    assert.equal(
+      roomStackPeek({ label: 38, rest: 304, rows: asks, under: 10 }),
+      294,
+    );
+    // 30px under the box, more than the room the title had (20): the stack
+    // ends at the second ask's bottom, 251 on screen, 281 tall.
+    assert.equal(
+      roomStackPeek({ label: 38, rest: 304, rows: asks, under: 30 }),
+      281,
+    );
+  });
+
+  it("rests at a fixed point: its own result changes nothing", () => {
+    const sets = [
+      // Real rows at 1440 × 900.
+      [
+        { top: 0, height: 108.03125, firstLine: 23 },
+        { top: 108.03125, height: 105.03125, firstLine: 33 },
+        { top: 213.0625, height: 129.03125, firstLine: 33 },
+        { top: 343.09375, height: 60, firstLine: 22 },
+      ],
+      // An ask with its form open, taller than the rest height.
+      [
+        { top: 0, height: 108, firstLine: 23 },
+        { top: 108, height: 412.5, firstLine: 33 },
+        { top: 520.5, height: 60, firstLine: 22 },
+      ],
+      // Rows without a known first line.
+      [0, 60, 120, 180].map((top) => ({ top, height: 60, firstLine: null })),
+    ];
+    for (const rows of sets)
+      for (const under of [0, 7, 40])
+        for (let rest = 0; rest <= 700; rest += 1) {
+          const once = roomStackPeek({ label: 38, rest, rows, under });
+          assert.ok(once <= rest, `${rest} ${under}`);
+          assert.equal(
+            roomStackPeek({ label: 38, rest: once, rows, under }),
+            once,
+            `rest ${rest}, under ${under}`,
+          );
+        }
   });
 
   it("folds where the rest height can't hold its label and one ask", () => {
