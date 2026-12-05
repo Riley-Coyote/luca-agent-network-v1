@@ -754,6 +754,7 @@ pub(super) async fn start_existing(
                 session_file_length: std::fs::metadata(&session_file)
                     .map(|metadata| metadata.len())
                     .unwrap_or(0),
+                session_file_identity: session_activity::NativeFileIdentityV1::of(&session_file),
                 session_file: session_file.to_string_lossy().into_owned(),
             }
         }),
@@ -891,6 +892,8 @@ pub(super) async fn start_existing(
             if let Some(watch) = projection.native_watch.as_mut() {
                 if let Ok(metadata) = std::fs::metadata(&watch.session_file) {
                     watch.session_file_length = metadata.len();
+                    watch.session_file_identity =
+                        session_activity::NativeFileIdentityV1::from_metadata(&metadata);
                 }
             }
             persist_projection(&app, &projection)?;

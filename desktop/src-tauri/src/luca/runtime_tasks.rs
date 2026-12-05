@@ -1541,7 +1541,7 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
     {
         return Err("Runtime task authority ended before dispatch. Nothing ran.".into());
     }
-    let mut prompt = dispatch_prompt(&mut projection, prompt);
+    let mut brief = None;
     let permit = match (root, private_trigger) {
         (Some(root), Some(event)) => {
             if !admission::private_owner_turn(app, &access_scope, &event)? {
@@ -1554,7 +1554,7 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
                 {
                     return Err("The selected account changed. Nothing was sent.".into());
                 }
-                prompt = admission::owner_brief(app, &access_scope, &event)?;
+                brief = Some(admission::owner_brief(app, &access_scope, &event)?);
                 Some(expected)
             } else {
                 None
@@ -1569,6 +1569,13 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         _ if use_api || remember => return Err("No reviewed private scope.".into()),
         _ => None,
     };
+    // The last word on the text: nothing after this line changes it.
+    let prompt = outgoing_text(
+        projection.operation,
+        projection.message.take(),
+        prompt,
+        brief,
+    )?;
     let task = tauri::async_runtime::block_on(start_runtime_task_internal(
         app.clone(),
         StartRuntimeTaskInputV1 {
@@ -2065,10 +2072,23 @@ fn proposal_message(operation: RuntimeTaskOperationV1, prompt: &str) -> Option<S
     (operation == RuntimeTaskOperationV1::SendMessage).then(|| prompt.to_owned())
 }
 
-/// The text dispatched after approval. A message sends exactly the card's
-/// `message`, which then leaves the proposal; anything else sends `prompt`.
-fn dispatch_prompt(proposal: &mut RuntimeTaskProposalV1, prompt: String) -> String {
-    proposal.message.take().unwrap_or(prompt)
+/// The one decision on which text goes out after approval. A message sends
+/// exactly the card's `message` or nothing: never a brief, never another
+/// text. Anything else sends the owner's verified brief when one was
+/// fetched, otherwise `prompt`.
+fn outgoing_text(
+    operation: RuntimeTaskOperationV1,
+    card_message: Option<String>,
+    prompt: String,
+    brief: Option<String>,
+) -> Result<String, String> {
+    if operation != RuntimeTaskOperationV1::SendMessage {
+        return Ok(brief.unwrap_or(prompt));
+    }
+    match (card_message, brief) {
+        (Some(message), None) => Ok(message),
+        _ => Err("A message sends only the text shown on its card. Nothing was sent.".into()),
+    }
 }
 
 /// The card's summary: the one given, or for a message only, the message's
@@ -2559,9 +2579,21 @@ mod tests {
         let shown = serde_json::to_value(&proposal).unwrap()["message"].clone();
         assert_eq!(shown, serde_json::json!(text));
         // Whatever else is at hand, the card's text is what goes out.
-        let sent = dispatch_prompt(&mut proposal, "something else".into());
+        let card = proposal.message.take();
+        let send = RuntimeTaskOperationV1::SendMessage;
+        let sent = outgoing_text(send, card.clone(), "something else".into(), None).unwrap();
         assert_eq!(sent.as_bytes(), text.as_bytes());
         assert_eq!(proposal.message, None, "it does not outlive the proposal");
+        // A send with a brief fetched (a private trigger with the API
+        // chosen) dispatches nothing, never the brief; nor one with no card.
+        for (card, brief) in [
+            (card.clone(), Some("A made-up brief.".to_owned())),
+            (None, None),
+            (None, Some("A made-up brief.".to_owned())),
+        ] {
+            let refused = outgoing_text(send, card, prompt.clone(), brief).unwrap_err();
+            assert!(refused.ends_with("Nothing was sent."), "{refused}");
+        }
         for operation in [
             RuntimeTaskOperationV1::NewTask,
             RuntimeTaskOperationV1::ContinueSession,
@@ -2574,7 +2606,14 @@ mod tests {
                 .unwrap()
                 .get("message")
                 .is_none());
-            assert_eq!(dispatch_prompt(&mut other, prompt.clone()), prompt);
+            assert_eq!(
+                outgoing_text(operation, None, prompt.clone(), None).unwrap(),
+                prompt
+            );
+            assert_eq!(
+                outgoing_text(operation, None, prompt.clone(), Some("Brief.".into())).unwrap(),
+                "Brief."
+            );
         }
     }
 
