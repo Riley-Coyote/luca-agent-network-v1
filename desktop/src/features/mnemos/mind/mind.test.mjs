@@ -13,9 +13,11 @@ import { cellOfMemory, drawingWords, firstLine } from "./drawingShape.ts";
 import {
   answerFeed,
   kindOf,
+  lifeForFrame,
   nothingToDraw,
   REFUSED,
   recalledOf,
+  sameShape,
 } from "./mindFeed.ts";
 import { inkOnPaper, MindFrame, memoryStorage } from "./mindFrame.ts";
 
@@ -517,4 +519,59 @@ test("an empty mind has nothing to draw; a mind with one memory awake does", () 
     nothingToDraw(book(none, [{ id: "m1", state: "active" }])),
     null,
   );
+});
+
+test("the frame is handed new memories only when what it draws changed", () => {
+  const tie = (to, w = 0.5, kind = "co_activated", out = 1) => [
+    to,
+    kind,
+    w,
+    null,
+    "agent",
+    out,
+  ];
+  const m = (id, more = {}) => ({
+    id,
+    state: "active",
+    acc: 0.5,
+    recalls: 1,
+    ties: [tie(id === "a" ? "b" : "a")],
+    ...more,
+  });
+  const base = { version: "v1", memories: [m("a"), m("b")] };
+  const counted = {
+    version: "v2",
+    memories: [m("a", { recalls: 4, acc: 0.9, ties: [tie("b", 0.8)] }), m("b")],
+  };
+  assert.equal(sameShape(base, counted), true);
+  assert.equal(sameShape(base, { ...base, memories: [m("a"), m("c")] }), false);
+  assert.equal(
+    sameShape(base, {
+      ...base,
+      memories: [m("a", { state: "archived" }), m("b")],
+    }),
+    false,
+  );
+  assert.equal(
+    sameShape(base, { ...base, memories: [m("a", { ties: [] }), m("b")] }),
+    false,
+  );
+  assert.equal(
+    sameShape(base, {
+      ...base,
+      memories: [m("a", { ties: [tie("b", 0.5, "co_activated", 0)] }), m("b")],
+    }),
+    false,
+  );
+  assert.equal(sameShape(base, { ...base, memories: [m("a")] }), false);
+});
+
+test("the frame's life says the memories are the version it was handed", async () => {
+  const h = holdings();
+  h.life = { ...h.life, memory: { ...h.life.memory, version: "v9" } };
+  const life = await answerFeed(at("../data/life.json"), "GET", root, h);
+  assert.equal(life.body.memory.version, "v1");
+  assert.deepEqual(life.body.memory.states, h.life.memory.states);
+  assert.equal(h.life.memory.version, "v9");
+  assert.equal(lifeForFrame(h.life).memory.version, "v9");
 });

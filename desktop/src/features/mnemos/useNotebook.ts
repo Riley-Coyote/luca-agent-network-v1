@@ -1,16 +1,19 @@
 import * as React from "react";
 
 import type { Ask } from "./adapt";
-import { codeOf, mnemosPlace } from "./api";
+import { codeOf, mnemosPlace, onPlaceWrite } from "./api";
 import type { BookHello } from "./book";
 import {
+  countsMoved,
   type Loaded,
+  loadSummary,
   NOTHING_LOADED,
-  refresh,
+  readAgain,
+  readNow,
   SUMMARY_EVERY_MS,
+  unchanged,
 } from "./notebookLoad";
 import { helloOf } from "./notebookShapes";
-import { useWindowVisible } from "./useMnemosSession";
 
 /** Which Mnemos the open mind's process is: one that gives the notebook
  *  (its `hello`), an older one, or not known yet. */
@@ -47,43 +50,115 @@ export function useEngine(mind: string, open: boolean): Engine {
 /** The notebook as last read, and why the last read failed if it did. */
 export type NotebookState = Loaded & { failed: string | null };
 
+const NOTHING: NotebookState = { ...NOTHING_LOADED, failed: null };
+
+/** What the hook holds: the reading, and the holding it belongs to. */
+type Held = { hold: number | null; state: NotebookState };
+
 /**
- * A newer Mnemos's notebook, read while `on` (the mind open and the window
- * on screen): the summary every five seconds, and the parts again only when
- * its token changes (`refresh`). Off, everything read is let go, as every
- * room lets its words go when the window hides.
+ * A newer Mnemos's notebook (WP-85). Held while `hold` is current (the place's
+ * one clock, `placeClock.ts`): kept through a hidden window for two minutes,
+ * let go with the holding. Read while also `visible`: the summary every five
+ * seconds; the same token sets nothing; a moved token is read again now or
+ * within the minute (`readNow`); hidden, nothing is asked.
  */
-export function useNotebook(ask: Ask, on: boolean): NotebookState {
-  const [state, setState] = React.useState<NotebookState>({
-    ...NOTHING_LOADED,
-    failed: null,
+export function useNotebook(
+  ask: Ask,
+  mind: string,
+  hold: number | null,
+  on: boolean,
+  visible: boolean,
+): NotebookState {
+  const holding = on ? hold : null;
+  const [held, setHeld] = React.useState<Held>({ hold: null, state: NOTHING });
+  // What was read, the moment it last landed, and whether the person wrote
+  // since: for the loop, without a render.
+  const reading = React.useRef<{
+    hold: number | null;
+    loaded: Loaded;
+    lastRead: number | null;
+    wrote: boolean;
+    failed: boolean;
+  }>({
+    hold: null,
+    loaded: NOTHING_LOADED,
+    lastRead: null,
+    wrote: false,
+    failed: false,
   });
+  if (reading.current.hold !== holding)
+    reading.current = {
+      hold: holding,
+      loaded: NOTHING_LOADED,
+      lastRead: null,
+      wrote: false,
+      failed: false,
+    };
+  // A holding let go, or another begun: what was held goes from memory.
   React.useEffect(() => {
-    if (!on) {
-      setState({ ...NOTHING_LOADED, failed: null });
-      return;
-    }
+    setHeld((before) =>
+      before.hold === holding ? before : { hold: holding, state: NOTHING },
+    );
+  }, [holding]);
+  React.useEffect(
+    () =>
+      onPlaceWrite((wrote) => {
+        if (wrote === mind) reading.current.wrote = true;
+      }),
+    [mind],
+  );
+  const looking = holding !== null && visible;
+  React.useEffect(() => {
+    // Each holding is read by a loop of its own.
+    const mine = reading.current;
+    if (!looking || mine.hold !== holding) return;
     let current = true;
-    let held: Loaded = NOTHING_LOADED;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Shown again with a reading held: it counts as arriving.
+    let arriving = true;
     const turn = async () => {
       try {
-        const { next } = await refresh(ask, held);
+        const before = mine.loaded;
+        const summary = await loadSummary(ask);
         if (!current) return;
-        if (next !== held) {
-          // Only a new read is a new state: the same token keeps every
-          // room's reading as it is.
-          const changed = next.life !== held.life;
-          held = next;
-          setState((before) =>
-            changed || before.failed
-              ? { ...next, failed: null }
-              : { ...before, summary: next.summary },
+        if (unchanged(summary, before)) {
+          // Nothing changed: nothing is set, nothing renders.
+          if (mine.failed) {
+            mine.failed = false;
+            setHeld((h) => ({
+              hold: h.hold,
+              state: { ...h.state, failed: null },
+            }));
+          }
+        } else if (
+          readNow({
+            empty: !(before.life && before.memories),
+            wrote: mine.wrote,
+            arriving,
+            countsMoved: countsMoved(summary, before.summary),
+            lastRead: mine.lastRead,
+            now: Date.now(),
+          })
+        ) {
+          mine.wrote = false;
+          const { next } = await readAgain(ask, before, summary);
+          if (!current) return;
+          mine.loaded = next;
+          mine.lastRead = Date.now();
+          mine.failed = false;
+          setHeld({ hold: mine.hold, state: { ...next, failed: null } });
+        }
+        arriving = false;
+      } catch (error) {
+        if (current) {
+          mine.failed = true;
+          const failed = codeOf(error);
+          setHeld((h) =>
+            h.state.failed === failed
+              ? h
+              : { hold: mine.hold, state: { ...h.state, failed } },
           );
         }
-      } catch (error) {
-        if (current)
-          setState((before) => ({ ...before, failed: codeOf(error) }));
       } finally {
         if (current) timer = setTimeout(turn, SUMMARY_EVERY_MS);
       }
@@ -93,20 +168,19 @@ export function useNotebook(ask: Ask, on: boolean): NotebookState {
       current = false;
       if (timer) clearTimeout(timer);
     };
-  }, [ask, on]);
-  return state;
+  }, [ask, looking, holding]);
+  return held.hold === holding && holding !== null ? held.state : NOTHING;
 }
 
 /**
  * The open mind's pictures, by their notebook path, as addresses the page
  * can show: read once each through `mnemos_place_picture` (only a path the
- * engine listed this session), kept as object URLs while the mind is in
- * view, and let go after.
+ * engine listed this session), kept as object URLs while the holding lasts
+ * (the place's one clock), and let go with it.
  */
-export function usePictures(mind: string) {
+export function usePictures(mind: string, hold: number | null) {
   const urls = React.useRef(new Map<string, Promise<string | null>>());
-  const visible = useWindowVisible();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each change of `visible` lets the pictures go (its cleanup).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new holding (or none) lets the pictures go (its cleanup).
   React.useEffect(() => {
     const held = urls.current;
     const letGo = () => {
@@ -116,10 +190,10 @@ export function usePictures(mind: string) {
         });
       held.clear();
     };
-    // Hidden (as when leaving), the pictures go with the words; shown
-    // again, they're read again as the rooms ask.
+    // Let go with the words (hidden two minutes, or the place left); read
+    // again as the rooms ask.
     return letGo;
-  }, [visible]);
+  }, [hold]);
   return React.useCallback(
     (path: string): Promise<string | null> => {
       const known = urls.current.get(path);

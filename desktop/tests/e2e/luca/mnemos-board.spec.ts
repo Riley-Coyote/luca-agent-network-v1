@@ -1153,7 +1153,7 @@ test("(7) a picture opened large, stepped, closed; one that can't be read", asyn
   expect(consoleClean(errors)).toEqual([]);
 });
 
-test("(7, 9) hidden, the words and the pictures go; shown again, they're read again", async ({
+test("(7, 9) hidden two minutes, the words and the pictures go; shown again, they're read again", async ({
   page,
 }) => {
   const errors = await boot(page);
@@ -1164,13 +1164,45 @@ test("(7, 9) hidden, the words and the pictures go; shown again, they're read ag
     .getByTestId("mnemos-made-thumb")
     .locator("img")
     .evaluateAll((imgs) => imgs.map((i) => (i as HTMLImageElement).src));
-  await page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => "hidden",
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+  const setHidden = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => (hidden ? "hidden" : "visible"),
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  // Every read but the summary (the one check a return makes).
+  const readsOf = async () =>
+    (await probeOf(page)).calls.filter(
+      (c) =>
+        c.cmd === "mnemos_place_picture" ||
+        (c.cmd === "read_mnemos_place" &&
+          (c.args?.request as { command?: string } | undefined)?.command !==
+            "summary"),
+    ).length;
+  // The place's one clock (WP-85, Decided 1): hidden a little while, the
+  // words and the pictures are held, and shown again nothing is read.
+  await page.clock.install();
+  const readsBefore = await readsOf();
+  await setHidden(true);
+  await page.clock.fastForward("00:10");
+  await expect(card(page)).toContainText("Ask Pat whether calm days");
+  await setHidden(false);
+  await expect(
+    page.getByTestId("mnemos-made-thumb").locator("img"),
+  ).toHaveCount(3);
+  expect(
+    await page
+      .getByTestId("mnemos-made-thumb")
+      .locator("img")
+      .evaluateAll((imgs) => imgs.map((i) => (i as HTMLImageElement).src)),
+  ).toEqual(urls);
+  await page.waitForTimeout(300);
+  expect(await readsOf()).toBe(readsBefore);
+  // Hidden two minutes: everything goes, while still hidden.
+  await setHidden(true);
+  await page.clock.fastForward("02:10");
   await expect(board(page)).toHaveCount(0);
   await expect(card(page)).not.toContainText("Ask Pat whether calm days");
   await expect(page.locator("img[src^='blob:']")).toHaveCount(0);
@@ -1425,8 +1457,18 @@ test("(8) an unsent correction of a shared row goes with the place; an unsent ad
   await expect(await correct()).toHaveValue(
     "Someone else's words, half corrected.",
   );
-  // The window hidden and shown: the correction is gone, the addition stays.
+  // The window hidden a little while (WP-85, Decided 1): both are held.
+  await page.clock.install();
   await hide("hidden");
+  await page.clock.fastForward("00:10");
+  await hide("visible");
+  await expect(page.getByTestId("mnemos-shared-correct-text")).toHaveValue(
+    "Someone else's words, half corrected.",
+  );
+  // Hidden two minutes and shown: the correction is gone, the addition
+  // stays.
+  await hide("hidden");
+  await page.clock.fastForward("02:10");
   await expect(page.getByTestId("mnemos-shared-section")).toHaveCount(0);
   await hide("visible");
   await expect(await correct()).toHaveValue(original);
@@ -1537,23 +1579,27 @@ test("(51-1) a mind's words go on a switch, a hide and leaving; the person's own
   await mind("kestrel");
   await after("switch");
 
-  // 2. The window hidden and shown.
+  // 2. The window hidden and shown: a little while, both kinds are held
+  // (WP-85, Decided 1); two minutes, the mind's words go.
   await writeMindWords();
-  await page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => "hidden",
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+  const setHidden = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => (hidden ? "hidden" : "visible"),
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await page.clock.install();
+  await setHidden(true);
+  await page.clock.fastForward("00:10");
+  await setHidden(false);
+  await expect(await sharedField()).toHaveValue(mindWords.shared);
+  await expect(await memoryField()).toHaveValue(mindWords.memory);
+  await setHidden(true);
+  await page.clock.fastForward("02:10");
   await expect(page.getByTestId("mnemos-place")).toBeVisible();
-  await page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => "visible",
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+  await setHidden(false);
   await after("hide");
 
   // 3. The place left, and come back to.

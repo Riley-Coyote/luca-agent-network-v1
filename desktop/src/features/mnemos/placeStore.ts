@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { codeOf, mnemosPlace, type PlaceMinds } from "./api";
+import { codeOf, mnemosPlace, type PlaceMinds, resetPlaceWrites } from "./api";
 import { clearMnemosDrafts } from "./drafts";
 import { resetVisits } from "./memoryArrange";
 import { resetOwnerTouch } from "./readOnSight";
@@ -124,5 +124,6 @@ export function resetMnemosPlace() {
   resetOwnerTouch();
   resetReadHere();
   resetVisits();
+  resetPlaceWrites();
   set(empty);
 }

@@ -39,10 +39,11 @@ import { SettingsRoom } from "./SettingsRoom";
 import { SharedRoom } from "./SharedRoom";
 import { JOURNAL_LAST, JournalRoom, NotesRoom } from "./TalkRooms";
 import { useMindInView } from "./useMindInView";
+import type { Hold } from "./placeClock";
 import {
   type SessionPhase,
   useMnemosSession,
-  useWindowVisible,
+  usePlaceClock,
 } from "./useMnemosSession";
 import { useEngine, useNotebook, usePictures } from "./useNotebook";
 import { type Reader, useReader } from "./useReader";
@@ -77,13 +78,17 @@ export function MnemosScreen() {
   const { pick } = usePlacePick("mnemos");
   const room: MnemosRoomId = isMnemosRoom(pick) ? pick : "glance";
   const { facts, mind } = useMindInView();
-  // The one hook for drafts that hold a mind's words (`drafts.ts`): the
-  // window hidden, another mind shown, or the place left, they go with the
+  // The place's one clock (WP-85): what it holds of a mind is kept through
+  // a hidden window for two minutes and let go after.
+  const clock = usePlaceClock();
+  // The one hook for drafts that hold a mind's words (`drafts.ts`): hidden
+  // two minutes, another mind shown, or the place left, they go with the
   // words.
-  const windowShown = useWindowVisible();
+  const holdBefore = React.useRef(clock.hold);
   React.useEffect(() => {
-    if (!windowShown) letGoMindWordsDrafts();
-  }, [windowShown]);
+    if (holdBefore.current !== clock.hold) letGoMindWordsDrafts();
+    holdBefore.current = clock.hold;
+  }, [clock.hold]);
   const mindInView = mind?.id ?? null;
   const mindBefore = React.useRef(mindInView);
   React.useEffect(() => {
@@ -154,6 +159,7 @@ export function MnemosScreen() {
       <PlacePage testId="mnemos-place">
         {mind ? (
           <MindCard
+            clock={clock}
             goTo={goTo}
             item={values.item}
             key={mind.id}
@@ -174,6 +180,7 @@ export function MnemosScreen() {
 }
 
 function MindCard({
+  clock,
   goTo,
   item,
   mind,
@@ -181,6 +188,8 @@ function MindCard({
   room,
   settled,
 }: {
+  /** The place's one clock (`usePlaceClock`). */
+  clock: Hold;
   goTo: RoomProps["goTo"];
   item: string | null;
   mind: PlaceMind;
@@ -191,14 +200,16 @@ function MindCard({
    *  see the last room's item and let the new one go. */
   settled: boolean;
 }) {
-  const { phase, ask, send, retry, visible } = useMnemosSession(mind.id);
+  const { phase, ask, send, retry } = useMnemosSession(mind.id);
+  const { visible, hold } = clock;
+  const kept = hold !== null;
   const open = phase.kind === "open";
   // Which Mnemos this is: a newer one gives the whole notebook, and then
   // the older interface's reads and the old reader are never used.
   const engine = useEngine(mind.id, open);
   const newer = engine.kind === "newer";
-  const read = useNotebook(ask, open && visible && newer);
-  const picture = usePictures(mind.id);
+  const read = useNotebook(ask, mind.id, hold, open && newer, visible);
+  const picture = usePictures(mind.id, hold);
   const oldReader = useReader(mind, engine.kind === "older");
   const { life, memories, summary } = read;
   const notebook = React.useMemo((): NotebookView | null => {
@@ -222,7 +233,7 @@ function MindCard({
     book,
     reader,
     mind.id,
-    open && visible && !newer && engine.kind !== "asking",
+    open && kept && !newer && engine.kind !== "asking",
   );
   useNotebookCounts(mind.id, newer ? life : null, newer ? summary : null);
   useRailStateSource(mind.id, newer ? life : null);
@@ -230,14 +241,18 @@ function MindCard({
   // A newer Mnemos's rooms wait for the notebook's first reading.
   const waiting = engine.kind === "asking" || (newer && !notebook);
   // The mind's picture is kept while the mind is open (WP-50, Decided 5;
-  // WP-51, Decided 1): mounted the first time The mind is shown, paused
-  // while another section is, and gone when the window hides or nothing is
-  // shown (the place left or the mind switched unmount the card itself).
-  const live = phase.kind === "open" && !waiting && visible;
-  const mindShown = live && settled && room === "mind";
-  const [mindKept, setMindKept] = React.useState(mindShown);
-  if (mindShown && !mindKept) setMindKept(true);
-  if (!live && mindKept) setMindKept(false);
+  // WP-51, Decided 1; WP-85, Decided 1): mounted the first time The mind is
+  // shown, paused while another section is or the window is hidden, and
+  // gone with the holding (hidden two minutes), or when nothing is shown
+  // (the place left or the mind switched unmount the card itself).
+  const live = phase.kind === "open" && !waiting && kept;
+  const mindShown = live && visible && settled && room === "mind";
+  const [mindKeptFor, setMindKeptFor] = React.useState<number | null>(
+    mindShown ? hold : null,
+  );
+  if (mindShown && mindKeptFor !== hold) setMindKeptFor(hold);
+  if (!live && mindKeptFor !== null) setMindKeptFor(null);
+  const mindKept = live && mindKeptFor === hold;
   return (
     <>
       <PlacePageHead
@@ -251,16 +266,17 @@ function MindCard({
         read.failed && !notebook ? (
           <PlaceLine testId="mnemos-notebook-failed">{DIDNT_ANSWER}</PlaceLine>
         ) : null
-      ) : visible ? (
-        // The words live only here, while the window is on screen: hidden,
-        // the room goes and its words with it; shown again, it reads again.
+      ) : kept ? (
+        // The words live only here, while the holding lasts: hidden two
+        // minutes, the room goes and its words with it; shown again, it
+        // reads again. Each holding is a room of its own (`key`).
         <>
           {settled && room !== "mind" ? (
             <Room
               book={book}
               goTo={goTo}
               item={item}
-              key={room}
+              key={`${room}-${hold}`}
               mind={mind}
               notebook={notebook}
               openItem={openItem}
@@ -273,7 +289,7 @@ function MindCard({
               book={book}
               goTo={goTo}
               item={item}
-              key="mind"
+              key={`mind-${hold}`}
               mind={mind}
               notebook={notebook}
               openItem={openItem}

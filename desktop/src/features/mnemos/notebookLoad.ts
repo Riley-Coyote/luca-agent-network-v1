@@ -110,29 +110,143 @@ export async function loadMemories(
   throw new Error("notebook_changing");
 }
 
+/** At most one reading again a minute for a change that moves no count
+ *  (a recall elsewhere, a small edit), while the place is on screen. */
+export const READ_AGAIN_EVERY_MS = 60_000;
+
+/** Whether a summary says nothing changed since what is held: the same
+ *  token over a whole reading. */
+export function unchanged(summary: BookSummary, held: Loaded): boolean {
+  return Boolean(
+    held.life && held.memories && summary.changeToken === held.token,
+  );
+}
+
+/** Whether a summary's counts differ from the held one's: something new,
+ *  or something gone (the token aside). */
+export function countsMoved(
+  summary: BookSummary,
+  held: BookSummary | null,
+): boolean {
+  if (!held) return true;
+  if (
+    summary.missing !== held.missing ||
+    summary.unread !== held.unread ||
+    summary.waiting !== held.waiting
+  )
+    return true;
+  const a = summary.counts as Record<string, number | undefined>;
+  const b = held.counts as Record<string, number | undefined>;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) if (a[key] !== b[key]) return true;
+  return false;
+}
+
+/** Why a moved token is read now or later (WP-85, Decided 3). */
+export type ReadMoment = {
+  /** Nothing whole is held yet. */
+  empty: boolean;
+  /** The person wrote to the mind from here since the last reading. */
+  wrote: boolean;
+  /** The window was just shown again, or the mind just opened. */
+  arriving: boolean;
+  /** The summary's counts moved. */
+  countsMoved: boolean;
+  /** When the last whole reading landed (ms), or null. */
+  lastRead: number | null;
+  now: number;
+};
+
+/** Read a moved token now, or leave it for later: only a change that moves
+ *  no count, met within a minute of the last reading, waits. */
+export function readNow(moment: ReadMoment): boolean {
+  if (moment.empty || moment.wrote || moment.arriving || moment.countsMoved)
+    return true;
+  return (
+    moment.lastRead === null ||
+    moment.now - moment.lastRead >= READ_AGAIN_EVERY_MS
+  );
+}
+
+/** Two memories the same in everything they say (their ties included). */
+function sameMemory(a: BookMemory, b: BookMemory): boolean {
+  if (a === b) return true;
+  const ka = Object.keys(a) as (keyof BookMemory)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const key of ka) {
+    if (key === "ties") continue;
+    if (a[key] !== b[key]) return false;
+  }
+  const ta = a.ties ?? [];
+  const tb = b.ties ?? [];
+  if (ta.length !== tb.length) return false;
+  for (let i = 0; i < ta.length; i++) {
+    const x = ta[i];
+    const y = tb[i];
+    if (!x || !y || x.length !== y.length) return false;
+    for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return false;
+  }
+  return "ties" in a === "ties" in b;
+}
+
 /**
- * One turn of the token loop: the summary, and only when its token changed
- * (or nothing is held yet), `life` again; the memories only when `life`
- * says their version moved. `fetched` names what was read, in order.
+ * The memories as read again, where an unchanged memory keeps the object
+ * it was (so nothing that holds it sees it change), and a reading where
+ * none changed keeps its list.
  */
-export async function refresh(
+export function keepSame(
+  before: NotebookMemories | null,
+  after: NotebookMemories,
+): NotebookMemories {
+  if (!before) return after;
+  const was = new Map(before.memories.map((m) => [m.id, m]));
+  let all = before.memories.length === after.memories.length;
+  const memories = after.memories.map((m, i) => {
+    const old = was.get(m.id);
+    if (old && sameMemory(old, m)) {
+      if (before.memories[i] !== old) all = false;
+      return old;
+    }
+    all = false;
+    return m;
+  });
+  return { ...after, memories: all ? before.memories : memories };
+}
+
+/** The parts read again after a summary whose token moved: `life`, and the
+ *  memories only when `life` says their version moved. */
+export async function readAgain(
   ask: Ask,
   before: Loaded,
-): Promise<{ next: Loaded; fetched: ("summary" | "life" | "memories")[] }> {
-  const summary = await loadSummary(ask);
-  if (before.life && before.memories && summary.changeToken === before.token)
-    return { next: { ...before, summary }, fetched: ["summary"] };
+  summary: BookSummary,
+): Promise<{ next: Loaded; fetched: ("life" | "memories")[] }> {
   const life = await loadLife(ask);
-  const fetched: ("summary" | "life" | "memories")[] = ["summary", "life"];
+  const fetched: ("life" | "memories")[] = ["life"];
   let memories = before.memories;
   if (!memories || (life.memory.version ?? "") !== memories.version) {
-    memories = await loadMemories(ask);
+    memories = keepSame(before.memories, await loadMemories(ask));
     fetched.push("memories");
   }
   return {
     next: { token: summary.changeToken, summary, life, memories },
     fetched,
   };
+}
+
+/**
+ * One turn of the token loop: the summary, and only when its token changed
+ * (or nothing is held yet), `life` again; the memories only when `life`
+ * says their version moved. The same token gives back what was held, the
+ * very object. `fetched` names what was read, in order.
+ */
+export async function refresh(
+  ask: Ask,
+  before: Loaded,
+): Promise<{ next: Loaded; fetched: ("summary" | "life" | "memories")[] }> {
+  const summary = await loadSummary(ask);
+  if (unchanged(summary, before)) return { next: before, fetched: ["summary"] };
+  const { next, fetched } = await readAgain(ask, before, summary);
+  return { next, fetched: ["summary", ...fetched] };
 }
 
 const time = (iso: string | null | undefined) => {

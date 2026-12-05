@@ -160,14 +160,37 @@ export type WireWritten =
   | { kind: "hours"; said: string }
   | { kind: "shared"; said: string };
 
+/** Who hears that the person wrote to a mind here (its id), however the
+ *  write went: the place's reading takes the next change at once. Only
+ *  callbacks, each removed by its own hook; never anything of the mind. */
+const writeHeard = new Set<(mind: string) => void>();
+
+/** Hear each write the person sends to a mind from the place. Returns the
+ *  way to stop hearing. */
+export function onPlaceWrite(heard: (mind: string) => void): () => void {
+  writeHeard.add(heard);
+  return () => {
+    writeHeard.delete(heard);
+  };
+}
+
+/** Stop everyone hearing writes (a community switch). */
+export function resetPlaceWrites() {
+  writeHeard.clear();
+}
+
 export const mnemosPlace = {
   minds: () => invoke<PlaceMinds>("mnemos_place_minds"),
   open: (mind: string, askAgain = false) =>
     invoke<boolean>("open_mnemos_mind", { mind, askAgain }),
   read: (mind: string, request: PlaceRequest) =>
     invoke<PlaceReply>("read_mnemos_place", { mind, request }),
+  // A write that failed may still have landed (one that timed out): heard
+  // either way.
   write: (mind: string, write: PlaceWrite) =>
-    invoke<WireWritten>("write_mnemos_place", { mind, write }),
+    invoke<WireWritten>("write_mnemos_place", { mind, write }).finally(() => {
+      for (const heard of [...writeHeard]) heard(mind);
+    }),
   /** What a newer Mnemos said to `hello`; null from an older one. */
   hello: (mind: string) => invoke<unknown>("mnemos_place_hello", { mind }),
   /** The bytes of a picture the open mind's notebook listed. */

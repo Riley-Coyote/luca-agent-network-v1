@@ -66,12 +66,43 @@ export function kindOf(url: URL, root: URL): FeedKind {
 
 /** The life document as the frame is given it: the place's own reading,
  *  with no address for any picture (the page would load them for its paper,
- *  which the place doesn't show). */
-export function lifeForFrame(life: BookLife): BookLife {
+ *  which the place doesn't show). Given `version`, its memories are said to
+ *  be that version: the one the frame was handed, so its own look doesn't
+ *  ask for them again (WP-85, Decided 4). */
+export function lifeForFrame(life: BookLife, version?: string): BookLife {
   return {
     ...life,
+    ...(version === undefined ? {} : { memory: { ...life.memory, version } }),
     studio: life.studio.map((item) => ({ ...item, picture: null })),
   };
+}
+
+/**
+ * Whether two readings of the memories draw the same mind: the same
+ * memories, in the same order, each in the same state, with the same ties
+ * (to whom, of what kind, which way). How often each was recalled, how easy
+ * to reach, how strong a tie: none of that changes what is drawn.
+ */
+export function sameShape(a: NotebookMemories, b: NotebookMemories): boolean {
+  if (a === b || a.memories === b.memories) return true;
+  if (a.memories.length !== b.memories.length) return false;
+  for (let i = 0; i < a.memories.length; i++) {
+    const x = a.memories[i];
+    const y = b.memories[i];
+    if (!x || !y) return false;
+    if (x === y) continue;
+    if (x.id !== y.id || x.state !== y.state) return false;
+    const tx = x.ties ?? [];
+    const ty = y.ties ?? [];
+    if (tx.length !== ty.length) return false;
+    for (let k = 0; k < tx.length; k++) {
+      const p = tx[k];
+      const q = ty[k];
+      if (!p || !q || p[0] !== q[0] || p[1] !== q[1] || p[5] !== q[5])
+        return false;
+    }
+  }
+  return true;
 }
 
 /** One recall, as the engine logs it: which memory came back, and when. */
@@ -136,7 +167,7 @@ export async function answerFeed(
     return {
       kind,
       status: 200,
-      body: lifeForFrame(holdings.life),
+      body: lifeForFrame(holdings.life, holdings.memories.version),
       answered: "memory",
     };
   if (kind === "memories")
