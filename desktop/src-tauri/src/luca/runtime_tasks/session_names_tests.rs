@@ -654,7 +654,13 @@ fn lucas_route_hint_and_state_follow_the_open_check() {
     let list = profile.list(50, 0);
     let candidate = &list.candidates[0];
     assert!(candidate.claude_can_continue);
-    let route = super::super::super::resident_session_route;
+    use super::super::super::session_activity::ClaudeControllerV1;
+    let route = |candidate: &super::super::RuntimeTaskTargetCandidateV1, snapshot: Option<&str>| {
+        super::super::super::resident_session_route(
+            candidate,
+            ClaudeControllerV1::from_snapshot(snapshot, &candidate.target),
+        )
+    };
     assert_eq!(route(candidate, None), ("saved_claude_acp", "unknown"));
     assert_eq!(route(candidate, Some("[]")), ("saved_claude_acp", "saved"));
     let open = serde_json::json!([{"kind":"interactive","sessionId":session,"pid":4321,
@@ -662,6 +668,12 @@ fn lucas_route_hint_and_state_follow_the_open_check() {
     .to_string();
     assert_eq!(
         route(candidate, Some(&open)),
+        ("live_claude_message", "open")
+    );
+    let waiting = open.replace(r#""status":"idle""#, r#""status":"waiting""#);
+    assert_ne!(waiting, open);
+    assert_eq!(
+        route(candidate, Some(&waiting)),
         ("live_claude_message", "open")
     );
     let codex = Profile::new(ConnectedBrainSourceKindV1::CodexHistory);

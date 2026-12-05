@@ -137,6 +137,8 @@ pub struct AppState {
     /// Owned default-off initiative coordinator; initialization runs metadata only.
     pub(crate) companion_coordinator:
         crate::luca::companion_initiative::coordinator::CompanionInitiativeCoordinatorV1,
+    /// The one reader of what native sessions do after a send. Default starts nothing.
+    pub(crate) session_activity: crate::luca::runtime_tasks::SessionActivityReaderV1,
     /// Last explicit in-app owner activity; this is a timestamp, not input logs.
     pub(crate) companion_last_explicit_activity_ms: AtomicU64,
     /// Expiring, process-memory-only V1.2 source previews. The cache contains
@@ -337,6 +339,7 @@ fn build_app_state_with_keys(keys: Keys) -> AppState {
         companion_initiative: Default::default(),
         companion_execution: Default::default(),
         companion_coordinator: Default::default(),
+        session_activity: Default::default(),
         companion_last_explicit_activity_ms: AtomicU64::new(
             chrono::Utc::now().timestamp_millis().max(0) as u64,
         ),

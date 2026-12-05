@@ -124,7 +124,7 @@ fn owner_catalogue_is_metadata_only_without_brain_or_a_permission_grant() {
         candidate,
         selection_key(&fixture.scope, &source, &candidate.target).unwrap(),
         None,
-        None,
+        session_activity::ClaudeControllerV1::Unknown,
     );
     let encoded = serde_json::to_string(&view).unwrap();
     assert!(!encoded.contains("PRIVATE_HEADER_MUST_NOT_BE_EXPOSED"));
@@ -425,22 +425,38 @@ fn selected_transcript_has_byte_message_and_utf8_bounds_with_honest_truncation()
         .all(|message| !message.text.contains("PRIVATE_HEADER")));
 }
 
+/// One `claude agents --json` snapshot read by the send's own strict check.
+fn from_snapshot(
+    snapshot: Option<&str>,
+    candidate: &targets::RuntimeTaskTargetCandidateV1,
+) -> session_activity::ClaudeControllerV1 {
+    session_activity::ClaudeControllerV1::from_snapshot(snapshot, &candidate.target)
+}
+
 #[test]
 fn claude_live_state_requires_the_exact_verified_controller_and_known_policy() {
     let fixture = Fixture::new("claude_code");
     let (source, list) = fixture.issue(&mut OwnerLookupRegistry::default(), Instant::now());
     let candidate = &list.candidates[0];
     let key = selection_key(&fixture.scope, &source, &candidate.target).unwrap();
-    let unknown = session_view(candidate, key.clone(), None, None);
+    let view_of = |snapshot: Option<&str>| {
+        session_view(
+            candidate,
+            key.clone(),
+            None,
+            from_snapshot(snapshot, candidate),
+        )
+    };
+    let unknown = view_of(None);
     assert_eq!(unknown.live_state, "unknown");
     assert!(!unknown.can_send);
-    let saved = session_view(candidate, key.clone(), None, Some("[]"));
+    let saved = view_of(Some("[]"));
     assert_eq!(saved.live_state, "saved");
     assert!(saved.can_continue);
     let live = serde_json::json!([{"kind":"interactive","sessionId":NATIVE_ID,"pid":1234,
         "name":"synthetic receiver","status":"idle","cwd":fixture.work}])
     .to_string();
-    let view = session_view(candidate, key.clone(), None, Some(&live));
+    let view = view_of(Some(&live));
     assert_eq!(view.live_state, "live");
     assert_eq!(view.routing, "claude_live");
     assert!(view.can_send);
@@ -450,10 +466,404 @@ fn claude_live_state_requires_the_exact_verified_controller_and_known_policy() {
         &live[1..live.len() - 1],
         &live[1..live.len() - 1]
     );
-    assert_eq!(
-        session_view(candidate, key, None, Some(&ambiguous)).live_state,
-        "unknown"
+    assert_eq!(view_of(Some(&ambiguous)).live_state, "unknown");
+    // Open and waiting on the person: live, takes no message, says why.
+    let waiting = live.replace(
+        r#""status":"idle""#,
+        r#""status":"waiting","waitingFor":"input needed""#,
     );
+    assert_ne!(waiting, live);
+    // Waiting does not loosen anything else: another folder is still unknown.
+    let elsewhere = serde_json::json!([{"kind":"interactive","sessionId":NATIVE_ID,"pid":1234,
+        "name":"synthetic receiver","status":"waiting","cwd":"/"}])
+    .to_string();
+    let other = view_of(Some(&elsewhere));
+    assert_eq!(other.live_state, "unknown");
+    assert_ne!(other.reason.as_deref(), Some(delegation::CLAUDE_WAITING));
+    let view = view_of(Some(&waiting));
+    assert_eq!(view.live_state, "live");
+    assert_eq!(view.routing, "claude_live");
+    assert!(!view.can_send);
+    assert!(!view.can_continue);
+    assert_eq!(view.reason.as_deref(), Some(delegation::CLAUDE_WAITING));
+    assert!(
+        view.activity.is_none(),
+        "activity comes from the reader, not this check"
+    );
+    // Waiting on something not proven to be a question or a permission.
+    let dialog = live.replace(
+        r#""status":"idle""#,
+        r#""status":"waiting","waitingFor":"dialog open""#,
+    );
+    let view = view_of(Some(&dialog));
+    assert_eq!(view.live_state, "live");
+    assert!(!view.can_send);
+    assert_eq!(
+        view.reason.as_deref(),
+        Some(delegation::CLAUDE_SOMETHING_OPEN)
+    );
+}
+
+fn board_entry(
+    activity: session_activity::SessionActivityStateV1,
+    interactive: bool,
+    refuses: Option<&'static str>,
+    cwd: Option<PathBuf>,
+) -> session_activity::ClaudeBoardEntryV1 {
+    session_activity::ClaudeBoardEntryV1 {
+        activity: Some(session_activity::SessionActivityV1 {
+            activity,
+            needs_you_kind: None,
+            at_ms: Some(7),
+        }),
+        interactive,
+        refuses,
+        sendable: interactive,
+        cwd,
+    }
+}
+
+#[test]
+fn a_board_reading_answers_by_the_sends_rules() {
+    use session_activity::{ClaudeControllerV1 as C, ClaudeViewV1, SessionActivityStateV1 as A};
+    let fixture = Fixture::new("claude_code");
+    let (_, list) = fixture.issue(&mut OwnerLookupRegistry::default(), Instant::now());
+    let target = &list.candidates[0].target;
+    let id = Uuid::parse_str(NATIVE_ID).unwrap();
+    let work = fixture.work.canonicalize().unwrap();
+    let with = |entry: Option<session_activity::ClaudeBoardEntryV1>, unproven: bool, readable| {
+        let mut view = ClaudeViewV1 {
+            readable,
+            complete: true,
+            ..ClaudeViewV1::default()
+        };
+        if let Some(entry) = entry {
+            view.entries.insert(id, entry);
+        }
+        if unproven {
+            view.unproven.insert(id);
+        }
+        view
+    };
+    let open = with(
+        Some(board_entry(A::Working, true, None, Some(work.clone()))),
+        false,
+        true,
+    );
+    assert_eq!(open.controller(target), C::Live);
+    assert_eq!(open.open_interactive(), HashSet::from([id]));
+    let waiting = with(
+        Some(board_entry(
+            A::NeedsYou,
+            true,
+            Some(delegation::CLAUDE_WAITING),
+            Some(work.clone()),
+        )),
+        false,
+        true,
+    );
+    assert_eq!(
+        waiting.controller(target),
+        C::Waiting(delegation::CLAUDE_WAITING)
+    );
+    // A record that fails a send's other rules is not sendable.
+    let mut refused = board_entry(A::Idle, true, None, Some(work.clone()));
+    refused.sendable = false;
+    assert_eq!(
+        with(Some(refused), false, true).controller(target),
+        C::Unknown
+    );
+    // Another folder or a background run: not a live controller for this target.
+    let elsewhere = with(
+        Some(board_entry(A::Idle, true, None, Some(PathBuf::from("/")))),
+        false,
+        true,
+    );
+    assert_eq!(elsewhere.controller(target), C::Unknown);
+    let background = with(
+        Some(board_entry(A::Idle, false, None, Some(work.clone()))),
+        false,
+        true,
+    );
+    assert_eq!(background.controller(target), C::Unknown);
+    assert!(background.open_interactive().is_empty());
+    // An odd record the send's listing would still show: a send would see
+    // two records for this session, so it is not sendable.
+    let mut odd_listed = open.clone();
+    odd_listed.unproven.insert(id);
+    odd_listed.odd_listed.insert(id);
+    assert_eq!(odd_listed.controller(target), C::Unknown);
+    // An odd record that listing leaves out (a daemon, a parked record)
+    // changes nothing a send would see.
+    let mut odd_unlisted = open.clone();
+    odd_unlisted.unproven.insert(id);
+    assert_eq!(odd_unlisted.controller(target), C::Live);
+    // Open, with a status that says nothing: not known, never "working".
+    let mut silent = board_entry(A::Idle, true, None, Some(work.clone()));
+    silent.activity = None;
+    let silent = with(Some(silent), false, true);
+    assert_eq!(
+        silent.open_state(id),
+        session_activity::ClaudeOpenV1::Unknown
+    );
+    assert_eq!(silent.activity(id), None);
+    // No record at all: proven not open. A record not proven: not known,
+    // and the person's when in doubt.
+    assert_eq!(with(None, false, true).controller(target), C::Saved);
+    let unproven = with(None, true, true);
+    assert_eq!(unproven.controller(target), C::Unknown);
+    assert_eq!(unproven.open_interactive(), HashSet::from([id]));
+    assert_eq!(with(None, false, false).controller(target), C::Unknown);
+    // A reading that could not be completed never says "not open".
+    let mut incomplete = with(None, false, true);
+    incomplete.complete = false;
+    assert_eq!(incomplete.controller(target), C::Unknown);
+}
+
+/// The list's "can send" and the send's own check decide by the same rules,
+/// over the same made-up records.
+#[cfg(unix)]
+#[test]
+fn the_list_and_the_send_agree_on_every_session() {
+    use session_activity::{
+        claude_view, ClaudePidFileV1, ClaudeTitleV1, PidCheck, PidFaultsV1, ProcessProbe,
+    };
+    struct AllLive;
+    impl ProcessProbe for AllLive {
+        fn liveness(&self, _pid: u32) -> session_activity::LivenessV1 {
+            session_activity::LivenessV1::Running
+        }
+        fn start_tokens(&self, pids: &[u32]) -> Option<HashMap<u32, String>> {
+            Some(pids.iter().map(|pid| (*pid, "same".to_owned())).collect())
+        }
+    }
+    let fixture = Fixture::new("claude_code");
+    let (_, list) = fixture.issue(&mut OwnerLookupRegistry::default(), Instant::now());
+    let base = list.candidates[0].target.clone();
+    let work = fixture.work.canonicalize().unwrap();
+    let ids = (0..11)
+        .map(|n| Uuid::parse_str(&format!("4b8d7a52-1f6e-4c1a-9d43-0c2f5e7a9b{n:02}")).unwrap())
+        .collect::<Vec<_>>();
+    let here = work.as_path();
+    let elsewhere = Path::new("/");
+    // (session, pid, title, kind, status, waitingFor, folder)
+    type Row<'a> = (
+        Uuid,
+        u32,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a Path,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (ids[0], 100, "clean one", "interactive", "idle", None, here),
+        (
+            ids[1],
+            101,
+            "dirty [title]",
+            "interactive",
+            "idle",
+            None,
+            here,
+        ),
+        (ids[2], 102, "shared", "interactive", "idle", None, here),
+        (ids[3], 103, "shared", "interactive", "busy", None, here),
+        (
+            ids[4],
+            104,
+            "two records a",
+            "interactive",
+            "idle",
+            None,
+            here,
+        ),
+        (
+            ids[4],
+            105,
+            "two records b",
+            "interactive",
+            "idle",
+            None,
+            here,
+        ),
+        (
+            ids[5],
+            106,
+            "asks",
+            "interactive",
+            "waiting",
+            Some("input needed"),
+            here,
+        ),
+        (
+            ids[6],
+            107,
+            "dialog",
+            "interactive",
+            "waiting",
+            Some("dialog open"),
+            here,
+        ),
+        (
+            ids[7],
+            108,
+            "elsewhere",
+            "interactive",
+            "idle",
+            None,
+            elsewhere,
+        ),
+        (
+            ids[8],
+            109,
+            "in the background",
+            "background",
+            "busy",
+            None,
+            here,
+        ),
+        (
+            ids[9],
+            110,
+            "starting",
+            "interactive",
+            "starting",
+            None,
+            here,
+        ),
+        (
+            ids[10],
+            111,
+            "asks for an OK",
+            "interactive",
+            "waiting",
+            Some("permission prompt"),
+            here,
+        ),
+    ];
+    let snapshot = serde_json::Value::Array(
+        rows.iter()
+            .map(|(id, pid, title, kind, status, waiting_for, folder)| {
+                let mut row = serde_json::json!({"sessionId":id,"pid":pid,"name":title,
+                    "kind":kind,"status":status,"cwd":folder});
+                if let Some(waiting_for) = waiting_for {
+                    row["waitingFor"] = (*waiting_for).into();
+                }
+                row
+            })
+            .collect(),
+    )
+    .to_string();
+    let files = rows
+        .iter()
+        .map(
+            |(id, pid, title, kind, status, waiting_for, folder)| ClaudePidFileV1 {
+                pid: *pid,
+                session_id: *id,
+                interactive: *kind == "interactive",
+                status: Some((*status).to_owned()),
+                waiting_for: waiting_for.map(str::to_owned),
+                proc_start: Some("same".to_owned()),
+                status_updated_at: Some(1),
+                cwd: Some(folder.to_string_lossy().into_owned()),
+                title: Some(ClaudeTitleV1::of(title)),
+            },
+        )
+        .collect::<Vec<_>>();
+    let view = claude_view(
+        PidCheck::default().verify(files, &AllLive, Instant::now()),
+        PidFaultsV1::default(),
+    );
+    let absent = Uuid::parse_str("8ed9b580-60ea-40d7-b1f0-67c2730bdff3").unwrap();
+    let mut live = 0;
+    for session in ids.iter().copied().chain([absent]) {
+        let mut target = base.clone();
+        target.provider_session_id = session;
+        let board = view.controller(&target);
+        let send = session_activity::ClaudeControllerV1::from_snapshot(Some(&snapshot), &target);
+        assert_eq!(board, send, "{session}");
+        live += usize::from(board == session_activity::ClaudeControllerV1::Live);
+    }
+    assert_eq!(
+        live, 1,
+        "only the clean, unique, single, idle one in this folder"
+    );
+    let mut target = base.clone();
+    target.provider_session_id = ids[5];
+    assert_eq!(
+        view.controller(&target),
+        session_activity::ClaudeControllerV1::Waiting(delegation::CLAUDE_WAITING)
+    );
+    target.provider_session_id = ids[6];
+    assert_eq!(
+        view.controller(&target),
+        session_activity::ClaudeControllerV1::Waiting(delegation::CLAUDE_SOMETHING_OPEN)
+    );
+    target.provider_session_id = ids[10];
+    assert_eq!(
+        view.controller(&target),
+        session_activity::ClaudeControllerV1::Waiting(delegation::CLAUDE_WAITING_FOR_OK)
+    );
+    target.provider_session_id = absent;
+    assert_eq!(
+        view.controller(&target),
+        session_activity::ClaudeControllerV1::Saved
+    );
+}
+
+/// A list starts `claude agents` only when a fresh reading of the records
+/// failed, and then once.
+#[test]
+fn a_list_starts_claude_agents_only_when_a_fresh_reading_failed() {
+    use session_activity::{ClaudeListingV1, ClaudeViewV1};
+    let starts = std::cell::Cell::new(0);
+    let snapshot = || {
+        starts.set(starts.get() + 1);
+        async { Some("[]".to_owned()) }
+    };
+    let fresh = ClaudeViewV1 {
+        readable: true,
+        complete: true,
+        ..ClaudeViewV1::default()
+    };
+    let read = tauri::async_runtime::block_on(ClaudeListingV1::read(|| Some(fresh), snapshot));
+    assert!(matches!(read, ClaudeListingV1::Records(_)));
+    assert_eq!(starts.get(), 0, "a fresh reading starts no program");
+    let failed = tauri::async_runtime::block_on(ClaudeListingV1::read(|| None, snapshot));
+    assert!(matches!(failed, ClaudeListingV1::Snapshot(Some(_))));
+    assert_eq!(starts.get(), 1, "a failed reading asks once");
+}
+
+#[test]
+fn the_list_carries_what_the_reader_last_saw() {
+    let fixture = Fixture::new("claude_code");
+    let (source, list) = fixture.issue(&mut OwnerLookupRegistry::default(), Instant::now());
+    let candidate = &list.candidates[0];
+    let key = selection_key(&fixture.scope, &source, &candidate.target).unwrap();
+    let mut view = session_view(
+        candidate,
+        key,
+        None,
+        session_activity::ClaudeControllerV1::Live,
+    );
+    with_activity(
+        &mut view,
+        Some(session_activity::SessionActivityV1 {
+            activity: session_activity::SessionActivityStateV1::NeedsYou,
+            needs_you_kind: Some(session_activity::NeedsYouKindV1::Question),
+            at_ms: Some(1_764_842_000_000),
+        }),
+    );
+    let encoded = serde_json::to_value(&view).unwrap();
+    assert_eq!(encoded["activity"], "needs_you");
+    assert_eq!(encoded["needsYouKind"], "question");
+    assert_eq!(encoded["activityAt"], 1_764_842_000_000_i64);
+    with_activity(&mut view, None);
+    let encoded = serde_json::to_value(&view).unwrap();
+    for key in ["activity", "needsYouKind", "activityAt"] {
+        assert!(encoded.get(key).is_none(), "{key} is absent when not known");
+    }
 }
 
 fn task(scope: &OwnerScope, native_id: &str, id: &str, started: &str) -> RuntimeTaskProjectionV1 {

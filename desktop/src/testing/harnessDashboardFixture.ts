@@ -100,6 +100,8 @@ export function createHarnessDashboardFixture(): HarnessDashboardFixture {
         operation: "send_message",
         targetSessionRef: HARNESS_FIXTURE_SESSION.liveCodex,
         currentStep: "Accepted by the native inbox; work is not complete",
+        nativeProgress: { step: "picked_up", at: Date.parse(AT) },
+        nativeFollowEnded: "stopped_after_a_day",
       }),
       fixtureTask({
         taskId: "fixture-claude-complete",
@@ -130,6 +132,8 @@ export function createHarnessDashboardFixture(): HarnessDashboardFixture {
             canContinue: false,
             latestTaskId: null,
             reason: null,
+            activity: "idle",
+            activityAt: Date.parse(AT),
           },
           {
             selectionKey: "stable-fixture-claude-saved",

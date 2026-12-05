@@ -31,6 +31,12 @@ export type HarnessSession = {
   canSend: boolean;
   canContinue: boolean;
   reason: string | null;
+  /** What the open session is doing now. Absent when not known. */
+  activity?: "working" | "needs_you" | "idle";
+  /** What a waiting session waits on; only with `activity: "needs_you"`. */
+  needsYouKind?: "permission" | "question" | "other";
+  /** When the session's own app last changed its activity (ms). */
+  activityAt?: number;
 };
 
 export type HarnessSessionList = {

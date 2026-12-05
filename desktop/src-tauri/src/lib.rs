@@ -799,6 +799,9 @@ pub fn run() {
                                 // Metadata recovery/idle eligibility only. Native
                                 // invocation remains explicit-policy/idle gated.
                                 let _ = state.companion_coordinator.initialize(source_app.clone());
+                                // The one reader of what native sessions do after
+                                // a send: files only, no session, model or page.
+                                let _ = state.session_activity.initialize(source_app.clone());
                                 #[cfg(unix)]
                                 let _ = state.companion_browser.initialize(source_app.clone());
                                 let _ = state.companion_sources.initialize(
