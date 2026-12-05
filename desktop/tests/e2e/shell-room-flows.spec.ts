@@ -421,12 +421,10 @@ for (const [width, height] of [
             '[data-testid="runtime-task-confirmation"]',
           );
           const body = document.querySelector(".luca-room-stack__body");
-          const action = (name: string) =>
-            box(
-              [...(form?.querySelectorAll("button") ?? [])].find(
-                (b) => b.textContent?.trim() === name,
-              ) ?? null,
-            );
+          // The answers are the face's own (WP-80b, Decided 3): the
+          // details under it have none.
+          const action = (testId: string) =>
+            box(document.querySelector(`[data-testid="${testId}"]`));
           return {
             body: box(body),
             bodyScroll: body
@@ -435,14 +433,14 @@ for (const [width, height] of [
                   top: body.scrollTop,
                 }
               : null,
-            cancel: action("Cancel"),
+            cancel: action("needs-you-proposal-not-now"),
             form: box(form),
             head: box(
               [...(form?.querySelectorAll("p") ?? [])].find(
                 (p) => p.textContent?.trim() === "Run task",
               ) ?? null,
             ),
-            run: action("Run"),
+            run: action("needs-you-proposal-run"),
           };
         });
       const opened = await read();
@@ -468,11 +466,12 @@ for (const [width, height] of [
       // Opens with its head in view.
       expect(opened.head.top).toBeGreaterThanOrEqual(opened.body.top);
       expect(opened.head.bottom).toBeLessThanOrEqual(opened.body.bottom);
-      // Its actions in the body and the window once scrolled to.
-      for (const each of [scrolled.cancel, scrolled.run]) {
+      // Its actions in the body and the window: the face's, above the
+      // details (WP-80b), so in view as the details open.
+      for (const each of [opened.cancel, opened.run]) {
         if (!each) throw new Error("no action");
-        expect(each.top).toBeGreaterThanOrEqual(scrolled.body.top);
-        expect(each.bottom).toBeLessThanOrEqual(scrolled.body.bottom + 0.5);
+        expect(each.top).toBeGreaterThanOrEqual(opened.body.top);
+        expect(each.bottom).toBeLessThanOrEqual(opened.body.bottom + 0.5);
         expect(each.bottom).toBeLessThanOrEqual(height);
       }
       if (width === 1440 && opened.form) {
@@ -482,8 +481,8 @@ for (const [width, height] of [
           opened.body.bottom + 0.5,
         );
       }
-      // Cancel works where it was scrolled to.
-      await form.getByRole("button", { exact: true, name: "Cancel" }).click();
+      // Not now works where it was scrolled to.
+      await page.getByTestId("needs-you-proposal-not-now").click();
       await expect(form).toHaveCount(0, { timeout: 10_000 });
       expect(log).toEqual([]);
     });

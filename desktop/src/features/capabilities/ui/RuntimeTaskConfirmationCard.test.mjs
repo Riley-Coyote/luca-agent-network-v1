@@ -175,3 +175,131 @@ test("the compact review cannot send to a folder or label instead of the exact n
     false,
   );
 });
+
+test("the face's Run carries what the details' pickers say now (WP-80b, Decided 3)", () => {
+  const proposal = { ...draft, proposalId: "chosen", options: undefined };
+  const chosen = {
+    runtimeFamily: "codex",
+    workingFolder: "/picked",
+    permissionMode: "full_access",
+  };
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(proposal, "/default", true, chosen),
+    {
+      approved: true,
+      permissionMode: "full_access",
+      proposalId: "chosen",
+      runtimeFamily: "codex",
+      workingFolder: "/picked",
+    },
+  );
+  // API access chosen in the details travels as chosen, never implied.
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(
+      { ...proposal, canRememberPrivateAsk: true },
+      "/default",
+      true,
+      {
+        runtimeFamily: "claude_code",
+        workingFolder: "/scratch",
+        permissionMode: "normal",
+        useClaudeApi: true,
+        rememberAccess: false,
+      },
+    ),
+    {
+      approved: true,
+      permissionMode: "normal",
+      proposalId: "chosen",
+      runtimeFamily: "claude_code",
+      workingFolder: "/scratch",
+      useClaudeApi: true,
+      rememberAccess: false,
+    },
+  );
+  // Not now ignores any choice; an empty chosen folder starts nothing.
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(proposal, "/default", false, chosen),
+    { approved: false, proposalId: "chosen" },
+  );
+  assert.throws(
+    () =>
+      runtimeTaskProposalDefaultResponse(proposal, "/default", true, {
+        ...chosen,
+        workingFolder: " ",
+      }),
+    /Nothing was started/,
+  );
+  // An existing session's target is fixed: a choice cannot move it.
+  const native = {
+    ...proposal,
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetWorkingFolder: "/exact",
+  };
+  assert.equal(
+    runtimeTaskProposalDefaultResponse(native, "/exact", true, chosen)
+      .workingFolder,
+    "/exact",
+  );
+});
+
+function renderFaced(fields = {}) {
+  const client = new QueryClient();
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(RuntimeTaskConfirmationCard, {
+        draft: { ...draft, options: undefined, ...fields },
+        faced: { onChange() {} },
+        onCancel() {},
+        onConfirm: async () => {},
+        onConfirmed() {},
+      }),
+    ),
+  );
+}
+
+test("under a face the details have no X and no answer of their own (WP-80b, Decided 3)", () => {
+  for (const fields of [
+    {},
+    {
+      operation: "send_message",
+      sourceId: "source",
+      sessionId: "session",
+      targetLabel: "Release notes",
+      targetWorkingFolder: "/exact",
+      message: "Please tighten the release notes.",
+    },
+  ]) {
+    const html = renderFaced(fields);
+    assert.doesNotMatch(html, /aria-label="Close"/);
+    assert.doesNotMatch(html, />Cancel</);
+    assert.doesNotMatch(html, />(Run|Send|Continue|Ask)</);
+    assert.doesNotMatch(html, /<button[^>]*runtime-task-confirm/);
+  }
+  // The classic card keeps its own X and buttons.
+  const classic = render({ options: undefined });
+  assert.match(classic, /aria-label="Close"/);
+  assert.match(classic, />Cancel</);
+});
+
+test("a send's details are App, Permissions, Working folder and the note (WP-80b, Decided 4)", () => {
+  const html = renderFaced({
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Please tighten the release notes.",
+  });
+  assert.match(html, />App</);
+  assert.match(html, />Permissions</);
+  assert.match(html, />Working folder</);
+  assert.match(html, /This sends your message to Claude Code/);
+  assert.doesNotMatch(html, /Please tighten the release notes/);
+  assert.doesNotMatch(html, /Requested with/);
+  assert.doesNotMatch(html, /runtime-task-message/);
+});

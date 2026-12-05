@@ -75,9 +75,17 @@ export function privateAskAccessSelection(
     : {};
 }
 
+/** What the details under a face say now: the exact details a Run or Send
+ *  on the face carries, and whether they can run. */
+export type RuntimeTaskFacedChoice = {
+  details: RuntimeTaskConfirmationDetails;
+  ready: boolean;
+};
+
 export function RuntimeTaskConfirmationCard({
   askedByYou = false,
   draft,
+  faced,
   onCancel,
   onConfirm,
   onConfirmed,
@@ -87,6 +95,13 @@ export function RuntimeTaskConfirmationCard({
    *  never reaches the draft or what is confirmed. */
   askedByYou?: boolean;
   draft: RuntimeTaskDraft;
+  /** Opened as the details under an ask's face (WP-80b, Decided 3): no X and
+   *  no answer of its own, since the face's buttons are the only answer. It
+   *  reports what its pickers say now, and opens again on `initial`. */
+  faced?: {
+    initial?: RuntimeTaskConfirmationDetails | null;
+    onChange: (choice: RuntimeTaskFacedChoice) => void;
+  };
   onCancel: () => void;
   onConfirm: (details: RuntimeTaskConfirmationDetails) => Promise<unknown>;
   onConfirmed: () => void;
@@ -103,8 +118,8 @@ export function RuntimeTaskConfirmationCard({
   );
   // Whoever asked for this card, by name; "them" when no name is in hand.
   const asker = draft.residentName.trim() || "them";
-  const operationLabel =
-    draft.operation === "send_message" ? "Send" : "Continue";
+  const isSend = draft.operation === "send_message";
+  const operationLabel = isSend ? "Send" : "Continue";
   const runtimeQuery = useQuery({
     queryKey: ["runtime-task-targets"],
     queryFn: listRuntimeConnectionStatus,
@@ -130,14 +145,20 @@ export function RuntimeTaskConfirmationCard({
       ),
     [runtimeQuery.data],
   );
+  // Opened again under a face, the pickers say what they said when closed.
+  const initial = faced?.initial ?? null;
   const [selectedTarget, setTarget] = React.useState<RuntimeTarget>(
-    draft.runtimeFamily,
+    initial?.runtimeFamily ?? draft.runtimeFamily,
   );
   const [selectedFolder, setWorkingFolder] = React.useState(
-    draft.workingFolder ?? "",
+    initial?.workingFolder ?? draft.workingFolder ?? "",
   );
-  const [useClaudeApi, setUseClaudeApi] = React.useState(false);
-  const [rememberAccess, setRememberAccess] = React.useState(false);
+  const [useClaudeApi, setUseClaudeApi] = React.useState(
+    initial?.useClaudeApi === true,
+  );
+  const [rememberAccess, setRememberAccess] = React.useState(
+    initial?.rememberAccess === true,
+  );
   const apiSelected = draft.canRememberPrivateAsk === true && useClaudeApi;
   const target = apiSelected
     ? "claude_code"
@@ -151,7 +172,7 @@ export function RuntimeTaskConfirmationCard({
   const exactTargetReady = hasExactRuntimeTaskTarget(draft);
   const [permissionMode, setPermissionMode] = React.useState<
     "normal" | "full_access"
-  >("normal");
+  >(initial?.permissionMode ?? "normal");
   const [isStarting, setIsStarting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const residentAccess = capabilitySettingsQuery.data
@@ -178,24 +199,38 @@ export function RuntimeTaskConfirmationCard({
       ? exactTargetReady
       : availableTargets.some((runtime) => runtime.runtimeId === target);
 
+  const details: RuntimeTaskConfirmationDetails = {
+    runtimeFamily: target,
+    workingFolder,
+    permissionMode: apiSelected || existingSession ? "normal" : permissionMode,
+    ...(existingSession
+      ? {
+          operation: draft.operation,
+          sourceId: draft.sourceId,
+          sessionId: draft.sessionId,
+        }
+      : {}),
+    ...privateAskAccessSelection(draft, apiSelected, rememberAccess),
+  };
+  const ready = targetReady && Boolean(workingFolder.trim());
+  // Under a face, what the pickers say is the face's to send: told on every
+  // change, as plain values so a re-render alone tells nothing new.
+  const reportRef = React.useRef(faced?.onChange);
+  reportRef.current = faced?.onChange;
+  const chosenKey = JSON.stringify([details, ready]);
+  React.useEffect(() => {
+    const [chosen, canRun] = JSON.parse(chosenKey) as [
+      RuntimeTaskConfirmationDetails,
+      boolean,
+    ];
+    reportRef.current?.({ details: chosen, ready: canRun });
+  }, [chosenKey]);
+
   const confirm = () => {
-    if (isStarting || !targetReady || !workingFolder.trim()) return;
+    if (isStarting || !ready) return;
     setIsStarting(true);
     setError(null);
-    void onConfirm({
-      runtimeFamily: target,
-      workingFolder,
-      permissionMode:
-        apiSelected || existingSession ? "normal" : permissionMode,
-      ...(existingSession
-        ? {
-            operation: draft.operation,
-            sourceId: draft.sourceId,
-            sessionId: draft.sessionId,
-          }
-        : {}),
-      ...privateAskAccessSelection(draft, apiSelected, rememberAccess),
-    })
+    void onConfirm(details)
       .then(onConfirmed)
       .catch((cause: unknown) => {
         setError(
@@ -231,26 +266,32 @@ export function RuntimeTaskConfirmationCard({
       className="pointer-events-auto mb-2 rounded-2xl border border-border/55 bg-plate/95 p-4 shadow-xl backdrop-blur-xl"
       data-testid="runtime-task-confirmation"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold text-ink">{title}</p>
-          {existingSession ? null : (
-            <p className="mt-0.5 text-xs text-ink-muted">
-              Nothing starts until you confirm these exact details.
-            </p>
+      {/* Under a face a send's details are only its facts; the face says
+          what it is. Nothing here answers the ask there: no X. */}
+      {faced && isSend ? null : (
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-ink">{title}</p>
+            {existingSession ? null : (
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Nothing starts until you confirm these exact details.
+              </p>
+            )}
+          </div>
+          {faced ? null : (
+            <Button
+              aria-label="Close"
+              className="size-7 rounded-full"
+              onClick={onCancel}
+              size="icon"
+              type="button"
+              variant="ghost"
+            >
+              <X aria-hidden className="size-3.5" />
+            </Button>
           )}
         </div>
-        <Button
-          aria-label="Close"
-          className="size-7 rounded-full"
-          onClick={onCancel}
-          size="icon"
-          type="button"
-          variant="ghost"
-        >
-          <X aria-hidden className="size-3.5" />
-        </Button>
-      </div>
+      )}
 
       {draft.canRememberPrivateAsk === true ? (
         <div className="mt-4 grid gap-3 text-xs text-ink-muted">
@@ -296,7 +337,13 @@ export function RuntimeTaskConfirmationCard({
 
       {!apiSelected ? (
         <>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div
+            className={
+              faced && isSend
+                ? "grid gap-3 sm:grid-cols-2"
+                : "mt-4 grid gap-3 sm:grid-cols-2"
+            }
+          >
             {existingSession ? (
               // Fixed for a session that already exists: said, not offered.
               <div className="grid gap-1 text-xs text-ink-muted">
@@ -407,30 +454,36 @@ export function RuntimeTaskConfirmationCard({
       ) : null}
 
       {/* What is being asked, read-only: on the app page (asked by you) it is
-          plain ink text; elsewhere it sits on its plate with who asked. */}
-      <div
-        className={
-          askedByYou ? "mt-3" : "mt-3 rounded-xl bg-background/70 px-3 py-2.5"
-        }
-      >
-        {existingSession && targetName ? (
-          <p className="line-clamp-2 text-sm font-medium text-ink">
-            {targetName}
-          </p>
-        ) : null}
-        {draft.operation === "send_message" ? (
-          <SentMessagePreview message={draft.message} summary={draft.summary} />
-        ) : (
-          <p className="line-clamp-2 text-sm font-medium text-ink">
-            {draft.summary}
-          </p>
-        )}
-        {askedByYou ? null : (
-          <p className="mt-1 text-xs text-ink-muted">
-            Requested with {draft.residentName}
-          </p>
-        )}
-      </div>
+          plain ink text; elsewhere it sits on its plate with who asked. A
+          send under a face has its message and its session on the face. */}
+      {faced && isSend ? null : (
+        <div
+          className={
+            askedByYou ? "mt-3" : "mt-3 rounded-xl bg-background/70 px-3 py-2.5"
+          }
+        >
+          {existingSession && targetName ? (
+            <p className="line-clamp-2 text-sm font-medium text-ink">
+              {targetName}
+            </p>
+          ) : null}
+          {draft.operation === "send_message" ? (
+            <SentMessagePreview
+              message={draft.message}
+              summary={draft.summary}
+            />
+          ) : (
+            <p className="line-clamp-2 text-sm font-medium text-ink">
+              {draft.summary}
+            </p>
+          )}
+          {askedByYou ? null : (
+            <p className="mt-1 text-xs text-ink-muted">
+              Requested with {draft.residentName}
+            </p>
+          )}
+        </div>
+      )}
 
       {existingSession ? (
         <p className="mt-3 text-xs text-ink-muted">
@@ -519,45 +572,50 @@ export function RuntimeTaskConfirmationCard({
         </p>
       ) : null}
 
-      {/* Centred on one line: the app page's Continue is taller than Cancel. */}
-      <div className="mt-4 flex items-center justify-end gap-2">
-        {shellFrame ? (
-          <PlaceQuietButton disabled={isStarting} onClick={onCancel}>
-            Cancel
-          </PlaceQuietButton>
-        ) : (
-          <Button
-            disabled={isStarting}
-            onClick={onCancel}
-            type="button"
-            variant="ghost"
-          >
-            Cancel
-          </Button>
-        )}
-        {shellFrame ? (
-          <PlaceQuietButton
-            // The app page's one main action: its solid primary, as "+ New
-            // task" (harnessWorkspace.css .hws-primary).
-            className={
-              askedByYou ? "luca-quiet-button hws-primary" : "luca-quiet-button"
-            }
-            data-testid="runtime-task-confirm"
-            disabled={isStarting || !targetReady || !workingFolder}
-            onClick={confirm}
-          >
-            {confirmLabel}
-          </PlaceQuietButton>
-        ) : (
-          <Button
-            disabled={isStarting || !targetReady || !workingFolder}
-            onClick={confirm}
-            type="button"
-          >
-            {confirmLabel}
-          </Button>
-        )}
-      </div>
+      {/* Centred on one line: the app page's Continue is taller than Cancel.
+          Under a face, the face's buttons are the only answer. */}
+      {faced ? null : (
+        <div className="mt-4 flex items-center justify-end gap-2">
+          {shellFrame ? (
+            <PlaceQuietButton disabled={isStarting} onClick={onCancel}>
+              Cancel
+            </PlaceQuietButton>
+          ) : (
+            <Button
+              disabled={isStarting}
+              onClick={onCancel}
+              type="button"
+              variant="ghost"
+            >
+              Cancel
+            </Button>
+          )}
+          {shellFrame ? (
+            <PlaceQuietButton
+              // The app page's one main action: its solid primary, as "+ New
+              // task" (harnessWorkspace.css .hws-primary).
+              className={
+                askedByYou
+                  ? "luca-quiet-button hws-primary"
+                  : "luca-quiet-button"
+              }
+              data-testid="runtime-task-confirm"
+              disabled={isStarting || !ready}
+              onClick={confirm}
+            >
+              {confirmLabel}
+            </PlaceQuietButton>
+          ) : (
+            <Button
+              disabled={isStarting || !ready}
+              onClick={confirm}
+              type="button"
+            >
+              {confirmLabel}
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

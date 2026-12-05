@@ -5750,8 +5750,9 @@ test("WP-69 round 3: a chat with one agent among others, and the names in Change
     // The names and Waiting on you's Change…, at rest, hovered and focused
     // from the keyboard.
     const change = page
-      .locator("[data-part='waiting'] .luca-ask-link")
-      .filter({ hasText: "Change…" })
+      .locator(
+        "[data-part='waiting'] .luca-ask-link[data-testid='needs-you-proposal-change']",
+      )
       .first();
     const name = talk.getByRole("button", { name: "design", exact: true });
     const look = (target: Locator) =>
@@ -6327,8 +6328,9 @@ test("WP-69 round 5: a focused name in the sentence is its plate and a line unde
     const rest = await layout();
     const restShot = await shot();
     const change = page
-      .locator("[data-part='waiting'] .luca-ask-link")
-      .filter({ hasText: "Change…" })
+      .locator(
+        "[data-part='waiting'] .luca-ask-link[data-testid='needs-you-proposal-change']",
+      )
       .first();
     await change.focus();
     await page.keyboard.press("Shift+Tab");

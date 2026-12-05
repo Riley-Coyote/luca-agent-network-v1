@@ -1,0 +1,102 @@
+/* A send's face (WP-80b, Decided 1 and 2; ProposalAsk in
+ * RuntimeTaskProposalConfirmation.tsx): under who asks, 8 below it, the
+ * message itself, drawn as the conversation draws a quote (QuotedParent.tsx:
+ * a 2px bar at its left, 8 to the words, no box) but in full ink at the
+ * regular weight, 14 on a 20 line, cut at three lines; then "Show all · N
+ * lines" in the details line's quiet link; then the faint details line.
+ * Wherever the face draws: the stack, Needs you, a mind's Notebook. */
+/* The row's own gap between who asks and this line is 16 (the place row's,
+ * shell-place-rails.css): 8 back brings the quote 8 under who asks. */
+.luca-ask-extra:has(> .luca-send-face) {
+  display: block;
+  margin-top: -8px;
+  width: 100%;
+}
+
+.luca-send-face {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+
+.luca-send-quote-block {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  min-width: 0;
+  width: 100%;
+}
+
+.luca-send-quote {
+  background:
+    linear-gradient(
+      hsl(var(--muted-foreground) / 0.25),
+      hsl(var(--muted-foreground) / 0.25)
+    )
+    left top / 2px 100% no-repeat;
+  min-width: 0;
+  padding-left: 10px;
+  width: 100%;
+}
+
+.luca-send-quote__text {
+  color: hsl(var(--mn-ink, var(--foreground)));
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.25rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.luca-send-quote__text[data-cut] {
+  -webkit-box-orient: vertical;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.luca-send-quote__first {
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
+}
+
+/* Opened: the whole message in a region of at most ten lines that scrolls
+ * by itself, fading on the side with more to read. */
+.luca-send-quote--open {
+  max-height: 12.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.luca-send-quote--open:focus-visible {
+  border-radius: 2px;
+  outline: 1px solid hsl(var(--mn-ink) / 0.55);
+  outline-offset: 2px;
+}
+
+.luca-send-quote--open[data-more-below] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+}
+
+.luca-send-quote--open[data-more-above] {
+  mask-image: linear-gradient(to top, #000 calc(100% - 20px), transparent);
+}
+
+.luca-send-quote--open[data-more-above][data-more-below] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 20px,
+    #000 calc(100% - 20px),
+    transparent
+  );
+}
+
+.luca-send-face__details {
+  align-items: baseline;
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+  max-width: 100%;
+  min-width: 0;
+}

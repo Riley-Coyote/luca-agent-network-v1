@@ -14,6 +14,7 @@ import {
   respondRuntimeTaskProposal,
   type RuntimeTaskProposal,
 } from "@/shared/api/tauriRuntimeTasks";
+import { sessionShownName } from "../lib/runtimeTaskHandoff";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
@@ -21,8 +22,11 @@ import {
 import { useRuntimeTasks } from "../useRuntimeTasks";
 import {
   RuntimeTaskConfirmationCard,
+  type RuntimeTaskConfirmationDetails,
   type RuntimeTaskDraft,
+  type RuntimeTaskFacedChoice,
 } from "./RuntimeTaskConfirmationCard";
+import { SentMessageQuote } from "./SentMessagePreview";
 
 /**
  * The task a proposal asks for, with the details its card opens on: the
@@ -83,8 +87,10 @@ export function useProposalDraft(
 
 /** A proposal's card in its conversation. Under the frame, the one drawing
  *  every ask has (SHELL_BUILD.md WP-16, Decided 2): Needs you's row, Run ·
- *  Not now with its defaults, Change… opening the card under it, as one item
- *  (`li`) of the room's one list of asks (WP-23, ChannelPane.tsx). */
+ *  Not now with its defaults, Details opening them under it, as one item
+ *  (`li`) of the room's one list of asks (WP-23, ChannelPane.tsx). Without
+ *  the frame, the card itself, with its own X and buttons: the only answer
+ *  there. */
 export function RuntimeTaskProposalConfirmation({
   proposals,
   projectSourceIds,
@@ -173,21 +179,45 @@ type ProposalCommon = {
   openTestId?: string;
 } & { [attribute: `data-${string}`]: string };
 
-/** Plain Run stays a one-shot native approval, even when API review is offered. */
+/**
+ * What the face's Run or Send carries. Plain Run stays a one-shot native
+ * approval, even when API review is offered; once the details' pickers have
+ * said something (`chosen`, WP-80b Decided 3), Run carries exactly that. An
+ * existing session's target is fixed: no choice can move it.
+ */
 export function runtimeTaskProposalDefaultResponse(
   proposal: RuntimeTaskProposal,
   folder: string | null,
   approved: boolean,
+  chosen: RuntimeTaskConfirmationDetails | null = null,
 ): Parameters<typeof respondRuntimeTaskProposal>[0] {
   if (!approved) return { approved: false, proposalId: proposal.proposalId };
+  const existing = isExistingRuntimeTask(proposal.operation);
   if (
-    isExistingRuntimeTask(proposal.operation) &&
+    existing &&
     (!hasExactRuntimeTaskTarget(proposal) ||
       folder !== proposal.targetWorkingFolder)
   ) {
     throw new Error(
       "The exact native session is unavailable. Nothing was sent.",
     );
+  }
+  if (chosen && !existing) {
+    if (!chosen.workingFolder.trim())
+      throw new Error("A working folder is needed. Nothing was started.");
+    return {
+      approved: true,
+      permissionMode: chosen.permissionMode,
+      proposalId: proposal.proposalId,
+      runtimeFamily: chosen.runtimeFamily,
+      workingFolder: chosen.workingFolder,
+      ...(chosen.useClaudeApi
+        ? {
+            useClaudeApi: true,
+            rememberAccess: chosen.rememberAccess === true,
+          }
+        : {}),
+    };
   }
   if (!folder?.trim())
     throw new Error("A working folder is needed. Nothing was started.");
@@ -200,9 +230,12 @@ export function runtimeTaskProposalDefaultResponse(
   };
 }
 
-/** Luca's proposal to run Codex or Claude Code, as one ask row: Run · Not
- *  now, its defaults in one faint line, and Change… opening the card under
- *  the row. The same in Needs you and in the conversation. */
+/** Luca's proposal to run Codex or Claude Code, as one ask row: its answers,
+ *  its details in one faint line, and Details opening them under the row,
+ *  with no answer of their own (WP-80b). A send shows on its face what it
+ *  sends and where: the message as a quote, "{who} asks to send this to
+ *  {session}", and Send · Not now. The same face in the conversation's
+ *  stack, Needs you and a mind's Notebook. */
 export function ProposalAsk({
   common,
   projectSourceIds,
@@ -229,7 +262,14 @@ export function ProposalAsk({
   });
   const [busy, setBusy] = React.useState(false);
   const [change, setChange] = React.useState(false);
+  // What the details' pickers say, once they have said anything: the face's
+  // Run carries it, and the faint line says it.
+  const [choice, setChoice] = React.useState<RuntimeTaskFacedChoice | null>(
+    null,
+  );
   const existing = isExistingRuntimeTask(proposal.operation);
+  const send = proposal.operation === "send_message";
+  const chosen = existing ? null : choice;
   const folder = existing
     ? (proposal.targetWorkingFolder ?? null)
     : (draft?.workingFolder ?? null);
@@ -243,13 +283,20 @@ export function ProposalAsk({
     );
   const canRun = existing
     ? hasExactRuntimeTaskTarget(proposal)
-    : Boolean(folder?.trim()) && ready;
+    : chosen
+      ? chosen.ready
+      : Boolean(folder?.trim()) && ready;
   const respond = async (approved: boolean) => {
     if (approved && !canRun) return;
     setBusy(true);
     try {
       await respondRuntimeTaskProposal(
-        runtimeTaskProposalDefaultResponse(proposal, folder, approved),
+        runtimeTaskProposalDefaultResponse(
+          proposal,
+          folder,
+          approved,
+          chosen?.details ?? null,
+        ),
       );
     } catch (error) {
       toast.error(
@@ -260,23 +307,59 @@ export function ProposalAsk({
       setBusy(false);
     }
   };
+  const shownFolder = chosen ? chosen.details.workingFolder : folder;
   const defaults = [
-    runtimeLabel(proposal.runtimeFamily),
+    chosen?.details.useClaudeApi
+      ? "Claude API"
+      : runtimeLabel(chosen?.details.runtimeFamily ?? proposal.runtimeFamily),
     proposal.options?.model,
     proposal.options?.effort
       ? `${proposal.options.effort} effort`
       : proposal.options?.purpose === "ask"
         ? "quick answer"
         : null,
-    existing ? "its own permissions" : "ask when needed",
+    existing
+      ? "its own permissions"
+      : chosen?.details.permissionMode === "full_access"
+        ? "Full Access"
+        : "ask when needed",
     proposal.options?.purpose === "ask"
       ? null
-      : folder
-        ? folderName(folder)
+      : shownFolder?.trim()
+        ? folderName(shownFolder)
         : "no folder yet",
   ]
     .filter(Boolean)
     .join(" · ");
+  // A send names where it goes in the line under its title.
+  const asks = `${who} asks`;
+  const sendLine = `${who} asks to send this to ${
+    sessionShownName(proposal.targetLabel, proposal.targetWorkingFolder) ??
+    runtimeLabel(proposal.runtimeFamily)
+  }`;
+  // Where the line is who asks (and where), the send's line takes its
+  // place and keeps the rest; Home's bare name is said by it already.
+  const said = !send
+    ? summary
+    : summary.startsWith(asks)
+      ? `${sendLine}${summary.slice(asks.length)}`
+      : summary && summary !== who
+        ? `${sendLine} · ${summary}`
+        : sendLine;
+  const detailsLine = (
+    <>
+      <span className="luca-ask-defaults" data-testid="needs-you-defaults">
+        {defaults}
+      </span>
+      <PlaceAskLink
+        aria-expanded={change}
+        data-testid="needs-you-proposal-change"
+        onClick={() => setChange((open) => !open)}
+      >
+        {change ? "Hide details" : "Details"}
+      </PlaceAskLink>
+    </>
+  );
   return (
     <PlaceAskRow
       {...common}
@@ -286,9 +369,9 @@ export function ProposalAsk({
             data-testid="needs-you-proposal-run"
             disabled={busy || !canRun}
             onClick={() => void respond(true)}
-            title={canRun ? undefined : "Choose its details with Change…"}
+            title={canRun ? undefined : "Choose its details under Details"}
           >
-            Run
+            {send ? "Send" : "Run"}
           </PlaceQuietButton>
           <PlaceQuietButton
             data-testid="needs-you-proposal-not-now"
@@ -299,31 +382,34 @@ export function ProposalAsk({
           </PlaceQuietButton>
         </>
       }
+      data-send-face={send ? "" : undefined}
       extra={
-        <>
-          <span className="luca-ask-defaults" data-testid="needs-you-defaults">
-            {defaults}
-          </span>
-          <PlaceAskLink
-            aria-expanded={change}
-            data-testid="needs-you-proposal-change"
-            onClick={() => setChange((open) => !open)}
-          >
-            {change ? "Close" : "Change…"}
-          </PlaceAskLink>
-        </>
+        send ? (
+          <div className="luca-send-face">
+            <SentMessageQuote
+              message={proposal.message}
+              summary={proposal.summary}
+            />
+            <div className="luca-send-face__details">{detailsLine}</div>
+          </div>
+        ) : (
+          detailsLine
+        )
       }
-      openLabel={`${proposal.summary}, ${summary}. Open the conversation`}
+      openLabel={`${proposal.summary}, ${said}. Open the conversation`}
       panel={
-        change ? (
-          <RuntimeTaskProposalForm
-            projectSourceIds={projectSourceIds}
-            proposal={proposal}
-            residentNames={residentNames}
+        change && draft ? (
+          <RuntimeTaskConfirmationCard
+            draft={draft}
+            faced={{ initial: chosen?.details ?? null, onChange: setChoice }}
+            key={proposal.proposalId}
+            onCancel={() => setChange(false)}
+            onConfirm={async () => undefined}
+            onConfirmed={() => {}}
           />
         ) : null
       }
-      summary={summary}
+      summary={said}
       title={proposal.summary}
     />
   );

@@ -43,9 +43,11 @@
   color: hsl(var(--mn-ink, var(--foreground)));
 }
 
+/* The names' own ink: the muted grey at 90% (WP-80b, Decided 9), so
+ * "Finished" and " in Claude Code" are never brighter than the name. */
 .luca-followed-tag[data-tone="done"],
 .luca-followed-tag__where {
-  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)) / 0.9);
   font-weight: 400;
 }
 
@@ -111,12 +113,26 @@
 }
 
 /* On Needs you, a followed session's ask is its item's third line, never
- * louder than its title: the page's button-label size, and its top where
- * an own ask's first line under who asks sits ("Details"). */
+ * louder than its title: the page's button-label size, and its baseline
+ * as far under the meta line as an own ask's "Details"
+ * sits under who asks (Decided 11). */
 .luca-ask[data-needs-kind="followed"] .luca-ask-answers {
-  margin-top: -4px;
+  margin-top: -7px;
 }
 
 .luca-ask[data-needs-kind="followed"] .luca-followed-tag {
   font-size: 0.78125rem;
+}
+
+/* Every item on that page needs you: its ask line has no dot, and its
+ * words start on the item's own left edge (WP-80b, Decided 11). */
+.luca-ask[data-needs-kind="followed"] .luca-followed-tag::before {
+  content: none;
+}
+
+/* On the classic receipt the state word stands above the faint line under
+ * it (what was asked): a calm word takes the muted ink there (WP-80b,
+ * Decided 9). */
+.luca-followed-tag--receipt[data-tone="calm"] {
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
 }

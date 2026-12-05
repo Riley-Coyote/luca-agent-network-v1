@@ -592,7 +592,7 @@ for (const [width, height, mode] of [
     // The proposal's long form, opened under its row: its Run is quiet.
     const proposal = page.getByTestId("runtime-task-proposal-row");
     await proposal.getByTestId("needs-you-proposal-change").click();
-    const run = page.getByTestId("runtime-task-confirm");
+    const run = proposal.getByTestId("needs-you-proposal-run");
     await expect(run).toBeVisible();
     const runStyle = await run.evaluate((el) => ({
       fill: getComputedStyle(el).backgroundColor,

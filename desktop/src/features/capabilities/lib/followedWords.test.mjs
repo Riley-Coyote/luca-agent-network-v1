@@ -314,7 +314,9 @@ describe("runtimeTaskWords: a task Polyphonic runs", () => {
       }),
       [
         ["Stopping", "calm"],
-        ["Stopped", "unsure"],
+        // A stop the person made here is at rest; one nobody chose rings
+        // (WP-80b, Decided 7).
+        ["Stopped", "calm"],
         ["Stopped when the app closed", "unsure"],
         ["Hit an error", "failed"],
       ],
@@ -351,22 +353,50 @@ describe("needsYouCount", () => {
 });
 
 describe("wantsALook", () => {
-  it("an error, or a send not known to have arrived; nothing else", () => {
+  // WP-80b, Decided 7: the ring means "wants a look", everywhere. A tag with
+  // a ring (unsure) or a filled dot (failed) wants a look; nothing else does.
+  it("every ring and every error; nothing else", () => {
     const at = (overrides) => followedMessageWords(sent(overrides), NOW);
     assert.equal(wantsALook(at({ state: "failed" })), true);
     assert.equal(wantsALook(at({ state: "interrupted" })), true);
-    assert.equal(
-      wantsALook(at({ nativeProgress: { step: "failed", at: AT } })),
-      true,
-    );
-    for (const step of ["finished", "interrupted", "working", "needs_you"])
+    for (const step of ["failed", "interrupted", "not_delivered"])
+      assert.equal(
+        wantsALook(at({ nativeProgress: { step, at: AT } })),
+        true,
+        step,
+      );
+    // No news for a day, and can't follow it: rings.
+    for (const nativeFollowEnded of ["stopped_after_a_day", "lost_track"])
+      assert.equal(
+        wantsALook(
+          at({
+            nativeFollowEnded,
+            nativeProgress: { step: "working", at: AT },
+          }),
+        ),
+        true,
+        nativeFollowEnded,
+      );
+    for (const step of ["finished", "working", "needs_you", "picked_up"])
       assert.equal(
         wantsALook(at({ nativeProgress: { step, at: AT } })),
         false,
         step,
       );
     assert.equal(wantsALook(at({})), false);
-    assert.equal(wantsALook(at({ nativeFollowEnded: "lost_track" })), false);
+    // An own run cut off when the app closed rings; one the person stopped
+    // here is at rest.
+    const ownRun = (state) =>
+      runtimeTaskWords(sent({ controlOwner: "polyphonic", state }), {
+        now: NOW,
+      });
+    assert.equal(wantsALook(ownRun("interrupted")), true);
+    assert.equal(wantsALook(ownRun("stopped")), false);
+    // The rule is the tone's, whatever the stage says.
+    for (const tone of ["unsure", "failed"])
+      assert.equal(wantsALook({ stage: "working", tone }), true, tone);
+    for (const tone of ["calm", "asks", "done"])
+      assert.equal(wantsALook({ stage: "not_confirmed", tone }), false, tone);
   });
 });
 
@@ -384,7 +414,41 @@ describe("followedRank", () => {
       at({ nativeProgress: { step: "finished", at: AT } }),
       at({ nativeProgress: { step: "interrupted", at: AT } }),
     ].map(followedRank);
-    assert.deepEqual(ranks, [0, 1, 1, 2, 3, 3, 3, 4, 4]);
+    // Stopped is a ring: it sorts with errors (WP-80b, Decided 7).
+    assert.deepEqual(ranks, [0, 1, 1, 2, 3, 3, 3, 4, 1]);
+  });
+  it("Stopped, no news and can't follow it rank above working", () => {
+    const at = (overrides) => followedMessageWords(sent(overrides), NOW);
+    const working = followedRank(
+      at({ nativeProgress: { step: "working", at: AT } }),
+    );
+    const rings = [
+      at({ nativeProgress: { step: "interrupted", at: AT } }),
+      at({
+        nativeFollowEnded: "stopped_after_a_day",
+        nativeProgress: { step: "working", at: AT },
+      }),
+      at({
+        nativeFollowEnded: "lost_track",
+        nativeProgress: { step: "working", at: AT },
+      }),
+      runtimeTaskWords(
+        sent({ controlOwner: "polyphonic", state: "interrupted" }),
+        { now: NOW },
+      ),
+    ];
+    for (const words of rings) {
+      assert.equal(followedRank(words), 1, words.tag);
+      assert.ok(followedRank(words) < working, words.tag);
+    }
+  });
+  it("a stop the person made here ranks with the rest", () => {
+    const stopped = runtimeTaskWords(
+      sent({ controlOwner: "polyphonic", state: "stopped" }),
+      { now: NOW },
+    );
+    assert.equal(stopped.tone, "calm");
+    assert.equal(followedRank(stopped), 4);
   });
 });
 
@@ -555,7 +619,7 @@ describe("saysWordAtRest: the rail's rule", () => {
     assert.equal(saysWordAtRest(finished(day(-1)), NOW), false);
     // A message still on its way is live news: Delivered says its word.
     assert.equal(saysWordAtRest(followedMessageWords(sent(), NOW), NOW), true);
-    // A run that stopped yesterday rests on its time.
+    // A run the person stopped yesterday rests on its time.
     assert.equal(
       saysWordAtRest(
         runtimeTaskWords(
@@ -584,16 +648,28 @@ describe("saysWordAtRest: the rail's rule", () => {
       ),
       true,
     );
-    // Stopped yesterday does not want a look: it rests on its time.
-    assert.equal(
-      saysWordAtRest(
-        followedMessageWords(
-          sent({ nativeProgress: { step: "interrupted", at: day(-1) } }),
-          NOW,
-        ),
+    // Stopped, no news and can't follow it want a look too: never a bare
+    // time (WP-80b, Decided 7).
+    for (const words of [
+      followedMessageWords(
+        sent({ nativeProgress: { step: "interrupted", at: day(-1) } }),
         NOW,
       ),
-      false,
-    );
+      followedMessageWords(
+        sent({
+          nativeFollowEnded: "stopped_after_a_day",
+          nativeProgress: { step: "working", at: day(-1) },
+        }),
+        NOW,
+      ),
+      followedMessageWords(
+        sent({
+          nativeFollowEnded: "lost_track",
+          nativeProgress: { step: "working", at: day(-1) },
+        }),
+        NOW,
+      ),
+    ])
+      assert.equal(saysWordAtRest(words, NOW), true, words.tag);
   });
 });

@@ -334,7 +334,8 @@ export function runtimeTaskWords(
     case "succeeded":
       return finishedWords(Date.parse(task.completedAt ?? task.updatedAt), now);
     case "stopped":
-      return words("stopped", "Stopped", "unsure", { endedAt: ended });
+      // A stop the person made here is at rest, not a ring (WP-80b).
+      return words("stopped", "Stopped", "calm", { endedAt: ended });
     case "interrupted":
       return words("interrupted", "Stopped when the app closed", "unsure", {
         short: "Stopped",
@@ -401,14 +402,15 @@ export function needsYouCount(count: number): string {
 }
 
 /**
- * What wants a look: a send or a session that went wrong, or a send not
- * known to have arrived. One definition, read by the stack's order and by
- * the rail, which keeps such a message until it is dismissed.
+ * What wants a look: every tag with a ring or a filled dot (WP-80b, Decided
+ * 7). An ending nobody here chose or can vouch for: an error, a message not
+ * delivered or not known to have arrived, a followed session that stopped,
+ * no news for a day, can't follow it, a run cut off when the app closed. One
+ * definition, read by the stack's order, the rail (which keeps such a row,
+ * with its word, until it is dismissed or its day is over) and the notices.
  */
-export function wantsALook(
-  words: Pick<FollowedWords, "stage" | "tone">,
-): boolean {
-  return words.tone === "failed" || words.stage === "not_confirmed";
+export function wantsALook(words: Pick<FollowedWords, "tone">): boolean {
+  return words.tone === "failed" || words.tone === "unsure";
 }
 
 /** The order a stack sorts its rows in, lower first: what needs the person,

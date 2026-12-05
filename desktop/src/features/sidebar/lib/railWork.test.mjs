@@ -122,14 +122,40 @@ test("a followed message that wants a look stays until dismissed or its day is o
     assert.equal(runtimeTaskRailVisible(send, true, now), true, state);
     assert.equal(runtimeTaskRailVisible(send, false, now), false, state);
   }
-  // Stopped does not want a look: it leaves as before.
+  // A followed session that stopped is a ring (WP-80b, Decided 7): kept
+  // like an error, until dismissed or its day is over.
+  const stopped = (at) => ({
+    state: "awaiting_native",
+    controlOwner: "native_app",
+    nativeProgress: { step: "interrupted", at },
+  });
+  assert.equal(runtimeTaskRailVisible(stopped(today), true, now), true);
+  assert.equal(runtimeTaskRailVisible(stopped(today), false, now), false);
+  assert.equal(runtimeTaskRailVisible(stopped(yesterday), true, now), false);
+  // No news for a day, and can't follow it: no ending time, so until
+  // dismissed, whatever the day.
+  for (const nativeFollowEnded of ["stopped_after_a_day", "lost_track"]) {
+    const quiet = {
+      state: "awaiting_native",
+      controlOwner: "native_app",
+      nativeFollowEnded,
+      nativeProgress: { step: "working", at: yesterday },
+    };
+    assert.equal(
+      runtimeTaskRailVisible(quiet, true, now),
+      true,
+      nativeFollowEnded,
+    );
+    assert.equal(
+      runtimeTaskRailVisible(quiet, false, now),
+      false,
+      nativeFollowEnded,
+    );
+  }
+  // A stop the person made here is at rest: it leaves the rail as before.
   assert.equal(
     runtimeTaskRailVisible(
-      {
-        state: "awaiting_native",
-        controlOwner: "native_app",
-        nativeProgress: { step: "interrupted", at: today },
-      },
+      { state: "stopped", controlOwner: "polyphonic" },
       true,
       now,
     ),

@@ -232,14 +232,19 @@ export function RuntimeTaskResultReceipt({
           {followed ? (
             <span className="block text-xs">
               {/* The same line every place says (WP-80, Decided 11). */}
-              <FollowedTag testId="receipt-followed-tag" words={followed} />
+              <FollowedTag
+                className="luca-followed-tag--receipt"
+                testId="receipt-followed-tag"
+                words={followed}
+              />
             </span>
           ) : null}
           {/* What was asked, always, quietly: two hand-offs into one session
-           * are told apart by it. */}
+           * are told apart by it. Quieter than the state word above it, in
+           * the faint ink (WP-80b, Decided 9). */}
           {followed && asked ? (
             <span
-              className="block truncate text-xs text-ink-muted"
+              className="block truncate text-xs text-ink-faint"
               data-testid="receipt-asked"
               title={asked}
             >
