@@ -84,23 +84,34 @@ pub(super) fn clean_name(raw: &str) -> Option<String> {
 
 /// Invisible characters a person cannot see but a model reads, or that reorder the text around them.
 /// The one definition: session titles drop them, and a proposal's text or title holding one is
-/// refused. Zero-width joiner and non-joiner are not in it, so emoji and Persian still work.
+/// refused.
+///
+/// Basis: Unicode's Default_Ignorable_Code_Point property (the characters a renderer draws as
+/// nothing), checked against Unicode 16.0.0 (DerivedCoreProperties-16.0.0.txt, and the same table
+/// in regex-syntax's ucd-16.0.0 data). Four are left out because visible text needs them: U+200C
+/// and U+200D (the joiners: Persian, emoji sequences) and U+FE0E and U+FE0F (text and emoji
+/// presentation). U+FFF9..FFFB (interlinear annotation) are kept beyond the property.
 pub(crate) fn is_hidden_format(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
+            | '\u{34f}'
             | '\u{61c}'
-            | '\u{180e}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
             | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
+            | '\u{200e}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0d}'
             | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
-            | '\u{e0100}'..='\u{e01ef}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
 }
 

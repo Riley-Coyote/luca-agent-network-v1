@@ -1313,6 +1313,8 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         "claude" | "claude_code" => "claude_code".to_owned(),
         _ => return Err("Beta runtime tasks support Codex and Claude Code only.".to_owned()),
     };
+    // Must stay above the first write (admission, the pending proposal, the
+    // event): a refused text leaves nothing behind.
     let (prompt, summary) = proposal_texts(
         &arguments.task,
         arguments.summary.as_deref(),
@@ -2685,6 +2687,43 @@ mod tests {
     }
 
     #[test]
+    fn every_default_ignorable_family_is_refused_and_four_are_kept() {
+        let send = RuntimeTaskOperationV1::SendMessage;
+        for (what, hidden) in [
+            ("the combining grapheme joiner", '\u{34f}'),
+            ("a Mongolian variation selector", '\u{180b}'),
+            ("a Khmer inherent vowel", '\u{17b4}'),
+            ("a variation selector other than FE0E and FE0F", '\u{fe00}'),
+            ("a supplementary variation selector", '\u{e0100}'),
+            ("a musical format mark", '\u{1d173}'),
+            ("a shorthand format control", '\u{1bca0}'),
+            ("a Hangul filler", '\u{3164}'),
+            ("a halfwidth Hangul filler", '\u{ffa0}'),
+            ("a reserved ignorable", '\u{fff0}'),
+        ] {
+            let text = format!("Please rerun{hidden} the made-up checks.");
+            assert_eq!(
+                proposal_texts(&text, None, send),
+                Err(HIDDEN_TEXT_REFUSAL.to_owned()),
+                "{what}"
+            );
+        }
+        for (what, kept) in [
+            ("zero-width non-joiner", '\u{200c}'),
+            ("zero-width joiner", '\u{200d}'),
+            ("text presentation", '\u{fe0e}'),
+            ("emoji presentation", '\u{fe0f}'),
+        ] {
+            let text = format!("Done \u{2705}{kept} for now.");
+            assert_eq!(
+                proposal_texts(&text, None, send).map(|(prompt, _)| prompt),
+                Ok(text.clone()),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
     fn a_given_title_with_an_invisible_character_is_refused() {
         let new_task = RuntimeTaskOperationV1::NewTask;
         for hidden in ['\u{202e}', '\u{200b}'] {
@@ -2715,6 +2754,12 @@ mod tests {
         assert_eq!(card.as_deref(), Some(prompt.as_str()));
         let sent = outgoing_text(send, card, "something else".into(), None).unwrap();
         assert_eq!(sent.as_bytes(), prompt.as_bytes());
+        // The start path bounds the text again; on stored text that changes
+        // nothing.
+        assert_eq!(
+            bounded_text(&sent, 64 * 1024, "task prompt").unwrap(),
+            prompt
+        );
         // A new task's stored prompt is the same one text.
         let (task, _) = proposal_texts(
             "Build it.\r\nTest it.",

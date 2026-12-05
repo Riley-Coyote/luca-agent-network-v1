@@ -228,9 +228,16 @@ fn a_name_drops_characters_a_person_cannot_see() {
         clean_name("\u{3164} \u{115f}\u{1160} \u{ffa0}\u{2800}"),
         None
     );
+    // A Hangul filler is default-ignorable: it leaves a name that has
+    // other letters, and the name stays.
     assert_eq!(
         clean_name("\u{2800} braille \u{3164}").as_deref(),
-        Some("\u{2800} braille \u{3164}")
+        Some("\u{2800} braille")
+    );
+    // A variation selector that picks an emoji stays; the others leave.
+    assert_eq!(
+        clean_name("Ship it \u{2705}\u{fe0f}\u{fe0e}\u{fe00}\u{34f}").as_deref(),
+        Some("Ship it \u{2705}\u{fe0f}\u{fe0e}")
     );
     // A folder's name for Luca is cleaned the same way.
     assert_eq!(
