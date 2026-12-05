@@ -3,8 +3,9 @@
  * (the notebook, the rooms' words, the pictures, The mind's frame, drafts
  * made of the mind's words) is kept while the window is hidden, for two
  * minutes, and let go after. Coming back inside the two minutes redoes
- * nothing. Pure: the window, the time and the timers are handed in, so the
- * unit tests drive it.
+ * nothing. Made while the window is hidden, it holds nothing until the
+ * window is shown. Pure: the window, the time and the timers are handed in,
+ * so the unit tests drive it.
  */
 
 /** How long the window may be hidden before the place lets go: the same
@@ -48,7 +49,10 @@ export function placeClock(
   limit = LET_GO_AFTER_MS,
 ): PlaceClock {
   let next = 1;
-  let held: Hold = { visible: world.visible(), hold: next++ };
+  // Made while hidden, nothing is held yet: the first holding begins when
+  // the window is shown, so nothing of a mind is read before anyone can see.
+  const born = world.visible();
+  let held: Hold = { visible: born, hold: born ? next++ : null };
   let hiddenAt: number | null = held.visible ? null : world.now();
   let timer: Timer | null = null;
   const heard = new Set<() => void>();

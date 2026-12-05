@@ -6,7 +6,8 @@
 //! note, leave one, correct a memory, let one go, mark notes read, set the
 //! quiet hours, and keep the shared notebook (`wire::Write`). A newer Mnemos
 //! also gives the whole notebook (`summary`, `notebook`), and the pictures
-//! it lists (`mnemos_place_picture`).
+//! it lists (`mnemos_place_picture`). The place sends the page one event
+//! only, empty, when two hidden minutes are up (`HIDDEN_LIMIT_EVENT`).
 mod grant;
 mod own_page;
 mod session;
@@ -22,7 +23,7 @@ pub use own_page::*;
 use serde::Serialize;
 use session::{place, Fail, MindKey, Spawn};
 use std::{path::Path, time::Duration};
-use tauri::{AppHandle, Manager, Window};
+use tauri::{AppHandle, Emitter, Manager, Window};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 pub use wire::{Reply, Request, Write, Written};
 
@@ -32,8 +33,16 @@ const SEARCH_LIMIT: Duration = Duration::from_secs(25);
 const READ_LIMIT: Duration = Duration::from_secs(12);
 /// How long a write may take: a correction waits for the meaning model.
 const WRITE_LIMIT: Duration = Duration::from_secs(30);
-/// How long the window may stay hidden before the process ends.
+/// How long the window may stay hidden before the process ends. The page
+/// lets go after the same two minutes (`placeClock.ts` `LET_GO_AFTER_MS`):
+/// keep the two equal.
 const HIDDEN_LIMIT: Duration = Duration::from_secs(120);
+/// The place's one event, and its first: sent to the main window once the
+/// window has been hidden `HIDDEN_LIMIT` and the process has ended, so the
+/// page lets go on this timer too, which runs even when a hidden page's own
+/// are slowed. It carries nothing at all (not the mind, not a count): all it
+/// can do is make the page let go, so a stray or repeated one is harmless.
+const HIDDEN_LIMIT_EVENT: &str = "mnemos-place://hidden-limit";
 const UNAVAILABLE: &str = "view_unavailable";
 
 /// A resident that remembers with a mind.
@@ -205,6 +214,9 @@ pub async fn open_mnemos_mind(
         )
         .await
         .map_err(|fail| fail.code().to_owned())?;
+    // Opened while the window is hidden (a read the limit had ended, say):
+    // the two minutes start again from here.
+    place().opened(HIDDEN_LIMIT, tell_page(app));
     Ok(true)
 }
 
@@ -328,12 +340,27 @@ pub async fn close_mnemos_place(window: Window) -> Result<(), String> {
     Ok(())
 }
 
-/// The window was shown or hidden. Hidden two minutes, the process ends.
+/// The window was shown or hidden. Hidden two minutes, the process ends and
+/// the page is told, with nothing in the telling.
 #[tauri::command]
-pub async fn mnemos_place_shown(window: Window, visible: bool) -> Result<(), String> {
+pub async fn mnemos_place_shown(
+    window: Window,
+    app: AppHandle,
+    visible: bool,
+) -> Result<(), String> {
     main_window(&window)?;
-    place().shown(visible, HIDDEN_LIMIT);
+    place().shown(visible, HIDDEN_LIMIT, tell_page(app));
     Ok(())
+}
+
+/// Tells the main window the hidden limit came, with nothing in the telling.
+/// If the place was left while hidden, the timer still runs: it ends nothing
+/// new, and the word reaches no listener (the page stopped listening when it
+/// left); a mounted place could only let go.
+fn tell_page(app: AppHandle) -> impl FnOnce() + Send + 'static {
+    move || {
+        let _ = app.emit_to("main", HIDDEN_LIMIT_EVENT, ());
+    }
 }
 
 /// The app is exiting: the process ends now.

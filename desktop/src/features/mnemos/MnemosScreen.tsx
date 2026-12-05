@@ -400,7 +400,9 @@ function useRoomCounts(book: Book, reader: Reader, mind: string, on: boolean) {
     };
   }, [book, mind, on]);
   React.useEffect(() => {
-    if (reader.kind !== "ready") return;
+    // One switch for both kinds of count: nothing is counted until the
+    // first holding (an older engine's only), and again with each new one.
+    if (!on || reader.kind !== "ready") return;
     let current = true;
     reader.counts().then(
       (counts) => {
@@ -417,7 +419,7 @@ function useRoomCounts(book: Book, reader: Reader, mind: string, on: boolean) {
     return () => {
       current = false;
     };
-  }, [mind, reader]);
+  }, [mind, on, reader]);
 }
 
 /** The card's one line for a mind not open, by why. */
