@@ -30,6 +30,14 @@ function installDOMShim() {
       this.nodeType = 9;
       this.defaultView = globalThis;
       this.visibilityState = "visible";
+      this.heard = new Map();
+    }
+    addEventListener(type, listener) {
+      if (!this.heard.has(type)) this.heard.set(type, new Set());
+      this.heard.get(type).add(listener);
+    }
+    removeEventListener(type, listener) {
+      this.heard.get(type)?.delete(listener);
     }
     createElement(tagName) {
       return new Node(tagName);
@@ -107,6 +115,13 @@ function nativeSide() {
     return null;
   });
   return side;
+}
+
+/** The window goes off screen or comes back, as the webview reports it. */
+function setShown(shown) {
+  document.visibilityState = shown ? "visible" : "hidden";
+  for (const listener of [...(document.heard.get("visibilitychange") ?? [])])
+    listener();
 }
 
 async function settle() {
@@ -190,12 +205,16 @@ test("the place's clock: the limit lets go while hidden; a second word changes n
     holds.push(usePlaceClock());
     return null;
   }
-  document.visibilityState = "hidden";
   const root = await mount(React.createElement(Clock));
   assert.equal(side.listening.length, 1);
+  assert.deepEqual(holds.at(-1), { visible: true, hold: 1 });
+  // Shown, the word cannot take away what is on screen.
+  const shownBefore = holds.length;
+  await act(async () => side.limit());
+  assert.equal(holds.length, shownBefore);
+  await act(async () => setShown(false));
+  assert.deepEqual(holds.at(-1), { visible: false, hold: 1 });
   const before = holds.length;
-  assert.equal(holds.at(-1).hold, 1);
-  assert.equal(holds.at(-1).visible, false);
   await act(async () => side.limit());
   assert.deepEqual(holds.at(-1), { visible: false, hold: null });
   assert.equal(holds.length, before + 1, "let go once");
@@ -206,21 +225,25 @@ test("the place's clock: the limit lets go while hidden; a second word changes n
     await settle();
   });
   assert.deepEqual(side.listening, []);
+});
 
-  // Shown, the word cannot take away what is on screen.
-  document.visibilityState = "visible";
-  const shownHolds = [];
-  function ShownClock() {
-    shownHolds.push(usePlaceClock());
+test("the place's clock made while hidden holds nothing until shown; the word changes nothing", async () => {
+  const side = nativeSide();
+  const holds = [];
+  function Clock() {
+    holds.push(usePlaceClock());
     return null;
   }
-  const shownRoot = await mount(React.createElement(ShownClock));
-  const shownBefore = shownHolds.length;
+  document.visibilityState = "hidden";
+  const root = await mount(React.createElement(Clock));
+  assert.deepEqual(holds.at(-1), { visible: false, hold: null });
+  const before = holds.length;
   await act(async () => side.limit());
-  assert.equal(shownHolds.length, shownBefore);
-  assert.deepEqual(shownHolds.at(-1), { visible: true, hold: 1 });
+  assert.equal(holds.length, before);
+  await act(async () => setShown(true));
+  assert.deepEqual(holds.at(-1), { visible: true, hold: 1 });
   await act(async () => {
-    shownRoot.unmount();
+    root.unmount();
     await settle();
   });
 });

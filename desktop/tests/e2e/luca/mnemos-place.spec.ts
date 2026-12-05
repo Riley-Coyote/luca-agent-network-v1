@@ -3091,6 +3091,79 @@ test("(85b) a write the hidden limit ended is not opened again or sent again whi
   expect(consoleClean(errors)).toEqual([]);
 });
 
+/** The window is hidden before the app starts: the place mounts unseen. */
+async function bornHidden(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+  });
+}
+
+/** What the place asked of the app, by command, in order. */
+async function commandsOf(page: Page) {
+  return (await probeOf(page)).calls.map((c) => c.cmd);
+}
+
+/** The commands that read a mind's words, counts or pictures (the old
+ *  reader's `read_mnemos_view` among them). `mnemos_view_status` is not
+ *  one: it reads the link record and whether the reader is on this Mac,
+ *  nothing of the mind, so it may go out while hidden. */
+const READS = [
+  "read_mnemos_place",
+  "write_mnemos_place",
+  "mnemos_place_picture",
+  "mnemos_place_item",
+  "read_mnemos_view",
+];
+
+for (const newer of [false, true])
+  test(`(85b) mounted while the window is hidden, nothing of the mind is read until it is shown (${newer ? "newer" : "older"} Mnemos)`, async ({
+    page,
+  }) => {
+    await bornHidden(page);
+    const errors = await boot(page, {
+      hash: newer
+        ? "/mnemos?mind=kestrel&room=memories"
+        : "/mnemos?room=memories",
+      newer,
+    });
+    await expect(card(page)).toBeAttached();
+    await expect
+      .poll(async () => (await commandsOf(page)).includes("open_mnemos_mind"))
+      .toBe(true);
+    // Time enough for anything that would read to have asked.
+    await page.waitForTimeout(1500);
+    const hidden = await commandsOf(page);
+    measure(`85b_born_hidden_${newer ? "newer" : "older"}`, { hidden });
+    expect(hidden.filter((cmd) => READS.includes(cmd))).toEqual([]);
+    await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
+    await expect(page.getByTestId("mnemos-memory-opened")).toHaveCount(0);
+
+    // Shown: the room is read and shows, with its count.
+    await setVisible(page, true);
+    await expect(
+      page.getByTestId("mnemos-memories-list").locator("li").first(),
+    ).toBeVisible();
+    for (const row of ["memories", "beliefs", "carrying"])
+      await expect(rail(page).getByTestId(`place-row-${row}`)).toContainText(
+        /\d/,
+      );
+    expect(
+      (await commandsOf(page)).filter((cmd) => cmd === "read_mnemos_place")
+        .length,
+    ).toBeGreaterThan(0);
+    // Nothing left over from the time unseen.
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("mnemos-line")).toHaveCount(0);
+    await expect(card(page).locator('[aria-busy="true"]')).toHaveCount(0);
+    await page.screenshot({
+      path: test.info().outputPath("85b-born-hidden-shown.png"),
+    });
+    expect(consoleClean(errors)).toEqual([]);
+  });
+
 /* ── WP-48, Part 2: the reading sections on the newer Mnemos ───────── */
 
 /** The writes the place sent Kestrel's engine. */
