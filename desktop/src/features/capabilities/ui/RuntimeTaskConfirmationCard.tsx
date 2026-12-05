@@ -12,6 +12,7 @@ import { getResidentCapabilitySettings } from "@/shared/api/residentCapabilities
 import { PlaceQuietButton } from "@/app/shell/placeRails/PlaceAskRow";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 import { Button } from "@/shared/ui/button";
+import { sessionShownName } from "../lib/runtimeTaskHandoff";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
@@ -91,6 +92,11 @@ export function RuntimeTaskConfirmationCard({
   const shellFrame = useShellFrameEnabled();
   const apiDisclosureId = React.useId();
   const existingSession = isExistingRuntimeTask(draft.operation);
+  // An untitled session reads as its folder, never the made-up label.
+  const targetName = sessionShownName(
+    draft.targetLabel,
+    draft.targetWorkingFolder,
+  );
   // Whoever asked for this card, by name; "them" when no name is in hand.
   const asker = draft.residentName.trim() || "them";
   const operationLabel =
@@ -403,9 +409,9 @@ export function RuntimeTaskConfirmationCard({
           askedByYou ? "mt-3" : "mt-3 rounded-xl bg-background/70 px-3 py-2.5"
         }
       >
-        {existingSession && draft.targetLabel ? (
+        {existingSession && targetName ? (
           <p className="line-clamp-2 text-sm font-medium text-ink">
-            {draft.targetLabel}
+            {targetName}
           </p>
         ) : null}
         <p className="line-clamp-2 text-sm font-medium text-ink">

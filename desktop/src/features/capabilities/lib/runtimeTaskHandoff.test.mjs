@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  HANDOFF_STAGE_BY_STATE,
-  HANDOFF_STAGE_ROWS,
   handoffAccessibleNames,
   handoffAnnouncement,
   handoffRevision,
@@ -11,6 +9,7 @@ import {
   handoffStillDismissed,
   handoffSessionName,
   ownerWroteSince,
+  sessionShownName,
   visibleHandoffRows,
 } from "./runtimeTaskHandoff.ts";
 
@@ -63,9 +62,9 @@ describe("the hand-off row table", () => {
     });
   });
 
-  it("maps a failed send to Not delivered, with Retry only when the app says it can retry", () => {
-    assert.equal(HANDOFF_STAGE_BY_STATE.failed, "not_delivered");
-    assert.equal(HANDOFF_STAGE_ROWS.not_delivered?.word, "Not delivered");
+  it("maps a failed send to Not delivered, with Try again only when the app says it can retry", () => {
+    assert.equal(handoffRow(task({ state: "failed" }))?.stage, "not_delivered");
+    assert.equal(handoffRow(task({ state: "failed" }))?.word, "Not delivered");
     assert.equal(handoffRow(task({ state: "failed" }))?.canRetry, false);
     assert.equal(
       handoffRow(task({ state: "failed", canRetry: true }))?.canRetry,
@@ -77,14 +76,59 @@ describe("the hand-off row table", () => {
     );
   });
 
-  it("keeps named places for later stages that nothing produces yet", () => {
-    for (const stage of ["picked_up", "working", "finished", "needs_you"]) {
-      assert.ok(stage in HANDOFF_STAGE_ROWS);
-      assert.equal(HANDOFF_STAGE_ROWS[stage], null);
-    }
-    const produced = new Set(Object.values(HANDOFF_STAGE_BY_STATE));
-    for (const stage of ["picked_up", "working", "finished", "needs_you"])
-      assert.equal(produced.has(stage), false);
+  it("says each proven step in the mapping's words (WP-80)", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const step = (name, extra = {}) =>
+      handoffRow(
+        task({
+          state: "awaiting_native",
+          nativeProgress: { step: name, at, ...extra },
+        }),
+      );
+    assert.equal(step("picked_up")?.word, "Picked up");
+    assert.equal(step("working")?.word, "Working");
+    assert.equal(step("working")?.alive, true);
+    assert.equal(
+      step("needs_you", { needsYouKind: "permission" })?.word,
+      "Needs your OK",
+    );
+    assert.equal(
+      step("needs_you", { needsYouKind: "permission" })?.tone,
+      "asks",
+    );
+    assert.match(step("finished")?.word ?? "", /^Finished · /);
+    assert.equal(step("finished")?.tone, "done");
+    assert.equal(step("interrupted")?.word, "Stopped in Claude Code");
+    assert.equal(step("failed")?.word, "Hit an error in Claude Code");
+  });
+
+  it("keeps an ending until it is dismissed, and never closes a live row", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const finished = task({
+      state: "awaiting_native",
+      nativeProgress: { step: "finished", at },
+    });
+    const later = Math.floor(Date.now() / 1000) + 60;
+    assert.equal(handoffRow(finished)?.dismissable, true);
+    assert.equal(handoffRow(finished)?.leavesOnNextMessage, false);
+    assert.equal(
+      visibleHandoffRows([finished], {
+        ...visibleOptions,
+        latestOwnerMessageSeconds: later,
+        currentProblem: () => false,
+      }).length,
+      1,
+    );
+    for (const name of ["working", "needs_you"])
+      assert.equal(
+        handoffRow(
+          task({
+            state: "awaiting_native",
+            nativeProgress: { step: name, at },
+          }),
+        )?.dismissable,
+        false,
+      );
   });
 
   it("draws no row for the run states and none for Polyphonic's own work", () => {
@@ -127,11 +171,15 @@ describe("the hand-off row table", () => {
       interrupted: "unsure",
       failed: "failed",
     });
-    // Only the three tones there are; a problem is never calm.
-    for (const row of Object.values(HANDOFF_STAGE_ROWS)) {
-      if (!row) continue;
-      assert.ok(["calm", "unsure", "failed"].includes(row.tone), row.word);
-      assert.equal(row.problem, row.tone !== "calm", row.word);
+    // Before a step is proven, a problem is never calm.
+    for (const state of [
+      "queued",
+      "awaiting_native",
+      "interrupted",
+      "failed",
+    ]) {
+      const row = handoffRow(task({ state }));
+      assert.equal(row?.problem, row?.tone !== "calm", row?.word);
     }
   });
 
@@ -230,17 +278,47 @@ describe("which hand-off rows the conversation shows", () => {
     );
   });
 
-  it("lists rows oldest first, so a row never moves", () => {
+  it("lists what needs you first, then work, then the rest oldest first", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
     const rows = visibleHandoffRows(
       [
         task({ taskId: "second", startedAt: "2026-12-04T12:05:00.000Z" }),
         task({ taskId: "first", startedAt: "2026-12-04T12:01:00.000Z" }),
+        task({
+          taskId: "working",
+          state: "awaiting_native",
+          startedAt: "2026-12-04T12:00:00.000Z",
+          nativeProgress: { step: "working", at },
+        }),
+        task({
+          taskId: "asks",
+          state: "awaiting_native",
+          startedAt: "2026-12-04T12:09:00.000Z",
+          nativeProgress: { step: "needs_you", needsYouKind: "question", at },
+        }),
       ],
       visibleOptions,
     );
     assert.deepEqual(
       rows.map((row) => row.taskId),
-      ["first", "second"],
+      ["asks", "working", "first", "second"],
+    );
+  });
+
+  it("brings a dismissed row back when its session starts needing you", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const delivered = task({ state: "awaiting_native" });
+    const asking = task({
+      state: "awaiting_native",
+      nativeProgress: { step: "needs_you", needsYouKind: "permission", at },
+    });
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(asking),
+        handoffRevision(delivered),
+        handoffRevision(asking),
+      ),
+      false,
     );
   });
 
@@ -379,5 +457,19 @@ describe("which hand-off rows the conversation shows", () => {
     assert.deepEqual(Object.fromEntries(handoffAccessibleNames([rows[0]])), {
       a: "Claude Code",
     });
+  });
+});
+
+describe("the name a person reads for a session", () => {
+  it("is its real name, else its folder, never the made-up label", () => {
+    assert.equal(
+      sessionShownName("Release notes", "/synthetic/project"),
+      "Release notes",
+    );
+    assert.equal(
+      sessionShownName("Claude Code session 1a2b3c4d", "/synthetic/project/"),
+      "project",
+    );
+    assert.equal(sessionShownName("Codex session 0a1b2c3d", null), null);
   });
 });

@@ -1,6 +1,11 @@
 import * as React from "react";
 
 import { useSideConversations } from "@/features/exchange/useSideConversations";
+import {
+  needsYouWords,
+  taskNeedsYou,
+} from "@/features/capabilities/lib/followedWords";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import { useAgentInbox } from "@/features/exchange/useAgentInbox";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useIdentityQuery } from "@/shared/api/hooks";
@@ -35,6 +40,7 @@ export type RailWork = {
 
 export function useRailWork(): RailWork {
   const side = useSideConversations();
+  const openCards = useOpenCards();
   const inbox = useAgentInbox();
   const { activeCommunity, reinitKey } = useCommunities();
   const ownerPubkey = useIdentityQuery().data?.pubkey?.toLowerCase();
@@ -97,7 +103,20 @@ export function useRailWork(): RailWork {
           { ...scope, correspondenceIds, authorizedTaskIds },
         )
       : new Map<string, RailSideRow[]>();
-    const byApp = appTaskRows(side.items);
+    // A task Polyphonic runs that an open request in its conversation holds
+    // says so, as every other place does (needs-you wins over Working).
+    const byApp = appTaskRows(
+      side.items.map((item) => {
+        if (
+          item.kind !== "task" ||
+          item.sessionName !== null ||
+          (item.state !== "queued" && item.state !== "active")
+        )
+          return item;
+        const needs = taskNeedsYou(item, openCards);
+        return needs ? { ...item, words: needsYouWords(needs) } : item;
+      }),
+    );
     const owner = new Map<string, string>();
     for (const [key, rows] of byAgent)
       for (const row of rows)
@@ -113,5 +132,12 @@ export function useRailWork(): RailWork {
       homeName: (rowId: string) => owner.get(rowId) ?? null,
       rows: [...byAgent.values(), ...byApp.values()].flat(),
     };
-  }, [side.items, side.nameOf, side.roomOf, authorizedPages, ownerPubkey]);
+  }, [
+    side.items,
+    side.nameOf,
+    side.roomOf,
+    authorizedPages,
+    ownerPubkey,
+    openCards,
+  ]);
 }

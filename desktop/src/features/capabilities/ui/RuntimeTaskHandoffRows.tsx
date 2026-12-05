@@ -12,6 +12,7 @@ import {
 } from "@/shared/api/tauriRuntimeTasks";
 import type { RelayEvent } from "@/shared/api/types";
 import { HarnessLogo } from "@/shared/ui/HarnessLogo";
+import { FollowedTag } from "./FollowedTag";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import {
   type HandoffRow,
@@ -219,7 +220,8 @@ export function useRuntimeTaskHandoffRows({
   return { dismiss, rows };
 }
 
-/** One hand-off, drawn as the panel's other rows are: mark, label, word. */
+/** One hand-off, drawn as the panel's other rows are: mark, label, the
+ *  mapping's tag (WP-80), its actions on the row's one right edge. */
 export function RuntimeTaskHandoffLine({
   name,
   onDismiss,
@@ -253,9 +255,10 @@ export function RuntimeTaskHandoffLine({
           <span className="luca-activity-item__label" title={row.label}>
             {row.shown}
           </span>
-          <span className="luca-activity-item__label luca-handoff-item__word">
-            {row.word}
-          </span>
+          <FollowedTag
+            className="luca-activity-item__label luca-handoff-item__word"
+            words={row.words}
+          />
         </span>
         {/* Holds its width when it is empty, so the word never moves when
          * Dismiss appears. */}

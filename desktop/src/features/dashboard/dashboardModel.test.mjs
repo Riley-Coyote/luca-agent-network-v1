@@ -33,11 +33,32 @@ describe("Home evidence and context", () => {
   });
   it("never reports external delivery as working or complete", () => {
     assert.equal(dashboardTaskActive({ state: "awaiting_native" }), false);
+    const at = "2026-12-04T12:00:00.000Z";
     assert.equal(
-      dashboardTaskWord({ state: "awaiting_native" }),
-      "Sent to native app",
+      dashboardTaskWord({
+        state: "awaiting_native",
+        controlOwner: "native_app",
+        runtimeFamily: "claude_code",
+        updatedAt: at,
+      }),
+      "Delivered",
     );
-    assert.equal(dashboardTaskWord({ state: "succeeded" }), "Done");
+    assert.equal(
+      dashboardTaskWord({
+        state: "succeeded",
+        runtimeFamily: "claude_code",
+        completedAt: at,
+        updatedAt: at,
+      }),
+      "Finished",
+    );
+    assert.equal(
+      dashboardTaskWord(
+        { state: "active", runtimeFamily: "claude_code", updatedAt: at },
+        "permission",
+      ),
+      "Needs your OK",
+    );
   });
   it("prioritizes real asks, then current work, then an honest empty state", () => {
     assert.equal(dashboardSummary([], 1), "One thing needs you.");

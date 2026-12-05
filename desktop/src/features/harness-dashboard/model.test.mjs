@@ -119,17 +119,39 @@ describe("harness workspace projection", () => {
     assert.equal(live.word, "Open now");
   });
 
-  it("says Needs you for a running task held on the person's approval (WP-74)", () => {
+  it("says what a running task held on the person waits on (WP-74, WP-80)", () => {
     const [waiting] = projectHarnessRows(
       "claude_code",
       null,
       [task()],
-      () => true,
+      () => "permission",
     );
-    assert.equal(waiting.word, "Needs you");
+    assert.equal(waiting.word, "Needs your OK");
     assert.equal(waiting.state, "waiting");
+    const [asked] = projectHarnessRows(
+      "claude_code",
+      null,
+      [task()],
+      () => "question",
+    );
+    assert.equal(asked.word, "Has a question");
     const [running] = projectHarnessRows("claude_code", null, [task()]);
-    assert.equal(running.word, "Working…");
+    assert.equal(running.word, "Working");
+  });
+
+  it("says a listed session's own activity, needs-you first (WP-80)", () => {
+    const word = (activity, needsYouKind, tasks = []) =>
+      projectHarnessRows(
+        "claude_code",
+        catalogue([session({ liveState: "live", activity, needsYouKind })]),
+        tasks,
+      )[0].word;
+    assert.equal(word("working"), "Working");
+    assert.equal(word("needs_you", "permission"), "Needs your OK");
+    assert.equal(word("needs_you", "question"), "Has a question");
+    assert.equal(word("needs_you", "other"), "Needs you");
+    // Idle prints nothing of its own: the group word stays.
+    assert.equal(word("idle"), "Open now");
   });
 
   it("names a row by its real title, else by its folder, never a made-up name (WP-74)", () => {
@@ -233,11 +255,8 @@ describe("harness workspace projection", () => {
 
   it("draws the live line only for a task Polyphonic runs (WP-74)", () => {
     const now = new Date(2026, 11, 4, 15, 30);
-    assert.equal(harnessTaskLine(task(), now), "Working…");
-    assert.equal(
-      harnessTaskLine(task({ state: "stopping" }), now),
-      "Stopping…",
-    );
+    assert.equal(harnessTaskLine(task(), now), "Working");
+    assert.equal(harnessTaskLine(task({ state: "stopping" }), now), "Stopping");
     assert.equal(
       harnessTaskLine(
         task({
@@ -246,23 +265,26 @@ describe("harness workspace projection", () => {
         }),
         now,
       ),
-      "Finished 3:12 pm",
+      "Finished · 3:12 pm",
     );
     assert.equal(harnessTaskLine(task({ state: "stopped" }), now), "Stopped");
     assert.equal(
       harnessTaskLine(task({ state: "interrupted" }), now),
-      "Interrupted",
-    );
-    assert.equal(harnessTaskLine(task({ state: "failed" }), now), "Failed");
-    // Held for the person's approval: never "Working…".
-    assert.equal(harnessTaskLine(task(), now, true), "Needs you");
-    assert.equal(
-      harnessTaskLine(task({ state: "queued" }), now, true),
-      "Needs you",
+      "Stopped when the app closed",
     );
     assert.equal(
-      harnessTaskLine(task({ state: "stopping" }), now, true),
-      "Stopping…",
+      harnessTaskLine(task({ state: "failed" }), now),
+      "Hit an error in Claude Code",
+    );
+    // Held for the person's approval: never "Working".
+    assert.equal(harnessTaskLine(task(), now, "permission"), "Needs your OK");
+    assert.equal(
+      harnessTaskLine(task({ state: "queued" }), now, "permission"),
+      "Needs your OK",
+    );
+    assert.equal(
+      harnessTaskLine(task({ state: "stopping" }), now, "permission"),
+      "Stopping",
     );
     assert.equal(
       harnessTaskLine(
@@ -313,7 +335,7 @@ describe("harness workspace projection", () => {
     );
     assert.equal(rows.length, 1);
     assert.equal(rows[0].task.taskId, "task-a");
-    assert.equal(rows[0].word, "Stopping…");
+    assert.equal(rows[0].word, "Stopping");
   });
 
   it("preserves row and draft identity when dispatch leases rotate", () => {

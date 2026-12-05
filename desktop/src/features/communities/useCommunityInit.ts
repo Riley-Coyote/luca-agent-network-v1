@@ -40,6 +40,7 @@ import { resetMnemosPlace } from "@/features/mnemos/placeStore";
 import { resetHomeAway } from "@/features/dashboard/homeAway";
 import { resetHarnessOpen } from "@/features/harness-dashboard/lastOpen";
 import { resetWaitingOnYouStore } from "@/features/capabilities/waitingOnYouStore";
+import { resetFollowedNeedsYouNotifications } from "@/features/notifications/useFollowedNeedsYouNotifications";
 
 import {
   initFirstCommunity,
@@ -85,6 +86,7 @@ function resetCommunityState(): void {
   resetHomeAway();
   resetHarnessOpen();
   resetWaitingOnYouStore();
+  resetFollowedNeedsYouNotifications();
 }
 
 type CommunityInitResult =

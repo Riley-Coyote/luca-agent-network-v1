@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  NEEDS_YOU_TAGS,
+  followedMessageWords,
+  followedRank,
+  followedTimeLabel,
+  runtimeTaskWords,
+  sessionActivityWords,
+  taskNeedsYou,
+} from "./followedWords.ts";
+
+// A fixed afternoon: made-up times only.
+const NOW = new Date(2026, 11, 4, 16, 0, 0);
+const AT = new Date(2026, 11, 4, 14, 14, 0).getTime();
+
+function sent(overrides = {}) {
+  return {
+    state: "awaiting_native",
+    runtimeFamily: "claude_code",
+    controlOwner: "native_app",
+    completedAt: null,
+    updatedAt: "2026-12-04T12:00:00.000Z",
+    ...overrides,
+  };
+}
+
+const view = (words) =>
+  words && {
+    stage: words.stage,
+    tag: words.tag,
+    tone: words.tone,
+    alive: words.alive,
+  };
+
+describe("followedMessageWords: before a step is proven", () => {
+  const cases = [
+    ["queued", "sending", "Sending…", "calm"],
+    ["awaiting_native", "delivered", "Delivered", "calm"],
+    ["interrupted", "not_confirmed", "Not sure it arrived", "unsure"],
+    ["failed", "not_delivered", "Not delivered", "failed"],
+  ];
+  for (const [state, stage, tag, tone] of cases)
+    it(`${state} says ${tag}`, () => {
+      assert.deepEqual(view(followedMessageWords(sent({ state }), NOW)), {
+        stage,
+        tag,
+        tone,
+        alive: false,
+      });
+    });
+
+  it("only Sending… keeps an ellipsis", () => {
+    for (const [state] of cases) {
+      const words = followedMessageWords(sent({ state }), NOW);
+      assert.equal(words.tag.includes("…"), state === "queued");
+    }
+  });
+
+  it("a run Polyphonic owns is not a followed message", () => {
+    assert.equal(followedMessageWords(sent({ state: "active" }), NOW), null);
+    assert.equal(followedMessageWords(sent({ state: "succeeded" }), NOW), null);
+  });
+});
+
+describe("followedMessageWords: a proven step beats the send", () => {
+  const step = (name, extra = {}) =>
+    sent({ nativeProgress: { step: name, at: AT, ...extra } });
+
+  const cases = [
+    ["picked_up", {}, "picked_up", "Picked up", "calm", false],
+    ["working", {}, "working", "Working", "calm", true],
+    ["finished", {}, "finished", "Finished · 2:14 pm", "done", false],
+    [
+      "interrupted",
+      {},
+      "interrupted",
+      "Stopped in Claude Code",
+      "unsure",
+      false,
+    ],
+    ["failed", {}, "failed", "Hit an error in Claude Code", "failed", false],
+    ["not_delivered", {}, "not_delivered", "Not delivered", "failed", false],
+  ];
+  for (const [name, extra, stage, tag, tone, alive] of cases)
+    it(`${name} says ${tag}`, () => {
+      assert.deepEqual(view(followedMessageWords(step(name, extra), NOW)), {
+        stage,
+        tag,
+        tone,
+        alive,
+      });
+    });
+
+  for (const [kind, tag] of [
+    ["question", "Has a question"],
+    ["permission", "Needs your OK"],
+    ["other", "Needs you"],
+  ])
+    it(`needs you, ${kind}, says ${tag} and asks`, () => {
+      const words = followedMessageWords(
+        step("needs_you", { needsYouKind: kind }),
+        NOW,
+      );
+      assert.equal(words.tag, tag);
+      assert.equal(words.tone, "asks");
+      assert.equal(words.needsYouKind, kind);
+    });
+
+  it("needs you with no kind says Needs you", () => {
+    assert.equal(followedMessageWords(step("needs_you"), NOW).tag, "Needs you");
+  });
+
+  it("the step wins even when the send itself failed", () => {
+    assert.equal(
+      followedMessageWords(
+        sent({ state: "failed", nativeProgress: { step: "working", at: AT } }),
+        NOW,
+      ).tag,
+      "Working",
+    );
+  });
+
+  it("names Codex where Codex is the app", () => {
+    assert.equal(
+      followedMessageWords(
+        sent({
+          runtimeFamily: "codex",
+          nativeProgress: { step: "failed", at: AT },
+        }),
+        NOW,
+      ).tag,
+      "Hit an error in Codex",
+    );
+  });
+
+  it("an ending's time follows the app page's row time", () => {
+    const yesterday = new Date(2026, 11, 3, 9, 5).getTime();
+    assert.equal(
+      followedMessageWords(step("finished", { at: yesterday }), NOW).tag,
+      "Finished · Yesterday",
+    );
+    assert.equal(
+      followedMessageWords(step("finished", { at: yesterday }), NOW).word,
+      "Finished",
+    );
+    const earlier = new Date(2026, 10, 3, 9, 5).getTime();
+    assert.equal(followedTimeLabel(earlier, NOW), "Nov 3");
+    assert.equal(followedTimeLabel(0, NOW), "");
+  });
+});
+
+describe("followedMessageWords: a follow that ended", () => {
+  it("could never be followed says so after Delivered", () => {
+    const words = followedMessageWords(
+      sent({ nativeFollowEnded: "could_never_be_followed" }),
+      NOW,
+    );
+    assert.equal(words.tag, "Delivered · can't follow it from here");
+    assert.equal(words.tone, "calm");
+  });
+
+  it("stopped after a day keeps the last tag and is unsure", () => {
+    const words = followedMessageWords(
+      sent({
+        nativeFollowEnded: "stopped_after_a_day",
+        nativeProgress: {
+          step: "needs_you",
+          needsYouKind: "permission",
+          at: AT,
+        },
+      }),
+      NOW,
+    );
+    assert.equal(words.tag, "Needs your OK · no news for a day");
+    assert.equal(words.tone, "unsure");
+    assert.equal(words.alive, false);
+  });
+
+  it("stopped after a day with no step says Delivered", () => {
+    assert.equal(
+      followedMessageWords(
+        sent({ nativeFollowEnded: "stopped_after_a_day" }),
+        NOW,
+      ).tag,
+      "Delivered · no news for a day",
+    );
+  });
+
+  it("an ending is not changed by a follow that ended", () => {
+    assert.equal(
+      followedMessageWords(
+        sent({
+          nativeFollowEnded: "stopped_after_a_day",
+          nativeProgress: { step: "finished", at: AT },
+        }),
+        NOW,
+      ).tag,
+      "Finished · 2:14 pm",
+    );
+  });
+});
+
+describe("runtimeTaskWords: a task Polyphonic runs", () => {
+  const own = (state, overrides = {}) =>
+    sent({ state, controlOwner: "polyphonic", ...overrides });
+
+  it("working, and needs-you wins over working", () => {
+    assert.equal(runtimeTaskWords(own("active"), { now: NOW }).tag, "Working");
+    assert.equal(
+      runtimeTaskWords(own("active"), { needsYou: "permission", now: NOW }).tag,
+      "Needs your OK",
+    );
+    assert.equal(
+      runtimeTaskWords(own("queued"), { needsYou: "question", now: NOW }).tag,
+      "Has a question",
+    );
+  });
+
+  it("a run not started yet says Starting…, the other tag with an ellipsis", () => {
+    const words = runtimeTaskWords(own("queued"), { now: NOW });
+    assert.equal(words.tag, "Starting…");
+    assert.equal(words.stage, "starting");
+    assert.equal(words.tone, "calm");
+  });
+
+  it("finished says Finished with its time, never Done", () => {
+    const words = runtimeTaskWords(
+      own("succeeded", { completedAt: new Date(AT).toISOString() }),
+      { now: NOW },
+    );
+    assert.equal(words.tag, "Finished · 2:14 pm");
+    assert.equal(words.tone, "done");
+  });
+
+  it("each other state has its own tag and tone", () => {
+    assert.deepEqual(
+      ["stopping", "stopped", "interrupted", "failed"].map((state) => {
+        const words = runtimeTaskWords(own(state), { now: NOW });
+        return [words.tag, words.tone];
+      }),
+      [
+        ["Stopping", "calm"],
+        ["Stopped", "unsure"],
+        ["Stopped when the app closed", "unsure"],
+        ["Hit an error in Claude Code", "failed"],
+      ],
+    );
+  });
+
+  it("a followed message reads the followed words", () => {
+    assert.equal(
+      runtimeTaskWords(sent({ nativeProgress: { step: "working", at: AT } }), {
+        needsYou: "permission",
+        now: NOW,
+      }).tag,
+      "Working",
+    );
+  });
+});
+
+describe("sessionActivityWords", () => {
+  it("says Working, the three needs-you tags, and nothing at idle", () => {
+    assert.equal(sessionActivityWords("working").tag, "Working");
+    for (const [kind, tag] of Object.entries(NEEDS_YOU_TAGS))
+      assert.equal(sessionActivityWords("needs_you", kind).tag, tag);
+    assert.equal(sessionActivityWords("idle"), null);
+    assert.equal(sessionActivityWords(undefined), null);
+  });
+});
+
+describe("followedRank", () => {
+  it("puts what wants the person first, then work, then the rest", () => {
+    assert.equal(followedRank({ tone: "asks", alive: false }), 0);
+    assert.equal(followedRank({ tone: "calm", alive: true }), 1);
+    assert.equal(followedRank({ tone: "done", alive: false }), 2);
+  });
+});
+
+describe("taskNeedsYou", () => {
+  const own = { conversationId: "c1", residentPubkey: "ABC" };
+  it("an OK beats a question; another conversation does not count", () => {
+    assert.equal(taskNeedsYou(own, []), null);
+    assert.equal(
+      taskNeedsYou(own, [
+        { kind: "question", conversationId: "c1", residentPubkey: "abc" },
+        { kind: "permission", conversationId: "c1", residentPubkey: "abc" },
+      ]),
+      "permission",
+    );
+    assert.equal(
+      taskNeedsYou(own, [
+        { kind: "question", conversationId: "c1", residentPubkey: "abc" },
+      ]),
+      "question",
+    );
+    assert.equal(
+      taskNeedsYou(own, [
+        { kind: "permission", conversationId: "c2", residentPubkey: "abc" },
+      ]),
+      null,
+    );
+  });
+});

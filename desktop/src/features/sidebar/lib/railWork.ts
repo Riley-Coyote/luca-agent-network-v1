@@ -13,6 +13,7 @@ import type { RailSideRow } from "./railHomes";
 import type { AgentInboxPage } from "@/shared/api/agentInbox";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { runtimeTaskNativeHandoff } from "@/features/capabilities/lib/runtimeTaskPresentation";
+import { followedMessageWords } from "@/features/capabilities/lib/followedWords";
 
 /** Presentation only: a saved result is not delivered until acknowledged. */
 export function runtimeTaskRailVisible(
@@ -22,7 +23,12 @@ export function runtimeTaskRailVisible(
   if (task.state === "failed" || task.state === "interrupted")
     return currentIssue;
   if (["queued", "active", "stopping"].includes(task.state)) return true;
-  if (runtimeTaskNativeHandoff(task)) return false;
+  // A followed message shows under its app while its session works or needs
+  // you (WP-80); the conversation's row keeps its ending.
+  if (runtimeTaskNativeHandoff(task)) {
+    const words = followedMessageWords(task);
+    return Boolean(words && (words.tone === "asks" || words.alive));
+  }
   if (task.state !== "succeeded") return false;
   if (["published", "cancelled"].includes(task.deliveryState ?? ""))
     return false;
@@ -225,8 +231,11 @@ export function appTaskRows(
     if (item.kind !== "task") continue;
     const family = taskFamily(item);
     if (!family) continue;
-    const row = rowOf(item, item.summary);
+    // A followed message is named by its session; Luca's own task by its
+    // summary.
+    const row = rowOf(item, item.sessionName ?? item.summary);
     row.runtimeTaskId = item.id;
+    row.tag = item.words;
     const rows = byApp.get(family);
     if (rows) rows.push(row);
     else byApp.set(family, [row]);
