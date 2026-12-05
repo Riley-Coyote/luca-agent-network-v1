@@ -36,7 +36,8 @@ const subscribe = (listener: () => void) => {
 };
 
 /** The rail's side: "Cold · our hour ended 7 days ago", read again each
- *  minute; null while the card holds no notebook for this mind. */
+ *  minute while the window is on screen (hidden, it rests) and as it comes
+ *  back; null while the card holds no notebook for this mind. */
 export function useRailState(mind: string | null): string | null {
   const life = React.useSyncExternalStore(subscribe, () =>
     mind ? (held.get(mind) ?? null) : null,
@@ -45,8 +46,15 @@ export function useRailState(mind: string | null): string | null {
   React.useEffect(() => {
     if (!life) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [life]);
   return life ? railStateLine(life, now) : null;
 }

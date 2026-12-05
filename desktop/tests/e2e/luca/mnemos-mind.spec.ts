@@ -809,9 +809,10 @@ test.describe("The mind, on the Mac's graphics card", () => {
     await expect
       .poll(async () => (await probeOf(page)).pulses, { timeout: 5000 })
       .toBeGreaterThan(off);
-    // The window hidden: under the place's rule for words the frame is
-    // destroyed, not hidden, at once (the place lets its words go the
-    // moment the window hides; the two minutes are the engine's process).
+    // The window hidden (WP-85, Decided 1): the place's one clock. For two
+    // minutes the frame is kept, paused: it draws nothing and asks nothing,
+    // and shown again it is the same picture, nothing read or made again.
+    // After two hidden minutes it is destroyed, still hidden.
     const hide = (state: "hidden" | "visible") =>
       page.evaluate((state) => {
         Object.defineProperty(document, "visibilityState", {
@@ -820,15 +821,45 @@ test.describe("The mind, on the Mac's graphics card", () => {
         });
         document.dispatchEvent(new Event("visibilitychange"));
       }, state);
-    await hide("hidden");
-    await expect(page.getByTestId("mnemos-mind-frame")).toHaveCount(0);
-    const hiddenAt = (await probeOf(page)).pulses;
+    const notebookReads = async () =>
+      (await probeOf(page)).calls.filter(
+        (c) => c.part === "memories" || c.part === "life",
+      ).length;
     await page.clock.install();
+    const readsBeforeHide = await notebookReads();
+    await hide("hidden");
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveAttribute(
+      "data-shown",
+      "false",
+    );
+    const framesHidden = await framesOf();
+    const pulsesHidden = (await probeOf(page)).pulses;
+    await page.clock.fastForward("00:10");
+    expect(frame.isDetached()).toBe(false);
+    expect(await framesOf()).toBe(framesHidden);
+    expect((await probeOf(page)).pulses - pulsesHidden).toBe(0);
+    await hide("visible");
+    await drawn(page);
+    expect(frame.isDetached()).toBe(false);
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveAttribute(
+      "data-first-picture-ms",
+      startedBefore ?? "",
+    );
+    expect(await notebookReads()).toBe(readsBeforeHide);
+    // Hidden two minutes: let go while still hidden.
+    await hide("hidden");
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveAttribute(
+      "data-shown",
+      "false",
+    );
+    const hiddenAt = (await probeOf(page)).pulses;
     await page.clock.fastForward("02:10");
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveCount(0);
     expect(mindFrame(page)).toBeNull();
     expect((await probeOf(page)).pulses - hiddenAt).toBe(0);
     await hide("visible");
     await drawn(page);
+    expect(await notebookReads()).toBeGreaterThan(readsBeforeHide);
     expect(errors).toEqual([]);
     measure("alive", {
       pulsesIn3s: during,

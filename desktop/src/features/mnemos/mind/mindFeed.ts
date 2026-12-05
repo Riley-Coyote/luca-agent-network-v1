@@ -66,12 +66,33 @@ export function kindOf(url: URL, root: URL): FeedKind {
 
 /** The life document as the frame is given it: the place's own reading,
  *  with no address for any picture (the page would load them for its paper,
- *  which the place doesn't show). */
-export function lifeForFrame(life: BookLife): BookLife {
+ *  which the place doesn't show). Given `version`, its memories are said to
+ *  be that version: the one the frame was handed, so its own look doesn't
+ *  ask for them again (WP-85, Decided 4). */
+export function lifeForFrame(life: BookLife, version?: string): BookLife {
   return {
     ...life,
+    ...(version === undefined ? {} : { memory: { ...life.memory, version } }),
     studio: life.studio.map((item) => ({ ...item, picture: null })),
   };
+}
+
+/**
+ * Whether a reading brings the frame nothing new: the same memories (the
+ * place keeps every unchanged memory, and a list where none changed, as
+ * the very objects it held: `keepSame`) and the same recall log. Anything
+ * changed, a count included, is handed over (WP-85): the picture is never
+ * more than one reading behind the lists.
+ */
+export function sameReading(a: NotebookMemories, b: NotebookMemories): boolean {
+  if (a === b) return true;
+  if (a.memories !== b.memories) return false;
+  const x = recalledOf(a);
+  const y = recalledOf(b);
+  if (x.length !== y.length) return false;
+  const p = x.at(-1);
+  const q = y.at(-1);
+  return p?.[0] === q?.[0] && p?.[1] === q?.[1];
 }
 
 /** One recall, as the engine logs it: which memory came back, and when. */
@@ -136,7 +157,7 @@ export async function answerFeed(
     return {
       kind,
       status: 200,
-      body: lifeForFrame(holdings.life),
+      body: lifeForFrame(holdings.life, holdings.memories.version),
       answered: "memory",
     };
   if (kind === "memories")

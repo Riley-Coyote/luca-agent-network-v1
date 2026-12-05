@@ -43,8 +43,12 @@ export function MemoryDetail({
   const [allTies, setAllTies] = React.useState(false);
   const root = React.useRef<HTMLDivElement>(null);
   const all = notebook.memories.memories;
-  const byId = new Map(all.map((m) => [m.id, m]));
-  const read = readingsOf(memory, new Set(byId.keys()));
+  // Every memory by its id: made once per reading of the notebook.
+  const { byId, ids } = React.useMemo(() => {
+    const byId = new Map(all.map((m) => [m.id, m]));
+    return { byId, ids: new Set(byId.keys()) };
+  }, [all]);
+  const read = readingsOf(memory, ids);
   const ties = (memory.ties ?? []).filter((t) => byId.has(t[0]));
   const beliefs = life.beliefs
     .map((belief) => ({ belief, key: beliefKey(belief) }))

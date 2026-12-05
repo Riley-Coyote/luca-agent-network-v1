@@ -150,6 +150,12 @@ async function boot(
         /** Something shown changed in Kestrel's notebook: a new journal
          *  entry (and with `memories`, a new memory, a new version). */
         mnemosBump?: (memories?: boolean) => void;
+        /** A recall elsewhere: one memory's count moves, and the version
+         *  and the token, but no count the summary gives (WP-85). */
+        mnemosRecall?: (id: string) => void;
+        /** While set, every read waits until `mnemosRelease` (WP-85). */
+        mnemosHoldReads?: boolean;
+        mnemosRelease?: () => void;
       };
       const bridge = win.__TAURI_INTERNALS__ ?? {};
       win.__TAURI_INTERNALS__ = bridge;
@@ -417,6 +423,16 @@ async function boot(
           kestrel.life.memory.states.active += 1;
         }
         probe.token = `kt${bumps + 1}`;
+      };
+      let recalls = 0;
+      win.mnemosRecall = (id: string) => {
+        const m = kestrel?.memories.find((x) => x.id === id);
+        if (!kestrel || !m) return;
+        recalls++;
+        m.recalls = (m.recalls ?? 0) + 1;
+        kestrel.version = `${kestrel.version}c`;
+        kestrel.life.memory.version = kestrel.version;
+        probe.token = `${probe.token}c${recalls}`;
       };
       const kestrelSummary = () => {
         if (!kestrel) return {};
@@ -743,6 +759,14 @@ async function boot(
             return fail("mnemos_timeout");
           }
           const request = args.request as Record<string, unknown>;
+          if (win.mnemosHoldReads)
+            await new Promise<void>((go) => {
+              const before = win.mnemosRelease;
+              win.mnemosRelease = () => {
+                before?.();
+                go();
+              };
+            });
           if (mind === "kestrel") return kestrelRead(request);
           // An older Mnemos: the app never sends it the newer reads.
           if (request.command === "summary" || request.command === "notebook")
@@ -1360,7 +1384,7 @@ test("(c) a linked mind opens unasked; another asks once; declining reads nothin
   expect(consoleClean(errors)).toEqual([]);
 });
 
-test("(h) hidden drops the words, visible brings them back, blur keeps them", async ({
+test("(h) hidden two minutes drops the words, visible brings them back, blur keeps them", async ({
   page,
 }) => {
   const errors = await boot(page, {
@@ -1378,7 +1402,23 @@ test("(h) hidden drops the words, visible brings them back, blur keeps them", as
   await page.waitForTimeout(300);
   await expect(opened).toBeVisible();
 
+  // The place's one clock (WP-85, Decided 1): hidden a little while, the
+  // words are held, and shown again nothing is read again.
+  await page.clock.install();
+  const reads = async () =>
+    (await readCommands(page)).filter((c) => c !== "summary").length;
+  const readsBefore = await reads();
   await setVisible(page, false);
+  await page.clock.fastForward("00:10");
+  await expect(opened).toContainText("fog horn");
+  await setVisible(page, true);
+  await expect(opened).toContainText("fog horn");
+  await page.waitForTimeout(300);
+  expect(await reads()).toBe(readsBefore);
+
+  // Hidden two minutes: the words go, while still hidden.
+  await setVisible(page, false);
+  await page.clock.fastForward("02:10");
   await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
   const text = (await card(page).textContent()) ?? "";
   expect(text).not.toContain("fog horn");
@@ -2470,8 +2510,17 @@ test("(check 5) the owner's unsent words stay for the app session, and only in m
   await page.getByTestId("mnemos-thread-wren-n4").click();
   await page.getByTestId("mnemos-thread-wren-n1").click();
   await expect(page.getByTestId("mnemos-answer-text")).toHaveValue(kept);
-  // Hidden and shown.
+  // Hidden and shown, on the place's one clock (WP-85, Decided 1): a
+  // little while, the field itself is held as it was; two minutes, it goes
+  // with the words, and the owner's words come back with the place.
+  await page.clock.install();
   await setVisible(page, false);
+  await page.clock.fastForward("00:10");
+  await expect(page.getByTestId("mnemos-answer-text")).toHaveValue(kept);
+  await setVisible(page, true);
+  await expect(page.getByTestId("mnemos-answer-text")).toHaveValue(kept);
+  await setVisible(page, false);
+  await page.clock.fastForward("02:10");
   await expect(page.getByTestId("mnemos-answer-text")).toHaveCount(0);
   await setVisible(page, true);
   await expect(page.getByTestId("mnemos-answer-text")).toHaveValue(kept);
@@ -2506,10 +2555,11 @@ test("(check 5) the owner's unsent words stay for the app session, and only in m
   await rail(page).getByTestId("place-row-memories").click();
   await expect(page.getByTestId("mnemos-correct-text")).toHaveCount(0);
   // A correction holds the memory's own words, so it follows them: the
-  // window hidden, they go, and the correction with them.
+  // window hidden two minutes, they go, and the correction with them.
   await page.getByTestId("mnemos-correct-open").click();
   await page.getByTestId("mnemos-correct-text").fill("Hidden, it goes.");
   await setVisible(page, false);
+  await page.clock.fastForward("02:10");
   await setVisible(page, true);
   await expect(page.getByTestId("mnemos-memory-opened")).toBeVisible();
   await expect(page.getByTestId("mnemos-correct-text")).toHaveCount(0);
@@ -2741,6 +2791,7 @@ test("(48-1) a newer Mnemos and a 0.6.7 one side by side", async ({ page }) => {
 test("(48-1) the token loop reads again only when something shown changed", async ({
   page,
 }) => {
+  await page.clock.install();
   const errors = await boot(page, {
     hash: "/mnemos?mind=kestrel&room=journal",
     newer: true,
@@ -2775,11 +2826,103 @@ test("(48-1) the token loop reads again only when something shown changed", asyn
   await expect(rail(page).getByTestId("place-row-memories")).toHaveText(
     "Memories13",
   );
+  // A change that moves no count (a recall elsewhere), within a minute of
+  // the last reading: nothing read until the minute is up (WP-85, Decided
+  // 3); then life and the memories, once.
+  const lifeReads = await count("notebook:life");
+  const memoryReads = await count("notebook:memories");
+  const summaries = await count("summary");
+  await page.evaluate(() =>
+    (window as unknown as { mnemosRecall: (id: string) => void }).mnemosRecall(
+      "kes-m03",
+    ),
+  );
+  await expect
+    .poll(() => count("summary"), { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(summaries + 2);
+  expect(await count("notebook:life")).toBe(lifeReads);
+  expect(await count("notebook:memories")).toBe(memoryReads);
+  await page.clock.fastForward("01:00");
+  await expect
+    .poll(() => count("notebook:memories"), { timeout: 12_000 })
+    .toBe(memoryReads + 1);
+  expect(await count("notebook:life")).toBe(lifeReads + 1);
   // Hidden, nothing is asked.
   await setVisible(page, false);
   const before = await count("summary");
   await page.waitForTimeout(6_000);
   expect(await count("summary")).toBe(before);
+  // A change made while hidden (one that moves no count, within the minute
+  // of the last reading) is read at once on return: coming back counts as
+  // arriving (WP-85, Decided 3).
+  await page.evaluate(() =>
+    (window as unknown as { mnemosRecall: (id: string) => void }).mnemosRecall(
+      "kes-m04",
+    ),
+  );
+  const memoriesHidden = await count("notebook:memories");
+  await setVisible(page, true);
+  await expect
+    .poll(() => count("notebook:memories"), { timeout: 4_000 })
+    .toBe(memoriesHidden + 1);
+  expect(consoleClean(errors)).toEqual([]);
+});
+
+test("(85) a late return: hidden past two minutes with its timer never run, nothing old is drawn", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const errors = await boot(page, {
+    hash: "/mnemos?mind=kestrel&room=memories&item=kes-m03",
+    newer: true,
+  });
+  const opened = page.getByTestId("mnemos-memory-opened");
+  await expect(opened).toBeVisible();
+  const words = ((await opened.textContent()) ?? "").slice(0, 24);
+  expect(words.length).toBeGreaterThan(10);
+  await setVisible(page, false);
+  // Two minutes and more pass, and the page's timer doesn't run (a hidden
+  // window's are slowed); the engine is held, so no new reading can land.
+  await page.evaluate(() => {
+    (window as unknown as { mnemosHoldReads: boolean }).mnemosHoldReads = true;
+  });
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setSystemTime(now + 130_000);
+  await expect(opened).toContainText(words);
+  // Shown: at its first frame, nothing of the old reading is on the page.
+  const first = await page.evaluate(
+    (words) =>
+      new Promise<{ held: boolean; lists: number; opened: number }>((done) => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        requestAnimationFrame(() => {
+          const card = document.querySelector('[data-testid="mnemos-place"]');
+          done({
+            held: (card?.textContent ?? "").includes(words),
+            lists: document.querySelectorAll('[data-testid="mnemos-memories"]')
+              .length,
+            opened: document.querySelectorAll(
+              '[data-testid="mnemos-memory-opened"]',
+            ).length,
+          });
+        });
+      }),
+    words,
+  );
+  expect(first).toEqual({ held: false, lists: 0, opened: 0 });
+  // Let the engine answer: it is read again, as a new arrival.
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      mnemosHoldReads: boolean;
+      mnemosRelease?: () => void;
+    };
+    win.mnemosHoldReads = false;
+    win.mnemosRelease?.();
+  });
+  await expect(opened).toContainText(words);
   expect(consoleClean(errors)).toEqual([]);
 });
 
@@ -3411,6 +3554,7 @@ test("(48-r2) ties: Show N more shows the rest in place, each openable", async (
 test("(48-r2) the head and the rail say one number, after a change too", async ({
   page,
 }) => {
+  await page.clock.install();
   const errors = await boot(page, {
     hash: "/mnemos?mind=kestrel&room=memories",
     newer: true,
@@ -3431,6 +3575,40 @@ test("(48-r2) the head and the rail say one number, after a change too", async (
   await page.getByTestId("mnemos-memory-kes-m02").click();
   await page.getByTestId("mnemos-let-go-open").click();
   await page.getByTestId("mnemos-let-go-yes").click();
+  await expect(row).toHaveText("Memories12");
+  await expect(head).toContainText("12 memories it can reach");
+  const lifeReads = async () =>
+    (await asked(page, "kestrel")).filter((c) => c === "notebook:life").length;
+  const summaries = async () =>
+    (await asked(page, "kestrel")).filter((c) => c === "summary").length;
+  // The let-go is read back at the next check (the person's own write):
+  // two checks on, it has landed.
+  const afterLetGo = await summaries();
+  await expect
+    .poll(summaries, { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(afterLetGo + 2);
+  await expect(row).toHaveText("Memories12");
+  // A recall elsewhere, held back within the minute (WP-85, Decided 3):
+  // everything on screen still says the held reading, together; then, read
+  // again, all of it moves at once.
+  const recalled = page.getByTestId("mnemos-memory-kes-m03");
+  await expect(recalled).toContainText("recalled 10×");
+  const heldLife = await lifeReads();
+  const summariesBefore = await summaries();
+  await page.evaluate(() =>
+    (window as unknown as { mnemosRecall: (id: string) => void }).mnemosRecall(
+      "kes-m03",
+    ),
+  );
+  await expect
+    .poll(summaries, { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(summariesBefore + 2);
+  expect(await lifeReads()).toBe(heldLife);
+  await expect(recalled).toContainText("recalled 10×");
+  await expect(row).toHaveText("Memories12");
+  await expect(head).toContainText("12 memories it can reach");
+  await page.clock.fastForward("01:00");
+  await expect(recalled).toContainText("recalled 11×", { timeout: 12_000 });
   await expect(row).toHaveText("Memories12");
   await expect(head).toContainText("12 memories it can reach");
   expect(consoleClean(errors)).toEqual([]);

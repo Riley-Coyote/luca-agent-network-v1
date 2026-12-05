@@ -2,6 +2,7 @@ import * as React from "react";
 
 import type { Ask, Send } from "./adapt";
 import { codeOf, mnemosPlace, type PlaceRequest, type PlaceWrite } from "./api";
+import { type Hold, placeClock } from "./placeClock";
 
 /** How the mind in view stands with the place. */
 export type SessionPhase =
@@ -31,6 +32,38 @@ export function useWindowVisible(): boolean {
     },
     () => document.visibilityState === "visible",
     () => true,
+  );
+}
+
+const SHOWN: Hold = { visible: true, hold: 1 };
+
+/**
+ * The place's one clock (`placeClock.ts`), for as long as the place is
+ * shown: whether the window is on screen, and which holding is current
+ * (null once hidden two minutes). Leaving the place ends it, and with it
+ * everything held.
+ */
+export function usePlaceClock(): Hold {
+  const [clock] = React.useState(() =>
+    placeClock({
+      visible: () => document.visibilityState === "visible",
+      now: () => Date.now(),
+      later: (run, ms) => setTimeout(run, ms),
+      cancel: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    }),
+  );
+  React.useEffect(() => {
+    document.addEventListener("visibilitychange", clock.look);
+    clock.look();
+    return () => {
+      document.removeEventListener("visibilitychange", clock.look);
+      clock.stop();
+    };
+  }, [clock]);
+  return React.useSyncExternalStore(
+    clock.subscribe,
+    clock.snapshot,
+    () => SHOWN,
   );
 }
 

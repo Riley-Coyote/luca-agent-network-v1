@@ -13,9 +13,11 @@ import { cellOfMemory, drawingWords, firstLine } from "./drawingShape.ts";
 import {
   answerFeed,
   kindOf,
+  lifeForFrame,
   nothingToDraw,
   REFUSED,
   recalledOf,
+  sameReading,
 } from "./mindFeed.ts";
 import { inkOnPaper, MindFrame, memoryStorage } from "./mindFrame.ts";
 
@@ -517,4 +519,45 @@ test("an empty mind has nothing to draw; a mind with one memory awake does", () 
     nothingToDraw(book(none, [{ id: "m1", state: "active" }])),
     null,
   );
+});
+
+test("the frame is handed every reading that changed anything, and none that changed nothing", () => {
+  const list = [
+    { id: "a", recalls: 1 },
+    { id: "b", recalls: 2 },
+  ];
+  const log = [["a", "2026-12-01T00:00:00Z"]];
+  const held = { version: "v1", memories: list, recalledLog: log };
+  // Read again, nothing changed: the place kept the very list (`keepSame`),
+  // only the version moved: nothing is handed over.
+  assert.equal(
+    sameReading(held, { ...held, version: "v2", recalledLog: [...log] }),
+    true,
+  );
+  // A count moved (a recall): a new list, handed over.
+  const counted = {
+    version: "v3",
+    memories: [{ id: "a", recalls: 2 }, list[1]],
+    recalledLog: [...log, ["a", "2026-12-02T00:00:00Z"]],
+  };
+  assert.equal(sameReading(held, counted), false);
+  // The recall log alone moved: handed over too.
+  assert.equal(
+    sameReading(held, {
+      ...held,
+      recalledLog: [["a", "2026-12-02T00:00:00Z"]],
+    }),
+    false,
+  );
+  assert.equal(sameReading(held, held), true);
+});
+
+test("the frame's life says the memories are the version it was handed", async () => {
+  const h = holdings();
+  h.life = { ...h.life, memory: { ...h.life.memory, version: "v9" } };
+  const life = await answerFeed(at("../data/life.json"), "GET", root, h);
+  assert.equal(life.body.memory.version, "v1");
+  assert.deepEqual(life.body.memory.states, h.life.memory.states);
+  assert.equal(h.life.memory.version, "v9");
+  assert.equal(lifeForFrame(h.life).memory.version, "v9");
 });

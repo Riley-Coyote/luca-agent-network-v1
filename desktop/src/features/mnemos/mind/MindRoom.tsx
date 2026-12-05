@@ -6,7 +6,8 @@ import type { BookMemory } from "../book";
 import { longDay, NeedsNewer, QuietLine, Words } from "../MnemosParts";
 import { signedBy, stateWords } from "../notebook";
 import { type NotebookView, type RoomProps, useAddressItem } from "../roomKit";
-import { type FeedHoldings, nothingToDraw } from "./mindFeed";
+import type { NotebookMemories } from "../notebookLoad";
+import { type FeedHoldings, nothingToDraw, sameReading } from "./mindFeed";
 import { firstLine } from "./drawingShape";
 import { lightOf, MindFrame, type MindState } from "./mindFrame";
 import { MemoryDrawing } from "./MemoryDrawing";
@@ -148,12 +149,18 @@ function Mind({
     openItem,
   );
   const pulse = usePulse(mind.id, notebook);
+  // The memories the frame is given: every reading that changed anything,
+  // and none that changed nothing (WP-85, Decided 4), so its own look asks
+  // for them only when there is something new.
+  const fed = React.useRef<NotebookMemories | null>(null);
+  if (!fed.current || !sameReading(fed.current, notebook.memories))
+    fed.current = notebook.memories;
   // Read afresh at every request: the frame sees the place's reading as it
   // is now (and, once it has gone, nothing: `MindFrame.destroy`).
   const holdings = React.useRef<FeedHoldings | null>(null);
   holdings.current = {
     life: notebook.life,
-    memories: notebook.memories,
+    memories: fed.current,
     pulse,
   };
   const ids = React.useRef<readonly string[]>([]);

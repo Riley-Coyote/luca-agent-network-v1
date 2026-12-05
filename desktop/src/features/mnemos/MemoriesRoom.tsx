@@ -900,8 +900,12 @@ function useNotebookList(
   filter: MemoryFilter,
   sort: MemorySort,
 ) {
+  // Sorted once per reading of the notebook and choice of order (WP-85,
+  // Decided 5): its summary, its pictures, a render, none of them sort it.
+  const memories = notebook?.memories ?? null;
+  const life = notebook?.life ?? null;
   return React.useMemo(() => {
-    if (!notebook) return null;
+    if (!memories || !life) return null;
     const now = Date.now();
     let store: typeof visitStore | null = null;
     try {
@@ -911,10 +915,10 @@ function useNotebookList(
     }
     const ctx = {
       since: visitOf(mind, now, store),
-      heat: heatOf(notebook.life.hours, now),
-      model: notebook.life.identity.model,
+      heat: heatOf(life.hours, now),
+      model: life.identity.model,
     };
-    const all = notebook.memories.memories;
+    const all = memories.memories;
     const filters = filtersFor(all, ctx);
     // A filter no longer offered (nothing new now) falls back to All.
     const used = filters.some((f) => f.id === filter) ? filter : "all";
@@ -936,7 +940,7 @@ function useNotebookList(
           m.recalls ? `recalled ${m.recalls}×` : null,
         ].filter((t): t is string => t !== null),
     };
-  }, [notebook, mind, filter, sort]);
+  }, [memories, life, mind, filter, sort]);
 }
 
 /** A memory's tags, on the row's whole width: each kept whole, the

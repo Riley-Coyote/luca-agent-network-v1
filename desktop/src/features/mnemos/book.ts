@@ -303,6 +303,9 @@ export type BookSummary = {
       number
     >
   >;
+  /** The memories by state (active, dormant, archived), where the engine
+   *  gives them in its counts. */
+  states?: Record<string, number>;
   unread: number;
   waiting: number;
   changeToken: string;

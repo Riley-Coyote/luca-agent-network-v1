@@ -3,10 +3,17 @@ import test from "node:test";
 
 import {
   bookOfNotebook,
+  countsMoved,
+  keepSame,
+  LET_GO,
   loadMemories,
   NOTHING_LOADED,
+  READ_AGAIN_EVERY_MS,
+  readAgain,
   readerOfNotebook,
+  readNow,
   refresh,
+  unchanged,
 } from "./notebookLoad.ts";
 import {
   answers,
@@ -167,9 +174,11 @@ test("the token loop reads the parts again only when the token changes", async (
   assert.deepEqual(turn.fetched, ["summary", "life", "memories"]);
   held = turn.next;
   assert.equal(held.memories.memories.length, 12);
-  // The same token: the summary only, everything else as it was.
+  // The same token: the summary only, everything else as it was; the very
+  // same reading, so nothing that holds it sees a change.
   turn = await refresh(ask, held);
   assert.deepEqual(turn.fetched, ["summary"]);
+  assert.equal(turn.next, held);
   assert.equal(turn.next.life, held.life);
   assert.equal(turn.next.memories, held.memories);
   held = turn.next;
@@ -238,6 +247,9 @@ test("the notebook's shapes are guarded, forgivingly", () => {
     change_token: "abc",
   });
   assert.deepEqual(summary.counts, { memories: 3 });
+  // The states come through on their own, numbers only.
+  assert.deepEqual(summary.states, { active: 3 });
+  assert.equal(summaryOf({ counts: { memories: 1 } }).states, undefined);
   assert.equal(summary.changeToken, "abc");
   assert.equal(summary.unread, 0);
 
@@ -299,4 +311,182 @@ test("the notebook's shapes are guarded, forgivingly", () => {
   assert.equal(life.shared.rows[0].content, "S.");
   assert.equal(life.jev, null);
   assert.deepEqual(life.memory.states, { active: 0, dormant: 0, archived: 0 });
+});
+
+test("only counts moved: every unchanged memory keeps its object, the changed one is new", async () => {
+  const { state, ask } = engine(600);
+  const { next: first } = await refresh(ask, NOTHING_LOADED);
+  // A recall elsewhere: one memory's count moves, and the version.
+  state.memories[7] = { ...state.memories[7], recalls: 1 };
+  state.version = "v2";
+  state.token = "t2";
+  const { next } = await refresh(ask, first);
+  const a = first.memories.memories;
+  const b = next.memories.memories;
+  assert.notEqual(b, a);
+  assert.equal(b.length, 600);
+  assert.equal(b[6], a[6]);
+  assert.equal(b[599], a[599]);
+  assert.notEqual(b[7], a[7]);
+  assert.equal(b[7].recalls, 1);
+  // Read again with nothing changed but the version: the list itself kept.
+  state.version = "v3";
+  state.token = "t3";
+  const { next: again } = await refresh(ask, next);
+  assert.equal(again.memories.memories, next.memories.memories);
+  assert.equal(again.memories.version, "v3");
+});
+
+test("keepSame: a memory whose tie moved is new; one gone or added changes the list", () => {
+  const m = (id, ties = []) => ({ id, content: id, state: "active", ties });
+  const before = {
+    version: "v1",
+    memories: [m("a", [["b", "co_activated", 0.5, null, "agent", 1]]), m("b")],
+    recalled: [],
+    recalledLog: [],
+  };
+  const tieMoved = keepSame(before, {
+    ...before,
+    version: "v2",
+    memories: [m("a", [["b", "co_activated", 0.6, null, "agent", 1]]), m("b")],
+  });
+  assert.notEqual(tieMoved.memories[0], before.memories[0]);
+  assert.equal(tieMoved.memories[1], before.memories[1]);
+  const added = keepSame(before, {
+    ...before,
+    memories: [...before.memories, m("c")],
+  });
+  assert.notEqual(added.memories, before.memories);
+  assert.equal(added.memories[0], before.memories[0]);
+  assert.equal(keepSame(null, before), before);
+  // The same memories in another order: a new list (the frame's
+  // `sameReading` rests on this), each memory still its own object.
+  const reordered = keepSame(before, {
+    ...before,
+    memories: [m("b"), m("a", [["b", "co_activated", 0.5, null, "agent", 1]])],
+  });
+  assert.notEqual(reordered.memories, before.memories);
+  assert.equal(reordered.memories[0], before.memories[1]);
+  assert.equal(reordered.memories[1], before.memories[0]);
+});
+
+test("a summary's counts: moved only when a count, the unread or the waiting differ", () => {
+  const s = (counts, more = {}) => ({
+    missing: false,
+    counts,
+    unread: 0,
+    waiting: 0,
+    changeToken: "t",
+    ...more,
+  });
+  assert.equal(countsMoved(s({ memories: 3 }), null), true);
+  assert.equal(countsMoved(s({ memories: 3 }), s({ memories: 3 })), false);
+  assert.equal(
+    countsMoved(s({ memories: 3 }, { changeToken: "u" }), s({ memories: 3 })),
+    false,
+  );
+  assert.equal(countsMoved(s({ memories: 4 }), s({ memories: 3 })), true);
+  assert.equal(
+    countsMoved(s({ memories: 3, notes: 1 }), s({ memories: 3 })),
+    true,
+  );
+  assert.equal(
+    countsMoved(s({ memories: 3 }, { unread: 1 }), s({ memories: 3 })),
+    true,
+  );
+  // One let go elsewhere while another was kept: the total holds, the
+  // states move.
+  const states = (active, archived) => ({ active, dormant: 0, archived });
+  assert.equal(
+    countsMoved(
+      s({ memories: 3 }, { states: states(3, 1) }),
+      s({ memories: 3 }, { states: states(3, 0) }),
+    ),
+    true,
+  );
+  assert.equal(
+    countsMoved(
+      s({ memories: 3 }, { states: states(3, 0) }),
+      s({ memories: 3 }, { states: states(3, 0) }),
+    ),
+    false,
+  );
+  const held = { ...NOTHING_LOADED, token: "t", life: {}, memories: {} };
+  assert.equal(unchanged(s({}), held), true);
+  assert.equal(unchanged(s({}, { changeToken: "u" }), held), false);
+  assert.equal(unchanged(s({}), NOTHING_LOADED), false);
+});
+
+test("a moved token is read now, or once the minute is up when it moved no count", () => {
+  const calm = {
+    empty: false,
+    wrote: false,
+    arriving: false,
+    countsMoved: false,
+    lastRead: 100_000,
+    now: 100_000 + 10_000,
+  };
+  assert.equal(readNow(calm), false);
+  assert.equal(readNow({ ...calm, now: 100_000 + READ_AGAIN_EVERY_MS }), true);
+  assert.equal(readNow({ ...calm, countsMoved: true }), true);
+  assert.equal(readNow({ ...calm, wrote: true }), true);
+  assert.equal(readNow({ ...calm, arriving: true }), true);
+  assert.equal(readNow({ ...calm, empty: true }), true);
+  assert.equal(readNow({ ...calm, lastRead: null }), true);
+});
+
+test("a reading again asks for what is held only when it needs it", async () => {
+  const { state, ask } = engine(4);
+  const { next: first } = await refresh(ask, NOTHING_LOADED);
+  state.token = "t2";
+  state.version = "v2";
+  // Let go while the reading is out: it keeps nothing of the old reading.
+  let asked = 0;
+  const { next } = await readAgain(
+    ask,
+    () => {
+      asked++;
+      return asked === 1 ? first : NOTHING_LOADED;
+    },
+    { changeToken: "t2", counts: {}, missing: false, unread: 0, waiting: 0 },
+  );
+  assert.equal(asked, 2);
+  assert.notEqual(next.memories.memories[0], first.memories.memories[0]);
+  assert.equal(next.memories.version, "v2");
+});
+
+test("a let-go while life is out: no memory page is asked for, nothing comes back", async () => {
+  const { state, ask } = engine(1200);
+  let held = true;
+  // The let-go lands while the engine answers `life`.
+  const asking = async (request) => {
+    const reply = await ask(request);
+    if (request.part === "life") held = false;
+    return reply;
+  };
+  state.asked = [];
+  await assert.rejects(
+    readAgain(
+      asking,
+      () => NOTHING_LOADED,
+      { changeToken: "t1", counts: {}, missing: false, unread: 0, waiting: 0 },
+      () => held,
+    ),
+    new RegExp(LET_GO),
+  );
+  assert.deepEqual(state.asked, ["life"]);
+});
+
+test("a let-go between pages: the reading stops at the next wait", async () => {
+  const { state, ask } = engine(1200);
+  let held = true;
+  state.beforePage = (offset) => {
+    if (offset === 500) held = false;
+  };
+  state.asked = [];
+  await assert.rejects(
+    loadMemories(ask, 500, () => held),
+    new RegExp(LET_GO),
+  );
+  assert.deepEqual(state.asked, ["memories@0", "memories@500"]);
 });
