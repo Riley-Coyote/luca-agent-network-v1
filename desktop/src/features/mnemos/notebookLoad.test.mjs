@@ -5,6 +5,7 @@ import {
   bookOfNotebook,
   countsMoved,
   keepSame,
+  LET_GO,
   loadMemories,
   NOTHING_LOADED,
   READ_AGAIN_EVERY_MS,
@@ -452,4 +453,40 @@ test("a reading again asks for what is held only when it needs it", async () => 
   assert.equal(asked, 2);
   assert.notEqual(next.memories.memories[0], first.memories.memories[0]);
   assert.equal(next.memories.version, "v2");
+});
+
+test("a let-go while life is out: no memory page is asked for, nothing comes back", async () => {
+  const { state, ask } = engine(1200);
+  let held = true;
+  // The let-go lands while the engine answers `life`.
+  const asking = async (request) => {
+    const reply = await ask(request);
+    if (request.part === "life") held = false;
+    return reply;
+  };
+  state.asked = [];
+  await assert.rejects(
+    readAgain(
+      asking,
+      () => NOTHING_LOADED,
+      { changeToken: "t1", counts: {}, missing: false, unread: 0, waiting: 0 },
+      () => held,
+    ),
+    new RegExp(LET_GO),
+  );
+  assert.deepEqual(state.asked, ["life"]);
+});
+
+test("a let-go between pages: the reading stops at the next wait", async () => {
+  const { state, ask } = engine(1200);
+  let held = true;
+  state.beforePage = (offset) => {
+    if (offset === 500) held = false;
+  };
+  state.asked = [];
+  await assert.rejects(
+    loadMemories(ask, 500, () => held),
+    new RegExp(LET_GO),
+  );
+  assert.deepEqual(state.asked, ["memories@0", "memories@500"]);
 });

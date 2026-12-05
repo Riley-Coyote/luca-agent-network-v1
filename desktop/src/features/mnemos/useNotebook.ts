@@ -167,12 +167,19 @@ export function useNotebook(
           mine.wrote = false;
           let next: Loaded;
           try {
-            ({ next } = await readAgain(ask, () => mine.loaded, summary));
+            ({ next } = await readAgain(
+              ask,
+              () => mine.loaded,
+              summary,
+              // Still this holding's: a let-go (or another holding) stops
+              // it at its next wait. A hide alone doesn't; it lands.
+              () => reading.current === mine,
+            ));
           } catch (error) {
             if (wrote) mine.wrote = true;
             throw error;
           }
-          if (!current) return;
+          if (reading.current !== mine) return;
           mine.loaded = next;
           mine.lastRead = Date.now();
           mine.failed = false;

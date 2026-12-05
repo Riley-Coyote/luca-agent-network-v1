@@ -68,11 +68,23 @@ export async function loadLife(ask: Ask): Promise<BookLife> {
   return lifeOf(reply.document);
 }
 
+/** Why a reading stopped: what it was read for was let go while it was out
+ *  (WP-85). */
+export const LET_GO = "let_go";
+
+/** The one rule at every wait of a reading: it goes on only while what it
+ *  is read for is still held (`alive`); else it stops there, asks nothing
+ *  more, and gives nothing back. */
+function goOn(alive: () => boolean) {
+  if (!alive()) throw new Error(LET_GO);
+}
+
 /** Every memory, a page at a time, following `next`. A page of another
  *  version means they changed while being read: start over. */
 export async function loadMemories(
   ask: Ask,
   size = NOTEBOOK_PAGE,
+  alive: () => boolean = () => true,
 ): Promise<NotebookMemories> {
   for (let attempt = 0; attempt < RESTARTS; attempt++) {
     let offset: number | null = 0;
@@ -91,6 +103,7 @@ export async function loadMemories(
         }),
         "memories",
       );
+      goOn(alive);
       const page = memoryPageOf(reply.document, reply.page);
       if (version === null) {
         version = page.version;
@@ -223,18 +236,23 @@ export function keepSame(
 /** The parts read again after a summary whose token moved: `life`, and the
  *  memories only when `life` says their version moved. What is held is
  *  asked for (`held`) only between the waits, never kept across one: a
- *  reading let go while this one is out is gone at once. */
+ *  reading let go while this one is out is gone at once, and this one stops
+ *  at its next wait (`alive`, `goOn`). */
 export async function readAgain(
   ask: Ask,
   held: () => Loaded,
   summary: BookSummary,
+  alive: () => boolean = () => true,
 ): Promise<{ next: Loaded; fetched: ("life" | "memories")[] }> {
   const life = await loadLife(ask);
+  // Let go while `life` was out: nothing held is no first reading, so no
+  // memory is asked for.
+  goOn(alive);
   const fetched: ("life" | "memories")[] = ["life"];
   let memories = held().memories;
   if (!memories || (life.memory.version ?? "") !== memories.version) {
     memories = null;
-    const read = await loadMemories(ask);
+    const read = await loadMemories(ask, NOTEBOOK_PAGE, alive);
     memories = keepSame(held().memories, read);
     fetched.push("memories");
   }
