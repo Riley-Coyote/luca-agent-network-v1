@@ -1313,12 +1313,11 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         "claude" | "claude_code" => "claude_code".to_owned(),
         _ => return Err("Beta runtime tasks support Codex and Claude Code only.".to_owned()),
     };
-    let summary = proposal_summary(
-        arguments.summary.as_deref(),
+    let (prompt, summary) = proposal_texts(
         &arguments.task,
+        arguments.summary.as_deref(),
         arguments.operation,
     )?;
-    let prompt = bounded_text(&arguments.task, 64 * 1024, "task prompt")?;
     let owner = delegation::owner(app)?;
     let origin = delivery::current_origin(app)?.0;
     let target = if arguments.operation == RuntimeTaskOperationV1::NewTask {
@@ -2052,6 +2051,35 @@ fn validate_opaque(value: &str, max: usize, label: &str) -> Result<(), String> {
     }
 }
 
+/// The refusal for an agent's proposal whose text or title holds a
+/// character the person cannot see.
+const HIDDEN_TEXT_REFUSAL: &str = "The text has invisible characters. Remove them and ask again.";
+
+/// An agent's proposed text as it is stored, shown on the card and sent:
+/// line endings made one kind (CRLF and a lone CR become LF), then bounded
+/// as before. Text holding a character the person cannot see is refused
+/// whole, never stripped, so the card and the send stay one string.
+fn proposal_text(task: &str) -> Result<String, String> {
+    let unified = task.replace("\r\n", "\n").replace('\r', "\n");
+    if unified.chars().any(targets::is_hidden_format) {
+        return Err(HIDDEN_TEXT_REFUSAL.to_owned());
+    }
+    bounded_text(&unified, 64 * 1024, "task prompt")
+}
+
+/// The proposal's text and card title, checked before anything is stored.
+/// The text comes first: what is stored is what the card shows and what is
+/// sent, and a summary taken from it is taken from that same text.
+fn proposal_texts(
+    task: &str,
+    summary: Option<&str>,
+    operation: RuntimeTaskOperationV1,
+) -> Result<(String, String), String> {
+    let prompt = proposal_text(task)?;
+    let summary = proposal_summary(summary, &prompt, operation)?;
+    Ok((prompt, summary))
+}
+
 fn bounded_text(value: &str, max: usize, label: &str) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty()
@@ -2100,6 +2128,10 @@ fn proposal_summary(
 ) -> Result<String, String> {
     const MAX: usize = 240;
     match summary {
+        // The card's title: the person reads it as what they approve.
+        Some(summary) if summary.chars().any(targets::is_hidden_format) => {
+            Err(HIDDEN_TEXT_REFUSAL.to_owned())
+        }
         Some(summary) => bounded_single_line(summary, MAX, "task summary"),
         None if operation == RuntimeTaskOperationV1::SendMessage => {
             let line = task
@@ -2615,6 +2647,82 @@ mod tests {
                 "Brief."
             );
         }
+    }
+
+    #[test]
+    fn a_text_with_an_invisible_character_is_refused_whole() {
+        let send = RuntimeTaskOperationV1::SendMessage;
+        let new_task = RuntimeTaskOperationV1::NewTask;
+        for (what, hidden) in [
+            ("a zero-width space", '\u{200b}'),
+            ("a bidi override", '\u{202e}'),
+            ("a bidi isolate", '\u{2066}'),
+            ("a tag character", '\u{e0041}'),
+            ("a soft hyphen", '\u{ad}'),
+            ("a byte order mark", '\u{feff}'),
+        ] {
+            let text = format!("Please rerun{hidden} the made-up checks.");
+            for (operation, summary) in [(send, None), (new_task, Some("Rerun the checks"))] {
+                assert_eq!(
+                    proposal_texts(&text, summary, operation),
+                    Err(HIDDEN_TEXT_REFUSAL.to_owned()),
+                    "{what}, {operation:?}"
+                );
+            }
+        }
+        assert_eq!(
+            HIDDEN_TEXT_REFUSAL,
+            "The text has invisible characters. Remove them and ask again."
+        );
+        // Joiners stay: an emoji sequence and a Persian word pass unchanged.
+        for text in [
+            "Done \u{1f469}\u{200d}\u{1f4bb}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        ] {
+            let (prompt, _) = proposal_texts(text, None, send).unwrap();
+            assert_eq!(prompt, text);
+        }
+    }
+
+    #[test]
+    fn a_given_title_with_an_invisible_character_is_refused() {
+        let new_task = RuntimeTaskOperationV1::NewTask;
+        for hidden in ['\u{202e}', '\u{200b}'] {
+            let title = format!("Fix the{hidden} build");
+            assert_eq!(
+                proposal_texts("Fix the made-up build.", Some(&title), new_task),
+                Err(HIDDEN_TEXT_REFUSAL.to_owned())
+            );
+        }
+        assert_eq!(
+            proposal_texts("Fix the made-up build.", Some("Fix the build"), new_task)
+                .unwrap()
+                .1,
+            "Fix the build"
+        );
+    }
+
+    #[test]
+    fn line_endings_are_one_kind_and_the_card_is_what_is_sent() {
+        let send = RuntimeTaskOperationV1::SendMessage;
+        let (prompt, summary) =
+            proposal_texts("Please rerun.\rAnd report.\r\nThen stop.\n", None, send).unwrap();
+        assert_eq!(prompt, "Please rerun.\nAnd report.\nThen stop.");
+        assert!(!prompt.contains('\r'));
+        // A lone CR ends the first line: the title is that line only.
+        assert_eq!(summary, "Please rerun.");
+        let card = proposal_message(send, &prompt);
+        assert_eq!(card.as_deref(), Some(prompt.as_str()));
+        let sent = outgoing_text(send, card, "something else".into(), None).unwrap();
+        assert_eq!(sent.as_bytes(), prompt.as_bytes());
+        // A new task's stored prompt is the same one text.
+        let (task, _) = proposal_texts(
+            "Build it.\r\nTest it.",
+            Some("Build"),
+            RuntimeTaskOperationV1::NewTask,
+        )
+        .unwrap();
+        assert_eq!(task, "Build it.\nTest it.");
     }
 
     #[test]

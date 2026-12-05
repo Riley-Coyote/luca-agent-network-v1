@@ -83,7 +83,9 @@ pub(super) fn clean_name(raw: &str) -> Option<String> {
 }
 
 /// Invisible characters a person cannot see but a model reads, or that reorder the text around them.
-fn is_hidden_format(c: char) -> bool {
+/// The one definition: session titles drop them, and a proposal's text or title holding one is
+/// refused. Zero-width joiner and non-joiner are not in it, so emoji and Persian still work.
+pub(crate) fn is_hidden_format(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
