@@ -2926,6 +2926,77 @@ test("(85) a late return: hidden past two minutes with its timer never run, noth
   expect(consoleClean(errors)).toEqual([]);
 });
 
+test("(85b) the app's word that two hidden minutes are up lets go, the page's own clock not moved", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const errors = await boot(page, {
+    hash: "/mnemos?mind=kestrel&room=memories&item=kes-m03",
+    newer: true,
+  });
+  const opened = page.getByTestId("mnemos-memory-opened");
+  await expect(opened).toBeVisible();
+  const words = ((await opened.textContent()) ?? "").slice(0, 24);
+  expect(words.length).toBeGreaterThan(10);
+  await setVisible(page, false);
+  await page.evaluate(() => {
+    (window as unknown as { mnemosHoldReads: boolean }).mnemosHoldReads = true;
+  });
+  const readsBefore = (await readCommands(page)).length;
+  // The native side's timer ran out; the page's never moved. The word
+  // carries nothing.
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __BUZZ_E2E_EMIT_TAURI_EVENT__: (
+          event: string,
+          payload: unknown,
+        ) => void;
+      }
+    ).__BUZZ_E2E_EMIT_TAURI_EVENT__("mnemos-place://hidden-limit", null);
+  });
+  // Let go while still hidden.
+  await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
+  expect((await card(page).textContent()) ?? "").not.toContain(words);
+  // Shown: at its first frame, nothing of the old reading is on the page.
+  const first = await page.evaluate(
+    (words) =>
+      new Promise<{ held: boolean; lists: number; opened: number }>((done) => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        requestAnimationFrame(() => {
+          const card = document.querySelector('[data-testid="mnemos-place"]');
+          done({
+            held: (card?.textContent ?? "").includes(words),
+            lists: document.querySelectorAll('[data-testid="mnemos-memories"]')
+              .length,
+            opened: document.querySelectorAll(
+              '[data-testid="mnemos-memory-opened"]',
+            ).length,
+          });
+        });
+      }),
+    words,
+  );
+  expect(first).toEqual({ held: false, lists: 0, opened: 0 });
+  // The engine answers: the mind is read again from it.
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      mnemosHoldReads: boolean;
+      mnemosRelease?: () => void;
+    };
+    win.mnemosHoldReads = false;
+    win.mnemosRelease?.();
+  });
+  await expect(opened).toContainText(words);
+  const readAgain = (await readCommands(page)).length - readsBefore;
+  expect(readAgain).toBeGreaterThan(0);
+  expect(consoleClean(errors)).toEqual([]);
+});
+
 /* ── WP-48, Part 2: the reading sections on the newer Mnemos ───────── */
 
 /** The writes the place sent Kestrel's engine. */

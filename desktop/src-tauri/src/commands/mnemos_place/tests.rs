@@ -6,6 +6,7 @@ use super::{
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::process::Command;
@@ -251,19 +252,52 @@ async fn the_process_ends_when_the_place_is_left() {
     );
 }
 
+/// What the hidden limit told the page: one entry each time it ran, saying
+/// whether the process had already ended by then.
+type Told = Arc<Mutex<Vec<bool>>>;
+
+fn tell(told: &Told, place: &'static Place) -> impl FnOnce() + Send + 'static {
+    let told = told.clone();
+    move || {
+        let ended = place.pid().is_none();
+        told.lock().unwrap().push(ended);
+    }
+}
+
 #[tokio::test]
 async fn the_process_ends_after_the_window_stays_hidden_and_not_before() {
     let rig = rig();
     rig.start("plain").await;
     let pid = rig.place.pid().unwrap();
-    rig.place.shown(false, Duration::from_millis(250));
-    rig.place.shown(true, Duration::from_millis(250));
+    let told = Told::default();
+    rig.place
+        .shown(false, Duration::from_millis(250), tell(&told, rig.place));
+    rig.place
+        .shown(true, Duration::from_millis(250), tell(&told, rig.place));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(rig.place.pid().is_some(), "shown again before the limit");
-    rig.place.shown(false, Duration::from_millis(150));
+    assert!(told.lock().unwrap().is_empty(), "shown again: nothing told");
+    rig.place
+        .shown(false, Duration::from_millis(150), tell(&told, rig.place));
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(ended(pid));
     assert!(rig.place.pid().is_none());
+    // Told once, at the limit, after the process had ended.
+    assert_eq!(*told.lock().unwrap(), vec![true]);
+}
+
+#[tokio::test]
+async fn leaving_the_place_tells_the_page_nothing() {
+    let rig = rig();
+    rig.start("plain").await;
+    let pid = rig.place.pid().unwrap();
+    let told = Told::default();
+    rig.place
+        .shown(false, Duration::from_secs(10), tell(&told, rig.place));
+    rig.place.end().await;
+    assert!(ended(pid));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(told.lock().unwrap().is_empty(), "end() ran the callback");
 }
 
 #[tokio::test]

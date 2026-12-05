@@ -465,8 +465,15 @@ impl Place {
         }
     }
 
-    /// The window was shown or hidden. Hidden for `after`, the process ends.
-    pub(crate) fn shown(&'static self, visible: bool, after: Duration) {
+    /// The window was shown or hidden. Hidden for `after`, the process ends
+    /// and then `at_limit` runs, once; shown or hidden again before that, it
+    /// never runs. Leaving the place (`end`) never runs it.
+    pub(crate) fn shown(
+        &'static self,
+        visible: bool,
+        after: Duration,
+        at_limit: impl FnOnce() + Send + 'static,
+    ) {
         let mark = self.shown.fetch_add(1, Ordering::SeqCst) + 1;
         if visible {
             return;
@@ -475,6 +482,7 @@ impl Place {
             tokio::time::sleep(after).await;
             if self.shown.load(Ordering::SeqCst) == mark {
                 self.end().await;
+                at_limit();
             }
         });
     }

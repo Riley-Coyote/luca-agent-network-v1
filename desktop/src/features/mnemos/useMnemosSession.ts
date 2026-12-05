@@ -38,10 +38,40 @@ export function useWindowVisible(): boolean {
 const SHOWN: Hold = { visible: true, hold: 1 };
 
 /**
+ * While mounted, `letGo` runs each time the app's native side says the
+ * window has been hidden two minutes (its own timer, which runs even when a
+ * hidden page's are slowed). The word carries nothing, so a stray or
+ * repeated one can only let go.
+ */
+export function useHiddenLimit(letGo: () => void) {
+  const latest = React.useRef(letGo);
+  latest.current = letGo;
+  React.useEffect(() => {
+    let mounted = true;
+    let stop: (() => void) | null = null;
+    mnemosPlace
+      .onHiddenLimit(() => {
+        if (mounted) latest.current();
+      })
+      .then(
+        (unlisten) => {
+          if (mounted) stop = unlisten;
+          else unlisten();
+        },
+        () => {},
+      );
+    return () => {
+      mounted = false;
+      stop?.();
+    };
+  }, []);
+}
+
+/**
  * The place's one clock (`placeClock.ts`), for as long as the place is
  * shown: whether the window is on screen, and which holding is current
- * (null once hidden two minutes). Leaving the place ends it, and with it
- * everything held.
+ * (null once hidden two minutes, by its own timer or by the app's native
+ * side saying so). Leaving the place ends it, and with it everything held.
  */
 export function usePlaceClock(): Hold {
   const [clock] = React.useState(() =>
@@ -60,6 +90,9 @@ export function usePlaceClock(): Hold {
       clock.stop();
     };
   }, [clock]);
+  // The native side's word that two hidden minutes are up: whichever comes
+  // first, it or the clock's own timer, lets go; the other does nothing.
+  useHiddenLimit(clock.letGoNow);
   return React.useSyncExternalStore(
     clock.subscribe,
     clock.snapshot,
