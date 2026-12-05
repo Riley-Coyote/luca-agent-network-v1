@@ -22,6 +22,7 @@ use super::{
     LiveAwarenessOwner,
 };
 use crate::app_state::AppState;
+use crate::luca::managed_dispatch_store::{gather_lease_windows, LeaseWindows};
 use luca_protocol::{AwarenessMaterialStateV1, CanonicalTimestamp, Hex64, OpaqueId};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -41,13 +42,13 @@ mod material;
 #[path = "profile_runtime.rs"]
 mod profiles;
 use machines::{MachineCommand, MachineSourceStopsV1, MachineSourcesV1};
-#[cfg(test)]
-pub(crate) use material::synthetic_reply_lease;
 use material::MaterialBook;
 pub(crate) use material::{
     preload_retained_source_facts, preload_source_facts_before, NativeReplyLeaseV1,
     SourceMaterialBindingV1, SourceMaterialScopeV1, SourceMaterialSnapshotV1,
 };
+#[cfg(test)]
+pub(crate) use material::{synthetic_reply_lease, synthetic_sweep};
 pub(crate) use profiles::desktop_source_bindings;
 
 /// Complete private-purpose exclusions for an explicitly approved initial read.
@@ -389,6 +390,9 @@ impl CompanionSourceRuntimeV1 {
         resident: &Hex64,
         now: &CanonicalTimestamp,
     ) -> Result<SourceMaterialSnapshotV1, AwarenessStoreError> {
+        // The rows' windows first, with the dispatch store let go before the
+        // book is locked: the two are never held together (WP-82).
+        let windows = lease_windows_at(now);
         let mut facts = self
             .facts
             .lock()
@@ -396,7 +400,7 @@ impl CompanionSourceRuntimeV1 {
         if facts.owner.as_ref() != Some(owner) {
             return Err(AwarenessStoreError::Invalid);
         }
-        facts.sweep_reply_leases(now);
+        facts.sweep_reply_leases(now, &windows);
         Ok(SourceMaterialSnapshotV1 {
             now: now.clone(),
             known_exact: facts
@@ -428,10 +432,11 @@ impl CompanionSourceRuntimeV1 {
         expires: u64,
         now: &CanonicalTimestamp,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
+        let windows = lease_windows_at(now);
         self.facts
             .lock()
             .map_err(|_| AwarenessStoreError::Unavailable)?
-            .reserve_reply_lease(receipt, bindings, expires, now)
+            .reserve_reply_lease(receipt, bindings, expires, now, &windows)
     }
     pub(crate) fn reserve_retained_note_reply_lease(
         &self,
@@ -441,10 +446,11 @@ impl CompanionSourceRuntimeV1 {
         expires: u64,
         now: &CanonicalTimestamp,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
+        let windows = lease_windows_at(now);
         self.facts
             .lock()
             .map_err(|_| AwarenessStoreError::Unavailable)?
-            .reserve_retained_note_reply_lease(receipt, bindings, nodes, expires, now)
+            .reserve_retained_note_reply_lease(receipt, bindings, nodes, expires, now, &windows)
     }
     pub(crate) fn reserve_mixed_note_reply_lease(
         &self,
@@ -456,10 +462,13 @@ impl CompanionSourceRuntimeV1 {
         expires: u64,
         now: &CanonicalTimestamp,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
+        let windows = lease_windows_at(now);
         self.facts
             .lock()
             .map_err(|_| AwarenessStoreError::Unavailable)?
-            .reserve_mixed_note_reply_lease(receipt, bindings, nodes, retained, raw, expires, now)
+            .reserve_mixed_note_reply_lease(
+                receipt, bindings, nodes, retained, raw, expires, now, &windows,
+            )
     }
     /// Called before correction/Forget while its canonical lifecycle is held.
     pub(crate) fn invalidate_retained_note_leases(
@@ -1071,6 +1080,16 @@ fn event_loop(
         let _ = events.recv_timeout(timeout);
     }
     engine.close(&app.state::<AppState>().companion_awareness);
+}
+
+/// Every bound reply lease's row window at `now`, for the clean-up pass,
+/// gathered from the dispatch store and let go before the book is locked
+/// (WP-82). Callers must not hold the dispatch store's lock.
+fn lease_windows_at(now: &CanonicalTimestamp) -> LeaseWindows {
+    chrono::DateTime::parse_from_rfc3339(now.as_str())
+        .ok()
+        .and_then(|value| u64::try_from(value.timestamp()).ok())
+        .map_or_else(LeaseWindows::default, gather_lease_windows)
 }
 
 #[cfg(all(test, unix))]

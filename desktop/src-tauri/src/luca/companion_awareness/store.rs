@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use super::source_runtime::NativeReplyLeaseV1;
+use crate::luca::managed_dispatch_store::LeaseRowWindow;
 use luca_protocol::{
     canonical_sha256, recheck_awareness_eligibility, AwarenessAuthoritySnapshotV1,
     AwarenessChoicesV1, AwarenessError, AwarenessGrantStateV1, AwarenessGrantV1,
@@ -509,6 +510,8 @@ impl AwarenessStore {
         facts: &AwarenessHostFactsV1<'_>,
         binding: &luca_protocol::Sha256Ref,
         lease: &NativeReplyLeaseV1,
+        // The lease's row window, read by the caller for this check (WP-82).
+        row: LeaseRowWindow,
         mut resolve: impl FnMut(&AwarenessObservationRefV1, bool) -> AwarenessMaterialFactsV1,
     ) -> Result<(), AwarenessStoreError> {
         check_dependency(
@@ -519,7 +522,7 @@ impl AwarenessStore {
                 provider_egress_binding: Some(binding),
                 ..Default::default()
             },
-            Some(lease),
+            Some((lease, row)),
             &mut resolve,
         )
     }
@@ -782,7 +785,7 @@ fn check_current(
     facts: &AwarenessHostFactsV1<'_>,
     intended_use: AwarenessUseV1<'_>,
     raw: bool,
-    reply_lease: Option<&NativeReplyLeaseV1>,
+    reply_lease: Option<(&NativeReplyLeaseV1, LeaseRowWindow)>,
 ) -> Result<(), AwarenessStoreError> {
     observation.validate()?;
     let control = load_resident(connection, facts.owner_pubkey, facts.resident_pubkey)?;
@@ -825,11 +828,11 @@ fn check_current(
     // Only the opaque exact native turn lease substitutes its dispatch deadline
     // for capture TTL. Keep the actual clock, raw Pause/Resume floors above and
     // every current authority check below. No raw bytes are read or prolonged.
-    if let Some(lease) = reply_lease {
+    if let Some((lease, row)) = reply_lease {
         if !raw
             || intended_use.retain
             || intended_use.promote
-            || !lease.allows(observation, facts.now)
+            || !lease.allows(observation, facts.now, row)
         {
             return Err(AwarenessError::Expired.into());
         }
@@ -942,7 +945,7 @@ fn check_dependency(
     node: &OpaqueId,
     facts: &AwarenessHostFactsV1<'_>,
     intended_use: AwarenessUseV1<'_>,
-    reply_lease: Option<&NativeReplyLeaseV1>,
+    reply_lease: Option<(&NativeReplyLeaseV1, LeaseRowWindow)>,
     resolve: &mut impl FnMut(&AwarenessObservationRefV1, bool) -> AwarenessMaterialFactsV1,
 ) -> Result<(), AwarenessStoreError> {
     require_node(connection, facts.owner_pubkey, facts.resident_pubkey, node)?;
@@ -974,7 +977,7 @@ fn check_dependency(
     let mut roots = 0;
     for row in rows {
         let (id, kind, quarantined, retained) = row?;
-        if retained && reply_lease.is_some_and(|lease| !lease.admits_retained_path(node)) {
+        if retained && reply_lease.is_some_and(|(lease, _)| !lease.admits_retained_path(node)) {
             return Err(AwarenessStoreError::Invalid);
         }
         if quarantined == 1 {
@@ -1008,7 +1011,7 @@ fn check_dependency(
                     ..intended_use
                 },
                 !retained,
-                reply_lease.filter(|lease| !retained && lease.binding(&observation).is_some()),
+                reply_lease.filter(|(lease, _)| !retained && lease.binding(&observation).is_some()),
             )?;
         }
     }

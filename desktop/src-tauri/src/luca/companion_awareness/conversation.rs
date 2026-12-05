@@ -196,6 +196,10 @@ pub(crate) fn admit_reply(
     binding: &Sha256Ref,
     reply_lease: &super::source_runtime::NativeReplyLeaseV1,
     exchange_guests: &BTreeSet<Hex64>,
+    // The lease's row window, read fresh by the caller for this admission
+    // with the dispatch store let go: every lease time check below uses it
+    // (WP-82).
+    row: crate::luca::managed_dispatch_store::LeaseRowWindow,
 ) -> Result<(), ReplyAdmissionError> {
     if !receipt.fresh_native_history
         || !reply_lease.matches_receipt(receipt)
@@ -309,7 +313,8 @@ pub(crate) fn admit_reply(
             Some(reply_lease),
             !exchange_guests.is_empty(),
             |reference, retained| {
-                let facts = material.resolve_admitted_reply(reference, retained, reply_lease);
+                let facts =
+                    material.resolve_admitted_reply(reference, retained, reply_lease, row);
                 if !facts.source_fresh || facts.material_state != AwarenessMaterialStateV1::Available {
                     luca_log!(warn,
                         "luca-awareness-reply: dispatch={} stage=material_resolution observation={} retained={} fresh={} state={:?}",
@@ -318,6 +323,7 @@ pub(crate) fn admit_reply(
                 }
                 facts
             },
+            row,
         )
         .map_err(|error| rejected_source(receipt, "authority", error))
 }

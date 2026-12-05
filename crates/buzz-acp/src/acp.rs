@@ -87,8 +87,11 @@ const ARTIFACT_TOOL_NAMES: &[&str] = &[
 
 #[cfg(unix)]
 const MANAGED_PERMISSION_MAX_FRAME_BYTES: usize = 64 * 1024;
+/// The desktop's card deadline plus the asking side's grace: one number in
+/// one place (`luca_protocol::MANAGED_PERMISSION_TIMEOUT_SECS`).
 #[cfg(unix)]
-const MANAGED_PERMISSION_CLIENT_DEADLINE_SECS: u64 = 125;
+const MANAGED_PERMISSION_CLIENT_DEADLINE_SECS: u64 = luca_protocol::MANAGED_PERMISSION_TIMEOUT_SECS
+    + luca_protocol::MANAGED_PERMISSION_CLIENT_GRACE_SECS;
 #[cfg(unix)]
 static MANAGED_PERMISSION_CLIENT: std::sync::OnceLock<std::sync::Arc<ManagedPermissionClient>> =
     std::sync::OnceLock::new();
@@ -98,9 +101,80 @@ static MANAGED_PERMISSION_CLIENT: std::sync::OnceLock<std::sync::Arc<ManagedPerm
 /// signing broker and carries no resident secret or signing capability.
 #[cfg(unix)]
 struct ManagedPermissionClient {
-    stream: tokio::sync::Mutex<tokio::net::UnixStream>,
+    channel: tokio::sync::Mutex<ManagedChannel>,
     resident_pubkey: luca_protocol::Hex64,
     session_epoch: luca_protocol::SafeU53,
+    /// This client, so a withdrawal left half-written when its guard is
+    /// dropped can be finished by a short task of its own.
+    this: std::sync::Weak<ManagedPermissionClient>,
+}
+
+/// How long a task finishing a half-written withdrawal may take. The desktop
+/// reads the channel continuously, so this is only ever a backstop.
+#[cfg(unix)]
+const MANAGED_WITHDRAWAL_FINISH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The writing end of the private channel, with one rule for every write on
+/// it: a message that started is finished before another starts.
+///
+/// The desktop reads whole lines, so a message cut off part-way (its write
+/// cancelled with the turn, or the socket full) would glue onto the next one
+/// and the desktop would close the channel. Every message therefore goes
+/// whole into `unwritten` first and is written from there; whatever a
+/// cancelled or would-block write leaves stays there, and the next write on
+/// the channel finishes it before its own message goes out.
+#[cfg(unix)]
+struct ManagedChannel {
+    stream: tokio::net::UnixStream,
+    unwritten: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl ManagedChannel {
+    fn new(stream: tokio::net::UnixStream) -> Self {
+        Self {
+            stream,
+            unwritten: Vec::new(),
+        }
+    }
+
+    /// Put one whole message behind whatever is still going out.
+    fn queue(&mut self, message: &[u8]) {
+        self.unwritten.extend_from_slice(message);
+    }
+
+    /// Write as much as goes without waiting. An error is a real failure; a
+    /// full socket just leaves the rest queued.
+    fn write_ready(&mut self) -> std::io::Result<()> {
+        while !self.unwritten.is_empty() {
+            match self.stream.try_write(&self.unwritten) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(written) => {
+                    self.unwritten.drain(..written);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Write everything queued, waiting for room as needed. Cancel-safe:
+    /// what is not written yet stays queued for the next write.
+    async fn drain(&mut self) -> std::io::Result<()> {
+        loop {
+            self.write_ready()?;
+            if self.unwritten.is_empty() {
+                return Ok(());
+            }
+            self.stream.writable().await?;
+        }
+    }
+
+    /// The channel, for reading the desktop's reply.
+    fn stream(&mut self) -> &mut tokio::net::UnixStream {
+        &mut self.stream
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -299,19 +373,68 @@ impl ManagedPermissionClient {
             .ok_or_else(|| {
                 AcpError::Protocol("managed permission channel missing session binding".into())
             })?;
-        let client = std::sync::Arc::new(Self {
-            stream: tokio::sync::Mutex::new(
-                tokio::net::UnixStream::from_std(stream).map_err(AcpError::Io)?,
-            ),
+        let client = Self::new(
+            tokio::net::UnixStream::from_std(stream).map_err(AcpError::Io)?,
             resident_pubkey,
             session_epoch,
-        });
+        );
         // All pool slots share one serialized request/response reader. A
         // racing startup slot discards its duplicate and adopts the winner.
         let _ = MANAGED_PERMISSION_CLIENT.set(std::sync::Arc::clone(&client));
         Ok(Some(std::sync::Arc::clone(
             MANAGED_PERMISSION_CLIENT.get().unwrap_or(&client),
         )))
+    }
+
+    /// A client over an already-secured stream.
+    fn new(
+        stream: tokio::net::UnixStream,
+        resident_pubkey: luca_protocol::Hex64,
+        session_epoch: luca_protocol::SafeU53,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new_cyclic(|this| Self {
+            channel: tokio::sync::Mutex::new(ManagedChannel::new(stream)),
+            resident_pubkey,
+            session_epoch,
+            this: this.clone(),
+        })
+    }
+
+    /// Get the channel and put one request on it for the person.
+    ///
+    /// Waiting for the channel (another turn's card is open on it) is not
+    /// the person's wait, and it ends at `mark`'s bound, the turn's own hard
+    /// deadline, with no card raised. The guard is in place before the first
+    /// byte goes out, so however this is left, the desktop is never left with
+    /// a card nobody waits for (see [`OpenManagedRequest`]). The person's wait
+    /// begins once the request has been written.
+    async fn open_request<'a>(
+        &'a self,
+        message: Vec<u8>,
+        turn_id: &luca_protocol::OpaqueId,
+        acp_request_id: &str,
+        mark: &mut crate::person_wait::PersonWaitMark,
+    ) -> Result<OpenManagedRequest<'a>, AcpError> {
+        let channel = match mark.lock_until() {
+            Some(until) => {
+                let got = tokio::time::timeout_at(until, self.channel.lock()).await;
+                mark.channel_activity(tokio::time::Instant::now());
+                got.map_err(|_| {
+                    AcpError::Protocol(
+                        "managed request channel stayed busy past the turn's limit".into(),
+                    )
+                })?
+            }
+            None => {
+                let got = self.channel.lock().await;
+                mark.channel_activity(tokio::time::Instant::now());
+                got
+            }
+        };
+        let mut open = OpenManagedRequest::new(channel, self.this.clone(), turn_id, acp_request_id);
+        open.send_request(&message).await?;
+        mark.written(tokio::time::Instant::now());
+        Ok(open)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -323,8 +446,9 @@ impl ManagedPermissionClient {
         acp_request_id: &serde_json::Value,
         display: ManagedPermissionDisplayFields,
         options: Vec<luca_protocol::ManagedPermissionOptionV1>,
+        mark: &mut crate::person_wait::PersonWaitMark,
     ) -> Result<luca_protocol::ManagedPermissionDecisionV1, AcpError> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let match_fields = display.match_fields;
         let request = luca_protocol::ManagedPermissionRequestV1 {
             protocol: luca_protocol::MANAGED_PERMISSION_PROTOCOL.into(),
@@ -359,35 +483,32 @@ impl ManagedPermissionClient {
         request
             .validate()
             .map_err(|error| AcpError::Protocol(error.to_string()))?;
-        let mut stream = self.stream.lock().await;
-        let bytes = serde_json::to_vec(&request).map_err(AcpError::Json)?;
+        let mut bytes = serde_json::to_vec(&request).map_err(AcpError::Json)?;
         if bytes.len() > MANAGED_PERMISSION_MAX_FRAME_BYTES {
             return Err(AcpError::Protocol(
                 "managed permission request exceeds bound".into(),
             ));
         }
-        stream.write_all(&bytes).await?;
-        stream.write_all(b"\n").await?;
-        stream.flush().await?;
-        let mut reader = BufReader::new(&mut *stream);
+        bytes.push(b'\n');
+        // From here the card is open. Any way out but the desktop's own reply
+        // withdraws it (see `OpenManagedRequest`).
+        let mut open = self
+            .open_request(bytes, &request.turn_id, &request.acp_request_id, mark)
+            .await?;
+        let mut reader = BufReader::new(open.stream());
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_secs(MANAGED_PERMISSION_CLIENT_DEADLINE_SECS);
-        loop {
+        let decision = loop {
             let mut line = String::new();
-            let remaining = deadline
-                .checked_duration_since(tokio::time::Instant::now())
-                .ok_or_else(|| {
-                    AcpError::Timeout(std::time::Duration::from_secs(
-                        MANAGED_PERMISSION_CLIENT_DEADLINE_SECS,
-                    ))
-                })?;
-            let count = tokio::time::timeout(remaining, reader.read_line(&mut line))
-                .await
-                .map_err(|_| {
-                    AcpError::Timeout(std::time::Duration::from_secs(
-                        MANAGED_PERMISSION_CLIENT_DEADLINE_SECS,
-                    ))
-                })??;
+            let Ok(count) = tokio::time::timeout_at(deadline, reader.read_line(&mut line)).await
+            else {
+                // The card's whole limit ran out with no reply at all.
+                mark.expired();
+                return Err(AcpError::Timeout(std::time::Duration::from_secs(
+                    MANAGED_PERMISSION_CLIENT_DEADLINE_SECS,
+                )));
+            };
+            let count = count?;
             if count == 0 || line.len() > MANAGED_PERMISSION_MAX_FRAME_BYTES {
                 return Err(AcpError::Protocol(
                     "managed permission channel closed or exceeded bound".into(),
@@ -399,9 +520,175 @@ impl ManagedPermissionClient {
                 continue;
             };
             if decision.validate_for(&request).is_ok() {
-                return Ok(decision);
+                break decision;
             }
             tracing::warn!(target: "acp::permission", "discarded stale managed permission response");
+        };
+        // A "cancelled" that comes only once the card has been open its whole
+        // limit is the card running out, not the person answering.
+        if decision.disposition == luca_protocol::ManagedPermissionDispositionV1::Cancelled
+            && mark.ran_out(tokio::time::Instant::now())
+        {
+            mark.expired();
+        }
+        drop(reader);
+        open.answered();
+        Ok(decision)
+    }
+}
+
+/// The private channel, held for one request that is open for the person.
+///
+/// The channel carries one request at a time and the desktop serves it in
+/// order, so a request this side stops waiting for must not be left open
+/// there: the card would stay up answering nothing, and every later card from
+/// this resident would queue behind it until it expired. The guard exists
+/// before the request's first byte is written. If it is dropped before
+/// [`answered`](Self::answered) — the turn was cancelled and its future
+/// dropped, the wait ran out, the channel failed — then:
+/// - if none of the request went out, it is taken back off the channel and
+///   nothing is withdrawn;
+/// - otherwise one withdrawal naming only that request's own ids is queued
+///   behind it (so the request is finished first, and a cut-off request can
+///   never glue onto the next message), while this side still holds the
+///   channel, so nothing can come between the two.
+///
+/// `Drop` cannot await, so it writes what goes at once; if a tail is left and
+/// a runtime is at hand, a short task finishes it, and in any case the next
+/// write on the channel finishes it first.
+#[cfg(unix)]
+struct OpenManagedRequest<'a> {
+    channel: tokio::sync::MutexGuard<'a, ManagedChannel>,
+    client: std::sync::Weak<ManagedPermissionClient>,
+    withdrawal: Option<Vec<u8>>,
+    /// The request's length once it was queued on an otherwise empty channel.
+    request_len: Option<usize>,
+}
+
+#[cfg(unix)]
+impl<'a> OpenManagedRequest<'a> {
+    fn new(
+        channel: tokio::sync::MutexGuard<'a, ManagedChannel>,
+        client: std::sync::Weak<ManagedPermissionClient>,
+        turn_id: &luca_protocol::OpaqueId,
+        acp_request_id: &str,
+    ) -> Self {
+        let withdrawal = serde_json::to_vec(&luca_protocol::ManagedRequestWithdrawalV1::new(
+            turn_id.clone(),
+            acp_request_id.to_owned(),
+        ))
+        .ok()
+        .map(|mut frame| {
+            frame.push(b'\n');
+            frame
+        });
+        Self {
+            channel,
+            client,
+            withdrawal,
+            request_len: None,
+        }
+    }
+
+    /// Write the request itself, after whatever an earlier message left.
+    async fn send_request(&mut self, message: &[u8]) -> Result<(), AcpError> {
+        // Finish an earlier message first, so the request goes out on an
+        // empty channel and "none of it went out" can be told exactly.
+        self.channel.drain().await?;
+        self.request_len = Some(message.len());
+        self.channel.queue(message);
+        self.channel.drain().await?;
+        Ok(())
+    }
+
+    /// The desktop replied to this request itself: nothing to withdraw.
+    fn answered(&mut self) {
+        self.withdrawal = None;
+    }
+
+    /// The channel, for reading the reply.
+    fn stream(&mut self) -> &mut tokio::net::UnixStream {
+        self.channel.stream()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OpenManagedRequest<'_> {
+    fn drop(&mut self) {
+        let Some(frame) = self.withdrawal.take() else {
+            return;
+        };
+        let Some(request_len) = self.request_len else {
+            // The request was never queued: there is nothing to withdraw.
+            return;
+        };
+        if self.channel.unwritten.len() == request_len {
+            // Not one byte of it went out: take it back instead.
+            self.channel.unwritten.clear();
+            return;
+        }
+        self.channel.queue(&frame);
+        if self.channel.write_ready().is_err() {
+            // Body-free: the frame holds ids only, and none are logged.
+            tracing::warn!(
+                target: "acp::permission",
+                "managed request withdrawal could not be written"
+            );
+            return;
+        }
+        if self.channel.unwritten.is_empty() {
+            return;
+        }
+        let (Some(client), Ok(runtime)) =
+            (self.client.upgrade(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        // The guard is released when this returns; the task then takes the
+        // channel and finishes the tail, unless a newer write did first.
+        runtime.spawn(async move {
+            let finish = async {
+                let mut channel = client.channel.lock().await;
+                channel.drain().await
+            };
+            if !matches!(
+                tokio::time::timeout(MANAGED_WITHDRAWAL_FINISH, finish).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    target: "acp::permission",
+                    "managed request withdrawal could not be finished"
+                );
+            }
+        });
+    }
+}
+
+/// The error a turn ends with when a card for the person ran out its whole
+/// limit unanswered. It takes the idle path on purpose: the pool cancels the
+/// prompt cleanly and keeps the agent, and a managed channel turn that ends
+/// this way is shown as failed and is never retried on its own, so the person
+/// is not asked the same thing again.
+fn card_ran_out() -> AcpError {
+    tracing::warn!("a card for the person ran out unanswered — ending the turn");
+    AcpError::IdleTimeout(std::time::Duration::from_secs(
+        luca_protocol::MANAGED_PERMISSION_TIMEOUT_SECS,
+    ))
+}
+
+/// The error a prompt returns when one of its two limits runs out.
+fn turn_clock_error(
+    expiry: crate::person_wait::TurnClockExpiry,
+    idle_timeout: std::time::Duration,
+) -> AcpError {
+    match expiry {
+        crate::person_wait::TurnClockExpiry::Idle => {
+            tracing::warn!("idle timeout ({idle_timeout:?}) — no agent activity");
+            AcpError::IdleTimeout(idle_timeout)
+        }
+        crate::person_wait::TurnClockExpiry::Hard { silence } => {
+            tracing::warn!("hard turn timeout exceeded (silence {silence:?})");
+            AcpError::HardTimeout { silence }
         }
     }
 }
@@ -649,6 +936,17 @@ pub struct AcpClient {
     /// outside of a goose-native turn — the read loop's steer arm is
     /// disabled in that case.
     steer_rx: Option<tokio::sync::mpsc::Receiver<crate::pool::SteerRequest>>,
+    /// Per-turn clock of time spent waiting on the person, shared with the
+    /// main loop's lost-turn safety net. Installed by
+    /// [`install_person_wait`](Self::install_person_wait) at dispatch; the
+    /// read loop uses a copy, and the pool clears it when the turn ends
+    /// ([`clear_person_wait`](Self::clear_person_wait)), so it serves exactly
+    /// one turn.
+    person_wait: Option<crate::person_wait::PersonWaitClock>,
+    /// A cancel is draining the turn. Any request for the person that arrives
+    /// now is answered at once (approval cancelled, question declined),
+    /// without contacting the desktop: no card is raised, no clock moves.
+    cancelling: bool,
     /// Usage tracker — accumulates cumulative token counts from
     /// `_goose/unstable/session/update` notifications and computes per-turn
     /// deltas. Both goose and buzz-agent emit this notification; goose gates
@@ -1194,6 +1492,8 @@ impl AcpClient {
             artifact_observer: ArtifactObserverState::default(),
             active_run_id: None,
             steer_rx: None,
+            person_wait: None,
+            cancelling: false,
             goose_usage: UsageTracker::default(),
             final_message_capture: None,
             dropped_chunk_block_types: std::collections::BTreeSet::new(),
@@ -1538,7 +1838,8 @@ impl AcpClient {
         msg: &serde_json::Value,
     ) -> Result<bool, AcpError> {
         if self.restoring_session.is_some() && msg["method"] == "elicitation/create" {
-            self.handle_input_request(msg, None).await?;
+            self.handle_input_request(msg, None, &mut Default::default())
+                .await?;
             return Ok(true);
         }
         let Some((session_id, count)) = self.restoring_session.as_mut() else {
@@ -1715,6 +2016,7 @@ impl AcpClient {
         let params = build_prompt_params(session_id, prompt_blocks);
         let hard_deadline = tokio::time::Instant::now() + max_duration;
         self.current_hard_deadline = Some(hard_deadline);
+        self.cancelling = false;
 
         // Mark the usage tracker as in-flight for this turn BEFORE sending the
         // prompt so that any setup notifications recorded earlier are not
@@ -1838,6 +2140,13 @@ impl AcpClient {
         self.steer_rx = Some(rx);
     }
 
+    /// Install the clock this turn records its waits on the person into.
+    /// The read loop takes it; installing again replaces a clock an earlier
+    /// turn left untaken, whose waits nothing reads any more.
+    pub fn install_person_wait(&mut self, clock: crate::person_wait::PersonWaitClock) {
+        self.person_wait = Some(clock);
+    }
+
     /// Clear any installed steer receiver without consuming it.
     ///
     /// Called by `send_prompt_result` on every exit path of `run_prompt_task`
@@ -1846,6 +2155,12 @@ impl AcpClient {
     /// Idempotent — safe to call when `steer_rx` is already `None`.
     pub fn clear_steer_rx(&mut self) {
         self.steer_rx = None;
+    }
+
+    /// Drop a per-turn wait clock the read loop never took, so it cannot be
+    /// carried into another turn.
+    pub fn clear_person_wait(&mut self) {
+        self.person_wait = None;
     }
 
     /// Start collecting public final-answer chunks for one managed turn.
@@ -1927,6 +2242,7 @@ impl AcpClient {
     ) {
         self.artifact_observer.clear_tool_calls();
         self.permission_display_cache.clear();
+        self.cancelling = false;
         self.managed_turn_id = Some(turn_id.to_owned());
         self.managed_conversation_id = conversation_id.map(str::to_owned);
         self.managed_dispatch_receipt_id = dispatch_receipt_id.map(str::to_owned);
@@ -2036,6 +2352,23 @@ impl AcpClient {
     }
 
     async fn cancel_with_cleanup_until(
+        &mut self,
+        session_id: &str,
+        hard_deadline: tokio::time::Instant,
+    ) -> Result<StopReason, AcpError> {
+        // While the turn drains, a request for the person is answered at once
+        // and never reaches the desktop: a stopped turn must not raise a fresh
+        // card that waits hours. Cleared on every way out, and again when the
+        // next turn starts in case this future was dropped part-way.
+        self.cancelling = true;
+        let result = self
+            .cancel_with_cleanup_draining(session_id, hard_deadline)
+            .await;
+        self.cancelling = false;
+        result
+    }
+
+    async fn cancel_with_cleanup_draining(
         &mut self,
         session_id: &str,
         hard_deadline: tokio::time::Instant,
@@ -2317,10 +2650,12 @@ impl AcpClient {
                         self.handle_goose_usage_update(&msg);
                     }
                     "session/request_permission" => {
-                        self.handle_permission_request(&msg).await?;
+                        self.handle_permission_request(&msg, &mut Default::default())
+                            .await?;
                     }
                     "elicitation/create" => {
-                        self.handle_input_request(&msg, None).await?;
+                        self.handle_input_request(&msg, None, &mut Default::default())
+                            .await?;
                     }
                     other => {
                         // If the unknown message has an id, it's a request expecting a reply.
@@ -2399,20 +2734,19 @@ impl AcpClient {
         let mut pending_steer: Option<(u64, tokio::sync::oneshot::Sender<crate::pool::SteerAck>)> =
             None;
 
-        let now = Instant::now();
-        let mut idle_deadline = now + idle_timeout;
-        let mut hard_deadline = hard_deadline;
-        let mut last_activity_at = now;
+        // This turn's clock of time spent waiting on the person, if the pool
+        // installed one (channel turns). A copy: the pool clears the field
+        // when the turn ends.
+        let person_wait = self.person_wait.clone();
+
+        let mut clocks =
+            crate::person_wait::TurnClocks::start(Instant::now(), idle_timeout, hard_deadline);
 
         loop {
             // Determine which deadline fires first BEFORE sleeping — this is
             // the classification we'll use on timeout, immune to scheduler jitter.
-            let idle_fires_first = idle_deadline < hard_deadline;
-            let next_deadline = if idle_fires_first {
-                idle_deadline
-            } else {
-                hard_deadline
-            };
+            let idle_fires_first = clocks.idle_fires_first();
+            let next_deadline = clocks.next_deadline();
 
             // Pre-select deadline check — required by Max's review. Under
             // `biased`, a continuously-ready reader arm wins every poll and
@@ -2421,7 +2755,7 @@ impl AcpClient {
             // producing output (see `acp.rs:608` for why the hard deadline
             // exists). Check the classified deadline here so a steady-
             // stream agent is still bounded.
-            if Instant::now() >= next_deadline {
+            if let Some(expiry) = clocks.expired(Instant::now(), idle_fires_first) {
                 if let Some((_, ack_tx)) = pending_steer.take() {
                     // Prompt is timing out — release the withheld event via
                     // PromptCompletedNeutral (no fallback signal: there is
@@ -2429,14 +2763,7 @@ impl AcpClient {
                     // normal dispatch handles redelivery).
                     let _ = ack_tx.send(crate::pool::SteerAck::PromptCompletedNeutral);
                 }
-                if idle_fires_first {
-                    tracing::warn!("idle timeout ({idle_timeout:?}) — no agent activity");
-                    return Err(AcpError::IdleTimeout(idle_timeout));
-                } else {
-                    let silence = Instant::now().saturating_duration_since(last_activity_at);
-                    tracing::warn!("hard turn timeout exceeded (silence {silence:?})");
-                    return Err(AcpError::HardTimeout { silence });
-                }
+                return Err(turn_clock_error(expiry, idle_timeout));
             }
 
             // LinesCodec::new_with_max_length enforces MAX_LINE_SIZE at the
@@ -2526,14 +2853,10 @@ impl AcpClient {
                     if let Some((_, ack_tx)) = pending_steer.take() {
                         let _ = ack_tx.send(crate::pool::SteerAck::PromptCompletedNeutral);
                     }
-                    if idle_fires_first {
-                        tracing::warn!("idle timeout ({idle_timeout:?}) — no agent activity");
-                        return Err(AcpError::IdleTimeout(idle_timeout));
-                    } else {
-                        let silence = Instant::now().saturating_duration_since(last_activity_at);
-                        tracing::warn!("hard turn timeout exceeded (silence {silence:?})");
-                        return Err(AcpError::HardTimeout { silence });
-                    }
+                    return Err(turn_clock_error(
+                        clocks.classify(Instant::now(), idle_fires_first),
+                        idle_timeout,
+                    ));
                 }
             };
 
@@ -2586,9 +2909,7 @@ impl AcpClient {
                     self.trace_inbound_metadata(&msg);
                     self.observe_inbound(&msg);
 
-                    let activity_now = Instant::now();
-                    idle_deadline = activity_now + idle_timeout;
-                    last_activity_at = activity_now;
+                    clocks.activity(Instant::now());
 
                     // Steer response routing must come BEFORE the prompt
                     // response check: a steer response is a regular
@@ -2616,8 +2937,7 @@ impl AcpClient {
                                     } else {
                                         let renew_now = Instant::now();
                                         let new_deadline = renew_now + max_duration;
-                                        if new_deadline > hard_deadline {
-                                            hard_deadline = new_deadline;
+                                        if clocks.renew_hard(new_deadline) {
                                             self.current_hard_deadline = Some(new_deadline);
                                             tracing::info!(
                                                 "steer success: renewed hard deadline ({max_duration:?} from now)"
@@ -2651,20 +2971,50 @@ impl AcpClient {
                         match method {
                             "session/update" => {
                                 if self.handle_session_update(&msg) {
-                                    let activity_now = Instant::now();
-                                    idle_deadline = activity_now + idle_timeout;
-                                    last_activity_at = activity_now;
+                                    clocks.activity(Instant::now());
                                     tracing::debug!("idle clock reset: tool call started");
                                 }
                             }
                             "_goose/unstable/session/update" => {
                                 self.handle_goose_usage_update(&msg);
                             }
+                            // Both requests wait on the person, inline. While
+                            // they do, neither of this turn's clocks runs: the
+                            // time waited moves both deadlines forward, and the
+                            // shared clock holds the lost-turn safety net.
                             "session/request_permission" => {
-                                self.handle_permission_request(&msg).await?;
+                                let mut mark = crate::person_wait::PersonWaitMark::new(
+                                    person_wait.clone(),
+                                    clocks.hard_deadline(),
+                                );
+                                let handled = self.handle_permission_request(&msg, &mut mark).await;
+                                let expired = self.resume_after_person(&mut clocks, mark);
+                                handled?;
+                                if expired {
+                                    if let Some((_, ack_tx)) = pending_steer.take() {
+                                        let _ = ack_tx
+                                            .send(crate::pool::SteerAck::PromptCompletedNeutral);
+                                    }
+                                    return Err(card_ran_out());
+                                }
                             }
                             "elicitation/create" => {
-                                self.handle_input_request(&msg, Some(session_id)).await?;
+                                let mut mark = crate::person_wait::PersonWaitMark::new(
+                                    person_wait.clone(),
+                                    clocks.hard_deadline(),
+                                );
+                                let handled = self
+                                    .handle_input_request(&msg, Some(session_id), &mut mark)
+                                    .await;
+                                let expired = self.resume_after_person(&mut clocks, mark);
+                                handled?;
+                                if expired {
+                                    if let Some((_, ack_tx)) = pending_steer.take() {
+                                        let _ = ack_tx
+                                            .send(crate::pool::SteerAck::PromptCompletedNeutral);
+                                    }
+                                    return Err(card_ran_out());
+                                }
                             }
                             other => {
                                 // If the unknown message has an id, it's a request expecting a reply.
@@ -2687,6 +3037,24 @@ impl AcpClient {
                 }
             }
         }
+    }
+
+    /// One request's way to the person is over: settle it on the turn's
+    /// clocks ([`TurnClocks::after_person`](crate::person_wait::TurnClocks::after_person)),
+    /// and move the cancel path's inherited budget with them. Returns `true`
+    /// when the card ran out its whole limit and the turn must end.
+    fn resume_after_person(
+        &mut self,
+        clocks: &mut crate::person_wait::TurnClocks,
+        mark: crate::person_wait::PersonWaitMark,
+    ) -> bool {
+        if clocks.after_person(mark.settle(tokio::time::Instant::now())) {
+            return true;
+        }
+        if self.current_hard_deadline.is_some() {
+            self.current_hard_deadline = Some(clocks.hard_deadline());
+        }
+        false
     }
 
     /// Log a `session/update` notification via tracing.
@@ -2889,7 +3257,11 @@ impl AcpClient {
     ///
     /// The request `id` is stored as `serde_json::Value` to support both numeric
     /// and string IDs per JSON-RPC 2.0.
-    async fn handle_permission_request(&mut self, msg: &serde_json::Value) -> Result<(), AcpError> {
+    async fn handle_permission_request(
+        &mut self,
+        msg: &serde_json::Value,
+        mark: &mut crate::person_wait::PersonWaitMark,
+    ) -> Result<(), AcpError> {
         // Extract id as a Value — JSON-RPC 2.0 allows both numeric and string IDs.
         let id = msg
             .get("id")
@@ -2913,6 +3285,14 @@ impl AcpClient {
 
         #[cfg(unix)]
         if self.managed_identity {
+            if self.cancelling {
+                // The turn is being stopped: answer at once, raise no card.
+                self.write_ndjson(&permission_response_cancelled(&id))
+                    .await?;
+                self.permission_responded = true;
+                self.pending_permission_id = None;
+                return Ok(());
+            }
             let Some(permission) = self.managed_permission.as_ref() else {
                 self.write_ndjson(&permission_response_cancelled(&id))
                     .await?;
@@ -2962,6 +3342,7 @@ impl AcpClient {
                     &id,
                     display,
                     runtime_options,
+                    mark,
                 )
                 .await
             {

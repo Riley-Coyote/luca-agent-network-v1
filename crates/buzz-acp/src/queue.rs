@@ -182,6 +182,12 @@ pub struct EventQueue {
     /// Must be strictly greater than `max_turn_duration` so a turn running to
     /// the hard cap returns via `mark_complete` before the backstop fires.
     in_flight_deadline: Duration,
+    /// Per in-flight channel, the turn's clock of time spent waiting on the
+    /// person. The turn's own hard limit stands still while it waits, so this
+    /// backstop must too: it never expires a channel whose turn has a request
+    /// open for the person, and afterwards its deadline is later by the time
+    /// waited. A channel without a clock expires exactly as before.
+    person_waits: HashMap<Uuid, crate::person_wait::PersonWaitClock>,
 }
 
 impl EventQueue {
@@ -203,7 +209,38 @@ impl EventQueue {
             cancel_reasons: HashMap::new(),
             withheld_native_steer: HashMap::new(),
             in_flight_deadline: Duration::from_secs(DEFAULT_IN_FLIGHT_DEADLINE_SECS),
+            person_waits: HashMap::new(),
         }
+    }
+
+    /// Record the clock the turn now in flight for `channel_id` measures its
+    /// waits on the person with. Ignored for a channel that is not in flight.
+    pub fn track_person_wait(
+        &mut self,
+        channel_id: Uuid,
+        clock: crate::person_wait::PersonWaitClock,
+    ) {
+        if self.in_flight_channels.contains(&channel_id) {
+            self.person_waits.insert(channel_id, clock);
+        }
+    }
+
+    /// In-flight channels whose backstop has passed at `now`, after standing
+    /// still for every wait on the person their turn recorded.
+    fn expired_in_flight(&self, now: Instant) -> Vec<Uuid> {
+        self.in_flight_deadlines
+            .iter()
+            .filter(|(id, deadline)| match self.person_waits.get(id) {
+                None => now >= **deadline,
+                Some(clock) => {
+                    !clock.is_waiting()
+                        && deadline
+                            .checked_add(clock.waited_at(now))
+                            .is_some_and(|deadline| now >= deadline)
+                }
+            })
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// Set the in-flight backstop deadline from the configured max turn
@@ -222,15 +259,37 @@ impl EventQueue {
     /// via `mark_complete`), this is a no-op: a late ack never resurrects
     /// a deadline.
     pub fn extend_in_flight_deadline(&mut self, channel_id: Uuid, max_turn_secs: u64) {
+        self.extend_in_flight_deadline_at(channel_id, max_turn_secs, Instant::now());
+    }
+
+    /// [`extend_in_flight_deadline`](Self::extend_in_flight_deadline) at a
+    /// given `now`.
+    ///
+    /// The stored deadline is a base the backstop adds every wait on the
+    /// person to (see `expired_in_flight`). Waits recorded before this steer
+    /// are already behind it, so they come off the new base: the deadline in
+    /// force is exactly `now + max_turn_secs + buffer`, and from here it moves
+    /// only by waits after the steer, never by the earlier ones again.
+    fn extend_in_flight_deadline_at(&mut self, channel_id: Uuid, max_turn_secs: u64, now: Instant) {
+        let waited = self
+            .person_waits
+            .get(&channel_id)
+            .map(|clock| clock.waited_at(now))
+            .unwrap_or_default();
         if let Some(current) = self.in_flight_deadlines.get_mut(&channel_id) {
-            let extended = Instant::now()
-                + Duration::from_secs(max_turn_secs + IN_FLIGHT_DEADLINE_BUFFER_SECS);
-            if extended > *current {
-                tracing::info!(
-                    %channel_id,
-                    "extending in-flight deadline by {max_turn_secs}s + {IN_FLIGHT_DEADLINE_BUFFER_SECS}s buffer"
-                );
-                *current = extended;
+            let extended =
+                now + Duration::from_secs(max_turn_secs + IN_FLIGHT_DEADLINE_BUFFER_SECS);
+            // A base that cannot have the waits added is already later than
+            // any deadline: it never moves backward.
+            let in_force = current.checked_add(waited);
+            if in_force.is_some_and(|in_force| extended > in_force) {
+                if let Some(base) = extended.checked_sub(waited) {
+                    tracing::info!(
+                        %channel_id,
+                        "extending in-flight deadline by {max_turn_secs}s + {IN_FLIGHT_DEADLINE_BUFFER_SECS}s buffer"
+                    );
+                    *current = base;
+                }
             }
         }
     }
@@ -275,12 +334,7 @@ impl EventQueue {
         let now = Instant::now();
 
         // Auto-expire any stuck in-flight entries that missed mark_complete.
-        let expired: Vec<Uuid> = self
-            .in_flight_deadlines
-            .iter()
-            .filter(|(_, deadline)| now >= **deadline)
-            .map(|(id, _)| *id)
-            .collect();
+        let expired: Vec<Uuid> = self.expired_in_flight(now);
         for id in expired {
             let lost_events = self.in_flight_batch_sizes.remove(&id).unwrap_or(0);
             tracing::error!(
@@ -292,6 +346,7 @@ impl EventQueue {
             );
             self.in_flight_channels.remove(&id);
             self.in_flight_deadlines.remove(&id);
+            self.person_waits.remove(&id);
             // Recover any withheld goose-native steer events for the expired
             // channel back to the queue front so normal dispatch delivers
             // them. Unlike the in-flight batch above (already delivered to a
@@ -407,6 +462,7 @@ impl EventQueue {
     pub fn mark_complete(&mut self, channel_id: Uuid) {
         self.in_flight_channels.remove(&channel_id);
         self.in_flight_deadlines.remove(&channel_id);
+        self.person_waits.remove(&channel_id);
         self.in_flight_batch_sizes.remove(&channel_id);
         let now = Instant::now();
         match self.retry_after.get(&channel_id) {
@@ -574,12 +630,7 @@ impl EventQueue {
         let now = Instant::now();
 
         // Auto-expire stuck in-flight entries (same logic as flush_next).
-        let expired: Vec<Uuid> = self
-            .in_flight_deadlines
-            .iter()
-            .filter(|(_, deadline)| now >= **deadline)
-            .map(|(id, _)| *id)
-            .collect();
+        let expired: Vec<Uuid> = self.expired_in_flight(now);
         for id in expired {
             let lost_events = self.in_flight_batch_sizes.remove(&id).unwrap_or(0);
             tracing::error!(
@@ -591,6 +642,7 @@ impl EventQueue {
             );
             self.in_flight_channels.remove(&id);
             self.in_flight_deadlines.remove(&id);
+            self.person_waits.remove(&id);
             // Symmetric with the flush_next expiry block: recover withheld
             // goose-native steer events for the expired channel so they are
             // not permanently orphaned in the side table.
@@ -5419,6 +5471,104 @@ mod tests {
             q.in_flight_channels.contains(&ch),
             "ch must still be in-flight after has_flushable_work finds ch2 work"
         );
+    }
+
+    // ── WP-82: the lost-turn safety net stands still while the person is asked ──
+
+    /// A turn whose backstop has already passed is NOT released while it has
+    /// a request open for the person, however long that has been.
+    #[test]
+    fn backstop_never_expires_a_turn_waiting_on_the_person() {
+        let mut q = EventQueue::new(DedupMode::Queue);
+        let ch = Uuid::new_v4();
+        q.in_flight_channels.insert(ch);
+        q.in_flight_deadlines.insert(ch, Instant::now());
+        q.in_flight_batch_sizes.insert(ch, 1);
+        let clock = crate::person_wait::PersonWaitClock::new();
+        q.track_person_wait(ch, clock.clone());
+        let open = clock.begin();
+
+        q.push(make_queued(ch, "held"));
+        assert!(q.flush_next().is_none(), "a waiting turn keeps its channel");
+        assert!(!q.has_flushable_work());
+        assert!(q.in_flight_channels.contains(&ch));
+        drop(open);
+    }
+
+    /// After the answer, the backstop is later by exactly the time waited: a
+    /// deadline that passed during the wait is not yet due, and one that
+    /// passed longer ago than the wait is.
+    #[test]
+    fn backstop_moves_forward_by_the_time_waited_and_no_more() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(60 * 60);
+        let q_for = |deadline: Instant| {
+            let mut q = EventQueue::new(DedupMode::Queue);
+            let ch = Uuid::new_v4();
+            q.in_flight_channels.insert(ch);
+            q.in_flight_deadlines.insert(ch, deadline);
+            let clock = crate::person_wait::PersonWaitClock::new();
+            let open = clock.begin_at(start);
+            open.end_at(start + hour);
+            q.track_person_wait(ch, clock);
+            (q, ch)
+        };
+        // Deadline at `start`; one hour waited: due at start + 1h.
+        let (q, ch) = q_for(start);
+        assert!(q
+            .expired_in_flight(start + hour - Duration::from_secs(1))
+            .is_empty());
+        assert_eq!(q.expired_in_flight(start + hour), vec![ch]);
+    }
+
+    /// Waits recorded before a steer are not counted again: three hours
+    /// waited, then a steer, and the deadline in force is exactly the steer's
+    /// own hard cap plus its buffer. A wait after the steer still moves it.
+    #[test]
+    fn a_steer_after_three_hours_waited_sets_exactly_the_hard_cap_plus_buffer() {
+        let start = Instant::now();
+        let hours = |count: u64| Duration::from_secs(count * 60 * 60);
+        let max_turn_secs = 600;
+        let mut q = EventQueue::new(DedupMode::Queue);
+        let ch = Uuid::new_v4();
+        q.in_flight_channels.insert(ch);
+        q.in_flight_deadlines.insert(
+            ch,
+            start + Duration::from_secs(max_turn_secs + IN_FLIGHT_DEADLINE_BUFFER_SECS),
+        );
+        let clock = crate::person_wait::PersonWaitClock::new();
+        clock.begin_at(start).end_at(start + hours(3));
+        q.track_person_wait(ch, clock.clone());
+        let steer_at = start + hours(3) + Duration::from_secs(60);
+        q.extend_in_flight_deadline_at(ch, max_turn_secs, steer_at);
+        let due = steer_at + Duration::from_secs(max_turn_secs + IN_FLIGHT_DEADLINE_BUFFER_SECS);
+        assert!(q.expired_in_flight(due - Duration::from_secs(1)).is_empty());
+        assert_eq!(q.expired_in_flight(due), vec![ch], "not three hours later");
+        // A wait after the steer moves it by that wait only.
+        let after = steer_at + Duration::from_secs(10);
+        clock.begin_at(after).end_at(after + hours(1));
+        assert!(q
+            .expired_in_flight(due + hours(1) - Duration::from_secs(1))
+            .is_empty());
+        assert_eq!(q.expired_in_flight(due + hours(1)), vec![ch]);
+    }
+
+    /// A turn that never asked the person expires exactly as before, and a
+    /// clock is forgotten with its channel.
+    #[test]
+    fn backstop_without_a_wait_is_unchanged_and_clocks_go_with_their_channel() {
+        let mut q = EventQueue::new(DedupMode::Queue);
+        let ch = Uuid::new_v4();
+        let deadline = Instant::now();
+        q.in_flight_channels.insert(ch);
+        q.in_flight_deadlines.insert(ch, deadline);
+        q.track_person_wait(ch, crate::person_wait::PersonWaitClock::new());
+        assert_eq!(q.expired_in_flight(deadline), vec![ch]);
+        q.mark_complete(ch);
+        assert!(q.person_waits.is_empty());
+        // A clock for a channel not in flight is not kept.
+        q.track_person_wait(Uuid::new_v4(), crate::person_wait::PersonWaitClock::new());
+        assert!(q.person_waits.is_empty());
     }
 
     // ── F2 case 2.5: steer renewal is monotonic across repeated steers ───────

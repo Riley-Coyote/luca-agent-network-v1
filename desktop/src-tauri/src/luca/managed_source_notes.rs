@@ -216,6 +216,9 @@ pub(super) fn write_optional_source_notes(
                     (note.seal.node.clone(), note.seal.parents.clone(), refs)
                 })
                 .collect::<Vec<_>>();
+            // The reply lease's row window, from the dispatch store this
+            // path already holds (WP-82); no other lock is taken for it.
+            let row = dispatch.lease_row_window(&reply, unix_time_millis() / 1000);
             let _ = state.companion_awareness.with_retained_note_history_lease(
                 lease,
                 &facts,
@@ -290,6 +293,7 @@ pub(super) fn write_optional_source_notes(
                     );
                     let _ = writer.set_write_timeout(None);
                 },
+                row,
             );
             if attempted.is_none() {
                 result.awareness_context = None;

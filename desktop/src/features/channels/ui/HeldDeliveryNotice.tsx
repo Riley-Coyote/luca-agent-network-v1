@@ -1,6 +1,8 @@
 import { Square } from "lucide-react";
 import "@/shared/styles/globals/temporary-surfaces.css";
 
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
+import { cardFor } from "@/shared/lib/waitingOnYou";
 import type { HeldDeliveryNotice as HeldDeliveryNoticeState } from "./useHeldDeliveryNotice";
 
 /**
@@ -19,6 +21,11 @@ export function HeldDeliveryNotice({
   onInterrupt: () => void;
 }) {
   const several = notice.residentPubkeys.length > 1;
+  const cards = useOpenCards();
+  // One resident waiting on you here is not working (WP-82).
+  const waiting = several
+    ? null
+    : cardFor(cards, notice.residentPubkeys[0], notice.channelId).here;
   return (
     <div
       className="luca-measure pointer-events-auto mb-2"
@@ -28,9 +35,19 @@ export function HeldDeliveryNotice({
     >
       <div className="luca-temporary-notice flex flex-wrap items-center gap-3 rounded-xl bg-muted/70 px-4 py-2.5">
         <p className="min-w-[min(100%,16rem)] flex-1 text-sm text-muted-foreground">
-          {several ? "Residents are" : `${residentName} is`} still working —
-          your message is queued and will be delivered when{" "}
-          {several ? "they finish" : "they're done"}.
+          {waiting ? (
+            <>
+              {residentName} is waiting for your{" "}
+              {waiting.kind === "question" ? "answer" : "OK"} — your message is
+              queued and will be delivered after.
+            </>
+          ) : (
+            <>
+              {several ? "Residents are" : `${residentName} is`} still working —
+              your message is queued and will be delivered when{" "}
+              {several ? "they finish" : "they're done"}.
+            </>
+          )}
         </p>
         <button
           className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-background disabled:cursor-default disabled:opacity-45"

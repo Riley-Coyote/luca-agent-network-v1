@@ -98,3 +98,37 @@ test("ordinary following and other permissions do not acquire Customize", () => 
     assert.ok(choices(html).includes("once"));
   }
 });
+
+function drawAsked(askedAtMs, common = { "data-testid": "ask" }) {
+  return renderToStaticMarkup(
+    createElement(PermissionAsk, {
+      common,
+      pending: {
+        askedAtMs,
+        pendingId: "permission-asked",
+        offer: { deny: true, once: true, alwaysHere: false },
+        request: {
+          protocol: "luca.managed.permission.v1",
+          title: "Read records",
+        },
+      },
+      surface: true,
+      summary: "Luca asks",
+    }),
+  );
+}
+test("in its conversation a card says when it was asked, once a minute old (WP-82)", () => {
+  const old = drawAsked(Date.now() - 12 * 60_000);
+  assert.match(old, /data-testid="ask-asked-at"/);
+  assert.match(old, / · Asked /);
+  assert.doesNotMatch(drawAsked(Date.now() - 30_000), /Asked /);
+  assert.doesNotMatch(drawAsked(undefined), /Asked /);
+  // In a list the note says how long it waited; the row never says both.
+  assert.doesNotMatch(
+    drawAsked(Date.now() - 12 * 60_000, {
+      "data-testid": "ask",
+      onOpen: () => {},
+    }),
+    /Asked /,
+  );
+});

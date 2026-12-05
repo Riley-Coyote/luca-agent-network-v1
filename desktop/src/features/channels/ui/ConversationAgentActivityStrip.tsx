@@ -38,6 +38,16 @@ import {
   useRuntimeTaskHandoffRows,
 } from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
+import { focusWaitingCard } from "@/features/capabilities/focusWaitingCard";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
+import { useChannelsQuery } from "@/features/channels/hooks";
+import { isGenericDmChannelName } from "@/features/sidebar/lib/railHomes";
+import {
+  cardFor,
+  type OpenCard,
+  waitingElsewhere,
+  waitingLine,
+} from "@/shared/lib/waitingOnYou";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import {
   EMPTY_ACTIVITY_SHELF_SLOTS,
@@ -111,6 +121,64 @@ type ActivityShelfItem = {
   startedAt: number | null;
   steps: readonly ManagedTurnActivityStep[];
 };
+
+/** The conversation the strip is drawn in, for the lines that say a
+ *  resident waits on you (WP-82). */
+const ActivityConversation = React.createContext<string | null>(null);
+
+/** What a live resident's line says about a card it waits on you for: in
+ *  this conversation, or elsewhere. */
+function useWaitingOnYou(pubkey: string, live: boolean) {
+  const conversationId = React.useContext(ActivityConversation);
+  const cards = useOpenCards();
+  return live
+    ? cardFor(cards, pubkey, conversationId)
+    : { elsewhere: null, here: null };
+}
+
+/**
+ * A resident working here while its open card waits in another conversation:
+ * one quiet pointer that opens that conversation, card in view (WP-82, R5).
+ * A resident holds one card at a time, so this is how a card elsewhere
+ * stays findable from here.
+ */
+function WaitingElsewhere({ card }: { card: OpenCard }) {
+  const { goChannel } = useAppNavigation();
+  const channel = useChannelsQuery().data?.find(
+    (each) => each.id === card.conversationId,
+  );
+  const name =
+    channel && !isGenericDmChannelName(channel.name)
+      ? channel.name.trim()
+      : "another conversation";
+  return (
+    <button
+      className="luca-activity-item__action"
+      data-testid="resident-activity-waiting-elsewhere"
+      onClick={() => {
+        void Promise.resolve(goChannel(card.conversationId)).then(() =>
+          focusWaitingCard(card.pendingId),
+        );
+      }}
+      type="button"
+    >
+      <span>{waitingElsewhere(card.kind, name)}</span>
+    </button>
+  );
+}
+
+/** The work tray's word for a resident: what it waits on you for, else its
+ *  phase. */
+function ActivityStateWord({ item }: { item: ActivityShelfItem }) {
+  const waiting = useWaitingOnYou(item.pubkey, isLiveState(item.state));
+  return (
+    <span>
+      {waiting.here
+        ? waitingLine(waiting.here.kind)
+        : conversationActivityLabel(item.state)}
+    </span>
+  );
+}
 
 /** A resident is still working; nothing has settled and nothing has failed. */
 function isLiveState(state: ConversationActivityState) {
@@ -514,6 +582,7 @@ function ActivityItem({
   const terminal = isTerminalConversationActivity(item.state);
   const live = isLiveState(item.state);
   const step = currentActivityStep(item.steps);
+  const waiting = useWaitingOnYou(item.pubkey, live);
   return (
     <div
       className={cn(
@@ -538,7 +607,18 @@ function ActivityItem({
         {compact ? (
           <span className="luca-activity-item__name">{item.name}</span>
         ) : null}
-        {live && item.startedAt !== null ? (
+        {waiting.here ? (
+          // Waiting on you is not working: no clock, no phase, Needs you's
+          // words (WP-82).
+          <span
+            className="luca-activity-item__state"
+            data-waiting-on-you={waiting.here.kind}
+          >
+            <span className="luca-activity-item__label">
+              {waitingLine(waiting.here.kind)}
+            </span>
+          </span>
+        ) : live && item.startedAt !== null ? (
           <ActivityWait
             detail={step ? managedActivityStepDetail(step) : null}
             label={
@@ -557,6 +637,7 @@ function ActivityItem({
           </span>
         )}
       </button>
+      {waiting.elsewhere ? <WaitingElsewhere card={waiting.elsewhere} /> : null}
       {item.steps.length > 0 && onToggleDetails ? (
         <ActivitySteps
           expanded={expanded}
@@ -685,7 +766,19 @@ function normalizedStateMap(
 const conversationTasks = (task: RuntimeTaskProjection) =>
   runtimeTasksKey(task.conversationId);
 
-export function ConversationAgentActivityStrip({
+/** The strip, told which conversation it is drawn in so a resident's line
+ *  can say it waits on you here or point to where it does (WP-82). */
+export function ConversationAgentActivityStrip(
+  props: ConversationAgentActivityStripProps,
+) {
+  return (
+    <ActivityConversation.Provider value={props.channelId}>
+      <ConversationAgentActivityStripBody {...props} />
+    </ActivityConversation.Provider>
+  );
+}
+
+function ConversationAgentActivityStripBody({
   agents,
   channelId,
   onOpenResident,
@@ -1241,7 +1334,7 @@ export function ConversationAgentActivityStrip({
               <section className="luca-work-tray__run" key={item.key}>
                 <div className="luca-work-tray__run-heading">
                   <span>{item.name}</span>
-                  <span>{conversationActivityLabel(item.state)}</span>
+                  <ActivityStateWord item={item} />
                 </div>
                 {item.steps.length > 0 ? (
                   <div className="luca-activity-steps__list">

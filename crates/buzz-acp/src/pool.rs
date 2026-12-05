@@ -2280,6 +2280,7 @@ fn send_prompt_result(
         serde_json::json!({"status": terminal_status}),
     );
     agent.acp.clear_steer_rx();
+    agent.acp.clear_person_wait();
     agent.acp.clear_managed_turn_id();
     let private_output = if matches!(source, PromptSource::Continuity(_))
         && matches!(outcome, PromptOutcome::Ok(StopReason::EndTurn))

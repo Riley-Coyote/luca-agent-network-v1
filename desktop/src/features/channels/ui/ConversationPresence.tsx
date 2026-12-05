@@ -10,6 +10,7 @@ import {
   mindStateLabel,
   useMindState,
 } from "@/features/agents/lib/useMindState";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import {
   conversationActivityLabel,
@@ -19,6 +20,7 @@ import type { ChannelAgentSessionAgent } from "@/features/channels/ui/useChannel
 import { managedActivityStepLabel } from "@/features/messages/lib/managedOperationalStatus";
 import type { ManagedConversationActivity } from "@/features/messages/managedPresentationTypes";
 import { normalizePubkey } from "@/shared/lib/pubkey";
+import { cardFor, waitingLine } from "@/shared/lib/waitingOnYou";
 import { AgentDendrite } from "@/shared/ui/dendrite/AgentDendrite";
 import { useAgentChatPicture } from "@/features/agents/lib/agentChatPicture";
 import { useIdentityQuery } from "@/shared/api/hooks";
@@ -70,6 +72,7 @@ export function useConversationPresenceLine({
   const key = agent ? normalizePubkey(agent.pubkey) : null;
   const working = useAgentWorking(key);
   const channelsQuery = useChannelsQuery();
+  const cards = useOpenCards();
   const state = useMindState(key, {
     availability:
       agent?.status === "stopped" || agent?.status === "not_deployed"
@@ -80,6 +83,10 @@ export function useConversationPresenceLine({
   });
   return React.useMemo(() => {
     if (!key) return null;
+    // Waiting on you here is not working: the mark rests and the words say
+    // what it waits for, in Needs you's words (WP-82).
+    const waiting = cardFor(cards, key, channelId).here;
+    if (waiting) return { live: false, text: waitingLine(waiting.kind) };
     for (const [pubkey, activity] of managedActivity ?? []) {
       if (normalizePubkey(pubkey) !== key || activity.settled) continue;
       const phase = activity.phase;
@@ -128,6 +135,7 @@ export function useConversationPresenceLine({
       return { live: false, text: mindStateLabel(state) };
     return { live: false, rest: state === "off" ? "off" : "name", text: name };
   }, [
+    cards,
     channelId,
     channelsQuery.data,
     key,

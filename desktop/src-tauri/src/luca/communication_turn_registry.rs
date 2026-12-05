@@ -154,6 +154,33 @@ pub(crate) fn authorize_unique(
     Ok(turn)
 }
 
+/// The dispatch of the one active turn with exactly these coordinates, for a
+/// question or approval card that turn raised (WP-82). Every coordinate is
+/// set by the desktop or the harness: the private socket binds the resident
+/// and epoch, and the harness stamps its own turn id and conversation on the
+/// card. `None` when no turn, or more than one, matches.
+pub(crate) fn dispatch_for_turn(
+    resident_pubkey: &str,
+    session_epoch: u64,
+    conversation_id: &str,
+    turn_id: &str,
+) -> Option<OpaqueId> {
+    let turns = lock_registry();
+    let mut matches = turns.values().filter(|turn| {
+        turn.resident_pubkey
+            .as_str()
+            .eq_ignore_ascii_case(resident_pubkey)
+            && turn.session_epoch.get() == session_epoch
+            && turn.conversation_id.as_str() == conversation_id
+            && turn.turn_id.as_str() == turn_id
+    });
+    let turn = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(turn.dispatch_receipt_id.clone())
+}
+
 /// Revoke one exact turn before cancellation acknowledgement or replacement
 /// runtime exposure. The dispatch receipt is part of the key so a duplicate
 /// turn label can never revoke a different owner-authorized dispatch.
@@ -367,5 +394,51 @@ mod tests {
         terminal_a.kind = ManagedPresentationKindV1::Cancelled;
         observe_accepted_frame(&terminal_a).unwrap();
         assert!(authorize(&resident, 7, "conversation-3", "turn-b", "dispatch-turn-b").is_ok());
+    }
+
+    #[test]
+    fn a_card_finds_only_its_own_turns_dispatch() {
+        let _registry = exclusive_registry_for_test();
+        let resident = "44".repeat(32);
+        let other = "55".repeat(32);
+        for (who, turn) in [
+            (&resident, "turn-a"),
+            (&resident, "turn-b"),
+            (&other, "turn-a"),
+        ] {
+            observe_accepted_frame(&frame(
+                who,
+                "conversation-4",
+                turn,
+                ManagedPresentationKindV1::TurnStarted,
+            ))
+            .unwrap();
+        }
+        assert_eq!(
+            dispatch_for_turn(&resident, 7, "conversation-4", "turn-a")
+                .unwrap()
+                .as_str(),
+            "dispatch-turn-a"
+        );
+        assert_eq!(
+            dispatch_for_turn(&resident, 7, "conversation-4", "turn-b")
+                .unwrap()
+                .as_str(),
+            "dispatch-turn-b"
+        );
+        // Another epoch, conversation or turn finds nothing.
+        assert!(dispatch_for_turn(&resident, 8, "conversation-4", "turn-a").is_none());
+        assert!(dispatch_for_turn(&resident, 7, "conversation-5", "turn-a").is_none());
+        assert!(dispatch_for_turn(&resident, 7, "conversation-4", "turn-c").is_none());
+        // A turn that ended links nothing.
+        let mut ended = frame(
+            &resident,
+            "conversation-4",
+            "turn-a",
+            ManagedPresentationKindV1::TurnStarted,
+        );
+        ended.kind = ManagedPresentationKindV1::Completed;
+        observe_accepted_frame(&ended).unwrap();
+        assert!(dispatch_for_turn(&resident, 7, "conversation-4", "turn-a").is_none());
     }
 }

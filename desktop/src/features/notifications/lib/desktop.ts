@@ -30,10 +30,17 @@ export type DesktopNotificationTarget = {
   kind: number | null;
   pubkey?: string;
   threadRootId?: string | null;
+  /** A random id for one waiting question or approval's notification
+   *  (WP-82), mapped in memory to the card it brings into view on click.
+   *  Never the card's own id, never its words. */
+  waitingCardClickId?: string | null;
 };
 
 type DesktopNotificationPayload = {
   body?: string;
+  /** Asked once more just before the notification is shown, after the
+   *  permission check; `false` drops it (its reason went away meanwhile). */
+  stillWanted?: () => boolean;
   target?: DesktopNotificationTarget;
   title: string;
 };
@@ -88,6 +95,10 @@ function parseNotificationTarget(
     typeof candidate.pubkey === "string" ? candidate.pubkey : undefined;
   const threadRootId =
     typeof candidate.threadRootId === "string" ? candidate.threadRootId : null;
+  const waitingCardClickId =
+    typeof candidate.waitingCardClickId === "string"
+      ? candidate.waitingCardClickId
+      : null;
 
   if (!channelId && !eventId) {
     return null;
@@ -102,6 +113,7 @@ function parseNotificationTarget(
     kind,
     pubkey,
     threadRootId,
+    ...(waitingCardClickId ? { waitingCardClickId } : {}),
   };
 }
 
@@ -290,6 +302,9 @@ export async function sendDesktopNotification(
   payload: DesktopNotificationPayload,
 ): Promise<boolean> {
   if ((await getDesktopNotificationPermissionState()) !== "granted") {
+    return false;
+  }
+  if (payload.stillWanted && !payload.stillWanted()) {
     return false;
   }
 

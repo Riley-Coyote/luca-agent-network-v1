@@ -82,6 +82,11 @@ import { useChatMarkAppearance } from "@/features/messages/lib/chatMarkAppearanc
 import { useStreamingTextEffect } from "@/features/messages/lib/streamingTextPreference";
 import { InChatAgentMark } from "./InChatAgentMark";
 import { plainExpressionText } from "@/shared/lib/plainExpressionText";
+import {
+  openCardById,
+  useWaitingCardId,
+} from "@/features/capabilities/waitingOnYouStore";
+import { waitingLine } from "@/shared/lib/waitingOnYou";
 
 const DiffMessage = React.lazy(() => import("./DiffMessage"));
 const DiffMessageExpanded = React.lazy(() => import("./DiffMessageExpanded"));
@@ -425,6 +430,13 @@ export const MessageRow = React.memo(
       ),
     );
     const interruptedOwnerReceipt = interruptedReceipts.has(message.id);
+    // One primitive about this row: the id of a card open for the owner from
+    // this resident in this conversation, or null. A card opening re-renders
+    // only the rows it concerns (WP-82).
+    const waitingCardId = useWaitingCardId(
+      message.managedPresentation || activityTrace ? message.pubkey : null,
+      channelId,
+    );
 
     const indentRem = getThreadReplyIndentRem(message.depth);
     const descendantGuideOffsetRem = connectDescendants
@@ -758,17 +770,27 @@ export const MessageRow = React.memo(
           residentMarkLive === "writing" && message.body === ""
           ? "writing"
           : null;
+    // WP-82: a live turn with a card open for the owner in this conversation
+    // is waiting on them, not working, and says so in the words every place
+    // uses. Its cells rest; its Stop stays.
+    const waitingOnYou =
+      waitingCardId &&
+      (activityTrace ? activityTrace.status === "working" : activityWord)
+        ? openCardById(waitingCardId)
+        : null;
     // Said once, where the row's phase word lives: in the header while no
     // text has arrived, on the status line once the reply has begun. Never
     // both. If the header has no live word to replace, the status line says
-    // it, so the sentence is never lost either.
+    // it, so the sentence is never lost either. A turn waiting on the owner
+    // is silent for that reason, not the model's: it says only that.
     const headerShowsModelCopy = Boolean(
-      modelUnreachableCopy &&
+      !waitingOnYou &&
+        modelUnreachableCopy &&
         replyBody.length === 0 &&
         (activityTrace ? activityTrace.status === "working" : activityWord),
     );
     const statusLineModelUnreachable =
-      modelUnreachableCopy && !headerShowsModelCopy
+      modelUnreachableCopy && !headerShowsModelCopy && !waitingOnYou
         ? (message.managedPresentation?.modelUnreachable ?? null)
         : null;
     const managedStatusNode = (() => {
@@ -826,6 +848,7 @@ export const MessageRow = React.memo(
     // What the runtime narrated, when it said anything the verb did not.
     const narration =
       privateTraceConversation &&
+      !waitingOnYou &&
       activityWord &&
       message.managedPresentation?.activityLabel &&
       message.managedPresentation.activityLabel !== activityWord
@@ -902,14 +925,18 @@ export const MessageRow = React.memo(
           >
             {stopping
               ? "stopping"
-              : headerShowsModelCopy && modelUnreachableCopy
-                ? modelUnreachableCopy.label
-                : activityWord}
+              : waitingOnYou
+                ? waitingLine(waitingOnYou.kind)
+                : headerShowsModelCopy && modelUnreachableCopy
+                  ? modelUnreachableCopy.label
+                  : activityWord}
             {/* The word says what; the cells say it is alive. A turn being
                 stopped is winding down, so it says so and goes still. A turn
                 whose model can't be reached is waiting, so its cells rest. */}
             {stopping ? null : (
-              <ThinkingCells resting={Boolean(modelUnreachableCopy)} />
+              <ThinkingCells
+                resting={Boolean(modelUnreachableCopy || waitingOnYou)}
+              />
             )}
           </span>
         ) : null}
@@ -1013,6 +1040,7 @@ export const MessageRow = React.memo(
         }
         stopping={stopping}
         waitingOnModel={Boolean(modelUnreachableCopy)}
+        waitingOnYou={waitingOnYou?.kind ?? null}
         modelUnreachableLabel={
           headerShowsModelCopy ? (modelUnreachableCopy?.label ?? null) : null
         }

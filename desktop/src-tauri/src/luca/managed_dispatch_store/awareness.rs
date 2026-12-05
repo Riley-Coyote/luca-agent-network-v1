@@ -13,6 +13,77 @@ use luca_protocol::{AwarenessObservationRefV1, Hex64, OpaqueId, SafeU53, Sha256R
 use serde::{Deserialize, Serialize};
 
 const PROTOCOL: &str = "polyphonic.managed-turn-awareness.v1";
+
+/// What a reply lease's own dispatch row adds to its time (WP-82): the row's
+/// window in force, only when the row is Active and strictly bound to the
+/// lease ([`ManagedDispatchStore::lease_row_window`]); otherwise nothing, and
+/// the lease's own expiry alone applies. Only this store makes one with a
+/// window in it, so a row can only ever add time, and only through the
+/// owner's recorded wait. Read fresh for each check; never kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LeaseRowWindow(Option<u64>);
+
+impl LeaseRowWindow {
+    /// No row to follow: the lease's own expiry alone (the old rule).
+    pub(crate) const NONE: Self = Self(None);
+
+    /// The row's window in force, when there is one to follow.
+    pub(crate) fn in_force(self) -> Option<u64> {
+        self.0
+    }
+
+    /// A window for tests of the lease's own side.
+    #[cfg(test)]
+    pub(crate) fn for_test(in_force: u64) -> Self {
+        Self(Some(in_force))
+    }
+}
+
+/// Every attached lease's row window, and whether an Active row holds it,
+/// gathered from the store and let go before the clean-up pass locks the
+/// leases (WP-82): it never holds both.
+#[derive(Debug, Default)]
+pub(crate) struct LeaseWindows(Vec<GatheredLease>);
+
+#[derive(Debug)]
+struct GatheredLease {
+    lease: NativeReplyLeaseV1,
+    window: LeaseRowWindow,
+    held: bool,
+}
+
+impl LeaseWindows {
+    /// The window gathered for this exact lease, or none.
+    pub(crate) fn for_lease(&self, lease: &NativeReplyLeaseV1) -> LeaseRowWindow {
+        self.0
+            .iter()
+            .find(|gathered| &gathered.lease == lease)
+            .map_or(LeaseRowWindow::NONE, |gathered| gathered.window)
+    }
+
+    /// Whether an Active row holds exactly this lease. While one does, the
+    /// clean-up pass never cancels it on time alone (WP-82): its turn may be
+    /// waiting on the owner, whose answer can still extend the row. Use is
+    /// still decided at each use by `NativeReplyLeaseV1::good_until`.
+    pub(crate) fn held(&self, lease: &NativeReplyLeaseV1) -> bool {
+        self.0
+            .iter()
+            .any(|gathered| gathered.held && &gathered.lease == lease)
+    }
+}
+
+/// Gather every bound lease's row window from the app's dispatch store: lock,
+/// read, let go. Nothing when the store is not open yet (no row, no extra
+/// time). Callers must not hold the dispatch store's lock.
+pub(crate) fn gather_lease_windows(now_unix_secs: u64) -> LeaseWindows {
+    let Some(store) = super::GLOBAL_STORE.get() else {
+        return LeaseWindows::default();
+    };
+    let Ok(store) = store.lock() else {
+        return LeaseWindows::default();
+    };
+    store.lease_windows(now_unix_secs)
+}
 const MAX_OBSERVATIONS: usize = 8;
 pub(super) const MAX_TAINTED_SCOPES: usize = 64;
 const MAX_CONTEXT_NODES: usize = 32;
@@ -263,6 +334,62 @@ impl ManagedDispatchStore {
         ids
     }
 
+    /// The row half of "until when is this reply lease good" (WP-82): the
+    /// window in force of the lease's own row, only when that row is Active
+    /// and strictly bound to the lease. Strictly bound means: the row the
+    /// lease names exists and still authorizes exactly the lease's turn
+    /// (`authorize_continuity_turn` gives the lease's own authority, in its
+    /// own session), its original expiry equals the lease's stored expiry,
+    /// and the lease is the one attached to it. Anything else (no row, a
+    /// stopped, finished or expired row, a lease not yet attached or another
+    /// one attached, any mismatch) gives [`LeaseRowWindow::NONE`]: the old
+    /// rule. The lease's own side is `NativeReplyLeaseV1::good_until`.
+    pub(crate) fn lease_row_window(&self, lease: &NativeReplyLeaseV1, now: u64) -> LeaseRowWindow {
+        let scope = lease.scope();
+        let authority = &scope.authority;
+        let key = (
+            authority.trigger_event_id.as_str().to_owned(),
+            authority.resident_pubkey.as_str().to_owned(),
+        );
+        let Some(row) = self.dispatches.get(&key) else {
+            return LeaseRowWindow::NONE;
+        };
+        let current = self.authorize_continuity_turn(
+            authority.trigger_event_id.as_str(),
+            authority.resident_pubkey.as_str(),
+            authority.conversation_id.as_str(),
+            scope.session_epoch.get(),
+            now,
+        );
+        let bound = row.state == ManagedDispatchState::Active
+            && current.as_ref().is_ok_and(|current| current == authority)
+            && row.expires_at == lease.expires_unix_secs()
+            && row.awareness_reply_lease.as_ref() == Some(lease);
+        if bound {
+            LeaseRowWindow(Some(row.effective_expires_at()))
+        } else {
+            LeaseRowWindow::NONE
+        }
+    }
+
+    /// Every attached lease with its row window, and whether its row is
+    /// Active, for the clean-up pass.
+    pub(crate) fn lease_windows(&self, now: u64) -> LeaseWindows {
+        LeaseWindows(
+            self.dispatches
+                .values()
+                .filter_map(|row| {
+                    let lease = row.awareness_reply_lease.as_ref()?;
+                    Some(GatheredLease {
+                        lease: lease.clone(),
+                        window: self.lease_row_window(lease, now),
+                        held: row.state == ManagedDispatchState::Active,
+                    })
+                })
+                .collect(),
+        )
+    }
+
     /// Actual active dispatch deadline for a pre-frame body-free reservation.
     /// A caller cannot replace it with a new response-relative duration.
     pub(crate) fn awareness_reply_deadline(
@@ -299,15 +426,25 @@ impl ManagedDispatchStore {
         now: u64,
     ) -> Result<(), DispatchAuthorizationError> {
         let scope = &receipt.scope;
+        // The row's original expiry: the value the lease is bound to.
         let expires = self.awareness_reply_deadline(&scope.authority, scope.session_epoch, now)?;
-        if now >= expires || !lease.current_unix_secs(now) || !lease.matches_turn(receipt, expires)
-        {
-            return Err(DispatchAuthorizationError::Ambiguous);
-        }
         let key = (
             scope.authority.trigger_event_id.as_str().into(),
             scope.authority.resident_pubkey.as_str().into(),
         );
+        // Binding first, strictly; only then time, by the one answer to
+        // "until when is this lease good" (WP-82).
+        if !lease.matches_turn(receipt, expires) {
+            return Err(DispatchAuthorizationError::Ambiguous);
+        }
+        let in_force = self
+            .dispatches
+            .get(&key)
+            .map(ActiveDispatch::effective_expires_at)
+            .ok_or(DispatchAuthorizationError::Unknown)?;
+        if now >= in_force || !lease.good_at_unix_secs(now, self.lease_row_window(lease, now)) {
+            return Err(DispatchAuthorizationError::Ambiguous);
+        }
         if self
             .dispatches
             .get(&key)
@@ -368,9 +505,16 @@ impl ManagedDispatchStore {
             return Err(DispatchAuthorizationError::Unknown);
         };
         let row_receipt_matches = row.awareness_context_binding.as_ref() == Some(receipt);
-        let before_dispatch_deadline = now < row.expires_at;
+        // The row lives until its deadline in force, which only the owner's
+        // answers move (WP-82). The lease stays bound to the exact expiry it
+        // was issued against, the row's original one, which never changes;
+        // only once that binding holds is its time judged, by the one answer
+        // to "until when is this lease good". No second credit anywhere.
+        let in_force = row.effective_expires_at();
+        let before_dispatch_deadline = now < in_force;
         let deadline_matches = lease.expires_unix_secs() == row.expires_at;
-        let proof_current = lease.current_unix_secs(now);
+        let window = self.lease_row_window(lease, now);
+        let proof_current = deadline_matches && lease.good_at_unix_secs(now, window);
         let proof_receipt_matches = lease.matches_receipt(receipt);
         let canonical_dispatch_matches =
             receipt.canonical_dispatch_ref.as_ref() == Some(&authority.canonical_dispatch_ref);
@@ -384,7 +528,7 @@ impl ManagedDispatchStore {
             luca_log!(warn,
                 "luca-awareness-reply: dispatch={} epoch={} stage=lease_lookup proof={} row_receipt_matches={} before_dispatch_deadline={} deadline_matches={} proof_current={} proof_receipt_matches={} canonical_dispatch_matches={}",
                 receipt.trigger_event_id.as_str(), epoch.get(),
-                lease.diagnostic_state_unix_secs(now), row_receipt_matches,
+                lease.diagnostic_state_unix_secs(now, window), row_receipt_matches,
                 before_dispatch_deadline, deadline_matches, proof_current,
                 proof_receipt_matches, canonical_dispatch_matches
             );

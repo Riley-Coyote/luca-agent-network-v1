@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -19,6 +19,8 @@ use luca_protocol::{
 };
 use tauri::{AppHandle, Emitter};
 
+use super::managed_dispatch_store::PersonWaitLink;
+use super::managed_input::{answer_may_count, ceiling_passed, now_unix_ms, OwnerCredit};
 use super::permission_ledger::{
     self, AllowReason, ManagedPermissionTense, PermissionOfferV1, PermissionSubject, Verdict,
 };
@@ -26,18 +28,36 @@ use super::permission_ledger::{
 const PENDING_EVENT: &str = "managed-permission-pending";
 const RESOLVED_EVENT: &str = "managed-permission-resolved";
 
+/// How long a desktop-raised capability review (a host tool asking for the
+/// owner's OK: repository access, connected sources, companion setup) waits.
+///
+/// Deliberately NOT the 12-hour card limit (WP-82): its asker is a host tool
+/// running inside a resident's turn, whose clocks this desktop cannot stop
+/// and which has no way to withdraw the card if that turn ends. Twelve hours
+/// there would leave a card answering nothing. It keeps today's two minutes.
+const CAPABILITY_REVIEW_TIMEOUT_SECS: u64 = 120;
+
 struct Pending {
     request: ManagedPermissionRequestV1,
     owner_pubkey: String,
     subject: PermissionSubject,
     offer: PermissionOfferV1,
     decision_tx: mpsc::Sender<ResolvedManagedPermission>,
+    /// When the desktop raised the card, by its own wall clock (unix ms).
+    asked_at_unix_ms: u64,
+    /// When the card stops taking answers, on the steady clock.
+    deadline: Instant,
+    /// The day-long ceiling of the dispatch this card is linked to (unix
+    /// seconds, wall clock), when it is linked to one (WP-82).
+    ceiling_unix_secs: Option<u64>,
 }
 
 struct PendingCapability {
     owner_pubkey: String,
     request: ManagedPermissionRequestV2,
     decision_tx: mpsc::Sender<ResolvedCapabilityPermission>,
+    /// When the desktop raised the card (unix ms), for "Waiting 12 min".
+    asked_at_unix_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +120,23 @@ struct ResolvedManagedPermission {
     /// a cancellation and on the legacy path where the card echoed a runtime
     /// option directly.
     tense: Option<ManagedPermissionTense>,
+    /// When the owner answered (unix ms, the desktop's clock); `None` when
+    /// this is the card being closed, not the owner's answer.
+    owner_answered_at_unix_ms: Option<u64>,
+    /// The owner answered, but the card had already been let go: what the
+    /// waiting turn gets is a cancel, never the owner's answer.
+    crossed: bool,
+}
+
+impl ResolvedManagedPermission {
+    /// The same resolution with the waiting turn told nothing was decided.
+    fn into_cancelled(self, request: &ManagedPermissionRequestV1) -> Self {
+        Self {
+            decision: cancelled(request),
+            outcome: ManagedPermissionResolutionOutcome::Cancelled,
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -118,6 +155,8 @@ pub(crate) struct PendingManagedPermission {
     /// request, which has its own fixed options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer: Option<PermissionOfferV1>,
+    /// When the desktop raised the card (unix ms), for "Waiting 12 min".
+    pub asked_at_ms: u64,
 }
 
 /// Both variants are boxed: a runtime request carries every match field the
@@ -167,6 +206,8 @@ fn cancelled_resolution(
         decision: cancelled(request),
         outcome,
         tense: None,
+        owner_answered_at_unix_ms: None,
+        crossed: false,
     }
 }
 
@@ -321,20 +362,31 @@ fn serve(
         Ok(writer) => writer,
         Err(_) => return,
     };
-    let mut reader = BufReader::new(stream);
-    loop {
-        if permission_scope
+    // Lines are read as they arrive, so an open card hears at once when the
+    // asking side lets it go (see `managed_request_channel`).
+    let Ok(mut channel) = super::managed_request_channel::RequestChannel::spawn(stream) else {
+        return;
+    };
+    let scope_closed = || {
+        permission_scope
             .as_ref()
             .is_some_and(OwnedTaskPermissionScope::is_closed)
-        {
+    };
+    loop {
+        if scope_closed() {
             break;
         }
-        let mut line = String::new();
-        let Ok(read) = reader.read_line(&mut line) else {
+        let Some(line) = channel.next_line() else {
             break;
         };
-        if read == 0 || line.len() > 64 * 1024 {
-            break;
+        // A withdrawal that arrives after its card already ended withdraws
+        // nothing, and a malformed one is ignored: neither is ever served as
+        // a request, and neither ends the connection.
+        if !matches!(
+            super::managed_request_channel::line_kind(&line),
+            super::managed_request_channel::LineKind::Request
+        ) {
+            continue;
         }
         if serde_json::from_str::<serde_json::Value>(&line)
             .ok()
@@ -357,22 +409,33 @@ fn serve(
             {
                 break;
             }
-            let response = super::managed_input::await_response(&app, request, || {
-                permission_scope
-                    .as_ref()
-                    .is_some_and(OwnedTaskPermissionScope::is_closed)
+            let (turn_id, acp_request_id) =
+                (request.turn_id.clone(), request.acp_request_id.clone());
+            let mut withdrawn = false;
+            let (response, credit) = super::managed_input::await_response(&app, request, || {
+                withdrawn = withdrawn || channel.withdrawn(&turn_id, &acp_request_id);
+                withdrawn || scope_closed()
             });
-            let Ok(bytes) = serde_json::to_vec(&response) else {
+            if channel.is_closed() {
                 break;
-            };
-            let mut output = &writer;
-            if output
-                .write_all(&bytes)
-                .and_then(|_| output.write_all(b"\n"))
-                .and_then(|_| output.flush())
-                .is_err()
-            {
+            }
+            let delivered = reply_reached_turn(false, withdrawn, || write_line(&writer, &response));
+            // A withdrawal that came in just before the reply was written
+            // also means nobody took it: look once more (narrows, cannot
+            // close, the crossing; WP-82).
+            let withdrawn = withdrawn
+                || (delivered && channel.withdrew_before_reply(&turn_id, &acp_request_id));
+            // The asking side is no longer listening for this one.
+            if withdrawn {
+                continue;
+            }
+            if !delivered {
                 break;
+            }
+            // The owner's answer reached the waiting turn: only now may it
+            // renew that turn's dispatch (WP-82).
+            if let Some(credit) = credit {
+                credit.apply();
             }
             continue;
         }
@@ -385,32 +448,58 @@ fn serve(
         {
             break;
         }
-        let closed = || {
-            permission_scope
-                .as_ref()
-                .is_some_and(OwnedTaskPermissionScope::is_closed)
-        };
-        let decision = if permission_scope.is_some() {
-            await_local_decision_cancellable(&app, request.clone(), &working_root, closed)
-        } else {
-            await_local_decision(&app, request.clone(), &working_root)
-        };
-        if closed() {
-            break;
+        let (turn_id, acp_request_id) = (request.turn_id.clone(), request.acp_request_id.clone());
+        let asked = request.clone();
+        let mut withdrawn = false;
+        let local = await_local_decision_cancellable(&app, request, &working_root, || {
+            withdrawn = withdrawn || channel.withdrawn(&turn_id, &acp_request_id);
+            withdrawn || scope_closed()
+        });
+        let stopped = scope_closed() || channel.is_closed();
+        let delivered =
+            reply_reached_turn(stopped, withdrawn, || write_line(&writer, &local.decision));
+        // A withdrawal that came in just before the reply was written also
+        // means it did not reach the turn: look once more (narrows, cannot
+        // close, the crossing; WP-82).
+        let late = delivered && channel.withdrew_before_reply(&turn_id, &acp_request_id);
+        let (delivered, withdrawn) = (delivered && !late, withdrawn || late);
+        // Only an owner's answer that reached the waiting turn counts: its
+        // audit line, and what it may renew, wait until that is known.
+        if let Some(answer) = local.owner_answer {
+            settle_owner_answer(&app, &asked, answer, delivered);
         }
-        let Ok(bytes) = serde_json::to_vec(&decision) else {
-            break;
-        };
-        let mut writer = &writer;
-        if writer
-            .write_all(&bytes)
-            .and_then(|_| writer.write_all(b"\n"))
-            .and_then(|_| writer.flush())
-            .is_err()
-        {
+        if stopped || !(delivered || withdrawn) {
             break;
         }
     }
+    // Close both directions so the reader thread and the asking side both see
+    // the end, as dropping the only handle used to.
+    let _ = writer.shutdown(std::net::Shutdown::Both);
+}
+
+/// Whether one reply reached the waiting turn: never once the card was let
+/// go (`withdrawn`) or the turn stopped or the channel closed (`stopped`),
+/// and in those cases nothing is written; otherwise when it was written whole.
+#[cfg(any(unix, test))]
+fn reply_reached_turn(
+    stopped: bool,
+    withdrawn: bool,
+    write: impl FnOnce() -> std::io::Result<()>,
+) -> bool {
+    !stopped && !withdrawn && write().is_ok()
+}
+
+/// Write one whole reply line to the asking side.
+#[cfg(unix)]
+fn write_line(
+    writer: &std::os::unix::net::UnixStream,
+    reply: &impl serde::Serialize,
+) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(reply).map_err(std::io::Error::other)?;
+    let mut output = writer;
+    output.write_all(&bytes)?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 /// The noun the room sees. It never names a command, a path or a host: the
@@ -423,6 +512,10 @@ fn room_noun(subject: &PermissionSubject) -> &'static str {
         _ => "a tool",
     }
 }
+
+/// The trail line a card leaves when it runs out unanswered, approval or
+/// question alike, for the owner and the room.
+pub(crate) const NO_ANSWER_IN_TIME: &str = "No answer in time";
 
 /// One audited line: what the owner reads, what the room reads, and whether it
 /// counts as done or refused.
@@ -518,8 +611,8 @@ fn answered_audit_line(
             audit_declined(subject, format!("You said no: {name}"))
         }
         ManagedPermissionResolutionOutcome::Expired => AuditLine {
-            text: "No answer in time".into(),
-            room_text: "No answer in time".into(),
+            text: NO_ANSWER_IN_TIME.into(),
+            room_text: NO_ANSWER_IN_TIME.into(),
             allowed: false,
         },
         ManagedPermissionResolutionOutcome::SessionReplaced => AuditLine {
@@ -533,6 +626,71 @@ fn answered_audit_line(
             room_text: "Closed with Polyphonic".into(),
             allowed: false,
         },
+    }
+}
+
+/// The owner answered, but the card had stopped waiting before the answer
+/// reached it (the turn let it go, was stopped, or the channel closed). The
+/// answer did nothing for the turn and renewed nothing. An "Always here"
+/// rule it wrote stays written: that was the owner's own decision.
+#[cfg(unix)]
+fn undelivered_audit_line(subject: &PermissionSubject) -> AuditLine {
+    let name = subject.display_name.as_str();
+    AuditLine {
+        text: format!("You answered, but it had stopped waiting: {name}"),
+        room_text: "Answered after it stopped waiting".into(),
+        allowed: false,
+    }
+}
+
+/// What one card's wait came to, for the serve loop to deliver.
+#[cfg(unix)]
+struct LocalDecision {
+    decision: ManagedPermissionDecisionV1,
+    /// The owner's own answer, recorded once it is known whether it reached
+    /// the waiting turn.
+    owner_answer: Option<OwnerAnswer>,
+}
+
+/// An owner's answer, held until it is known whether it reached the turn.
+#[cfg(unix)]
+struct OwnerAnswer {
+    subject: PermissionSubject,
+    outcome: ManagedPermissionResolutionOutcome,
+    tense: Option<ManagedPermissionTense>,
+    credit: Option<OwnerCredit>,
+    crossed: bool,
+}
+
+/// Record an owner's answer: its own audit line and what it may renew when
+/// it reached the waiting turn; otherwise a line saying it did not, and no
+/// renewal.
+#[cfg(unix)]
+fn settle_owner_answer(
+    app: &AppHandle,
+    request: &ManagedPermissionRequestV1,
+    answer: OwnerAnswer,
+    delivered: bool,
+) {
+    let (line, credit) = owner_answer_effect(answer, delivered);
+    audit(app, request, line);
+    if let Some(credit) = credit {
+        credit.apply();
+    }
+}
+
+/// The audit line an owner's answer leaves, and what it may renew: its own
+/// line and its credit only when it reached the waiting turn and did not
+/// cross a let-go; otherwise a line saying it did not arrive, and nothing.
+#[cfg(unix)]
+fn owner_answer_effect(answer: OwnerAnswer, delivered: bool) -> (AuditLine, Option<OwnerCredit>) {
+    if delivered && !answer.crossed {
+        (
+            answered_audit_line(&answer.subject, answer.outcome, answer.tense),
+            answer.credit,
+        )
+    } else {
+        (undelivered_audit_line(&answer.subject), None)
     }
 }
 
@@ -554,21 +712,6 @@ fn audit(app: &AppHandle, request: &ManagedPermissionRequestV1, line: AuditLine)
         &line.room_text,
         line.allowed,
     );
-}
-
-/// Present one desktop-owned permission request, after asking the ledger
-/// whether it needs presenting at all.
-///
-/// The caller supplies only display-safe metadata and receives one exact,
-/// request-bound decision; no capability or payload enters the event. A request
-/// the ledger can answer never reaches the renderer: no pending event, no
-/// resolution event, one audited line.
-pub(crate) fn await_local_decision(
-    app: &AppHandle,
-    request: ManagedPermissionRequestV1,
-    working_root: &Path,
-) -> ManagedPermissionDecisionV1 {
-    await_local_decision_cancellable(app, request, working_root, || false)
 }
 
 fn insert_runtime_permission(
@@ -603,28 +746,38 @@ fn runtime_preflight_decision(
     }
 }
 
+/// Wait for the owner's decision on one card until it comes, the card is let
+/// go (`cancelled`), or it runs out: at its own steady `deadline`, or once
+/// its dispatch's day (`ceiling_unix_secs`, wall clock) has passed (WP-82).
 fn wait_runtime_permission_response(
     request: &ManagedPermissionRequestV1,
     receiver: &mpsc::Receiver<ResolvedManagedPermission>,
-    timeout: Duration,
+    deadline: Instant,
+    ceiling_unix_secs: Option<u64>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> ResolvedManagedPermission {
-    let started = Instant::now();
     loop {
         if cancelled() {
             return cancelled_resolution(request, ManagedPermissionResolutionOutcome::Cancelled);
         }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || ceiling_passed(ceiling_unix_secs, now_unix_ms()) {
             return cancelled_resolution(request, ManagedPermissionResolutionOutcome::Expired);
         }
         match receiver.recv_timeout(remaining.min(Duration::from_millis(100))) {
             Ok(response) => {
                 return if cancelled() {
-                    cancelled_resolution(request, ManagedPermissionResolutionOutcome::Cancelled)
+                    // The answer and the let-go crossed: the turn is told
+                    // nothing was decided, and the owner's answer is kept
+                    // only to say it did not arrive.
+                    ResolvedManagedPermission {
+                        crossed: response.owner_answered_at_unix_ms.is_some(),
+                        ..response
+                    }
+                    .into_cancelled(request)
                 } else {
                     response
-                }
+                };
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -637,14 +790,32 @@ fn wait_runtime_permission_response(
     }
 }
 
+/// Present one desktop-owned permission request, after asking the ledger
+/// whether it needs presenting at all, until it is answered, expires, or
+/// `interrupted` says the asking side let it go.
+///
+/// The caller supplies only display-safe metadata and receives one exact,
+/// request-bound decision; no capability or payload enters the event. A request
+/// the ledger can answer never reaches the renderer: no pending event, no
+/// resolution event, one audited line.
+///
+/// The card's wait ends, exactly as a question's does, when the active owner
+/// is no longer the one it was raised for. An owner's answer comes back
+/// unaudited, with what it may renew: the serve loop records both once it
+/// knows whether the answer reached the waiting turn.
+#[cfg(unix)]
 fn await_local_decision_cancellable(
     app: &AppHandle,
     request: ManagedPermissionRequestV1,
     working_root: &Path,
     mut interrupted: impl FnMut() -> bool,
-) -> ManagedPermissionDecisionV1 {
+) -> LocalDecision {
+    let settled = |decision| LocalDecision {
+        decision,
+        owner_answer: None,
+    };
     if interrupted() || request.validate().is_err() {
-        return cancelled(&request);
+        return settled(cancelled(&request));
     }
     // Without an active owner there is no ledger to consult and no authority to
     // answer on their behalf. Fail closed rather than guess.
@@ -653,7 +824,7 @@ fn await_local_decision_cancellable(
         let state = app.state::<crate::app_state::AppState>();
         match super::conversation_context::active_scope(&state) {
             Ok((owner, _)) => owner,
-            Err(_) => return cancelled(&request),
+            Err(_) => return settled(cancelled(&request)),
         }
     };
     let subject = permission_ledger::subject(app, &owner, &request, working_root);
@@ -669,26 +840,35 @@ fn await_local_decision_cancellable(
         decision
     });
     if interrupted() {
-        return cancelled(&request);
+        return settled(cancelled(&request));
     }
     let Some(verdict) = verdict else {
-        return cancelled(&request);
+        return settled(cancelled(&request));
     };
     if !matches!(verdict, Verdict::Ask { .. }) {
         if let (Some(decision), Some(line)) = (automatic, automatic_audit_line(&subject, &verdict))
         {
             audit(app, &request, line);
-            return decision;
+            return settled(decision);
         }
         // The runtime advertised no option of the kind this verdict needs.
-        return cancelled(&request);
+        return settled(cancelled(&request));
     }
     let Verdict::Ask { offer } = verdict else {
-        return cancelled(&request);
+        return settled(cancelled(&request));
     };
 
     let id = pending_id(&request);
     let (tx, rx) = mpsc::channel();
+    let asked_at_unix_ms = now_unix_ms();
+    let deadline = Instant::now() + Duration::from_secs(MANAGED_PERMISSION_TIMEOUT_SECS);
+    let link = PersonWaitLink::for_card(
+        request.resident_pubkey.as_str(),
+        request.session_epoch.get(),
+        request.conversation_id.as_str(),
+        request.turn_id.as_str(),
+    );
+    let ceiling_unix_secs = link.as_ref().map(|link| link.ceiling_unix_secs);
     let inserted = insert_runtime_permission(
         &id,
         Pending {
@@ -697,6 +877,9 @@ fn await_local_decision_cancellable(
             subject: subject.clone(),
             offer: offer.clone(),
             decision_tx: tx,
+            asked_at_unix_ms,
+            deadline,
+            ceiling_unix_secs,
         },
         &mut interrupted,
     );
@@ -707,25 +890,37 @@ fn await_local_decision_cancellable(
                 pending_id: id.clone(),
                 request: PendingManagedPermissionRequest::Runtime(Box::new(request.clone())),
                 offer: Some(offer),
+                asked_at_ms: asked_at_unix_ms,
             },
         );
-        wait_runtime_permission_response(
-            &request,
-            &rx,
-            Duration::from_secs(MANAGED_PERMISSION_TIMEOUT_SECS),
-            &mut interrupted,
-        )
+        // The wait ends when the owner changes, as a question's does.
+        let raised_for = owner.as_str().to_owned();
+        let mut ended =
+            || interrupted() || current_owner(app).as_deref() != Some(raised_for.as_str());
+        wait_runtime_permission_response(&request, &rx, deadline, ceiling_unix_secs, &mut ended)
     } else {
         cancelled_resolution(&request, ManagedPermissionResolutionOutcome::Cancelled)
     };
     if let Ok(mut entries) = pending().lock() {
         entries.remove(&id);
     }
-    audit(
-        app,
-        &request,
-        answered_audit_line(&subject, decision.outcome, decision.tense),
-    );
+    let owner_answer = match decision.owner_answered_at_unix_ms {
+        Some(answered_at) => Some(OwnerAnswer {
+            subject,
+            outcome: decision.outcome,
+            tense: decision.tense,
+            credit: OwnerCredit::for_answer(link.as_ref(), asked_at_unix_ms, Some(answered_at)),
+            crossed: decision.crossed,
+        }),
+        None => {
+            audit(
+                app,
+                &request,
+                answered_audit_line(&subject, decision.outcome, decision.tense),
+            );
+            None
+        }
+    };
     let _ = app.emit(
         RESOLVED_EVENT,
         ManagedPermissionResolvedEvent {
@@ -733,7 +928,19 @@ fn await_local_decision_cancellable(
             outcome: decision.outcome,
         },
     );
-    decision.decision
+    LocalDecision {
+        decision: decision.decision,
+        owner_answer,
+    }
+}
+
+/// The owner whose conversation is active now, if any.
+fn current_owner(app: &AppHandle) -> Option<String> {
+    use tauri::Manager;
+    let state = app.state::<crate::app_state::AppState>();
+    super::conversation_context::active_scope(&state)
+        .ok()
+        .map(|(owner, _)| owner.as_str().to_owned())
 }
 
 pub(crate) fn list_pending() -> Result<Vec<PendingManagedPermission>, String> {
@@ -746,6 +953,7 @@ pub(crate) fn list_pending() -> Result<Vec<PendingManagedPermission>, String> {
             pending_id: id.clone(),
             request: PendingManagedPermissionRequest::Runtime(Box::new(pending.request.clone())),
             offer: Some(pending.offer.clone()),
+            asked_at_ms: pending.asked_at_unix_ms,
         })
         .collect::<Vec<_>>();
     drop(entries);
@@ -761,6 +969,7 @@ pub(crate) fn list_pending() -> Result<Vec<PendingManagedPermission>, String> {
                     pending.request.clone(),
                 )),
                 offer: None,
+                asked_at_ms: pending.asked_at_unix_ms,
             }),
     );
     Ok(result)
@@ -840,12 +1049,20 @@ fn rules_for(subject: &PermissionSubject) -> Option<Vec<PermissionRuleV1>> {
     Some(rules)
 }
 
+/// Answer as the owner the test cards are raised for.
+#[cfg(test)]
 pub(crate) fn resolve(
     pending_id: &str,
     option_id: Option<String>,
     tense: Option<ManagedPermissionTense>,
 ) -> Result<(), String> {
-    resolve_runtime(None, pending_id, option_id, tense)
+    resolve_runtime(
+        None,
+        Some("aa".repeat(32).as_str()),
+        pending_id,
+        option_id,
+        tense,
+    )
 }
 
 /// Resolve one pending runtime card.
@@ -859,6 +1076,7 @@ pub(crate) fn resolve(
 /// this request alone, which is strictly narrower.
 fn resolve_runtime(
     app: Option<&AppHandle>,
+    current_owner: Option<&str>,
     pending_id: &str,
     option_id: Option<String>,
     tense: Option<ManagedPermissionTense>,
@@ -866,9 +1084,23 @@ fn resolve_runtime(
     let mut entries = pending()
         .lock()
         .map_err(|_| "managed permission registry unavailable".to_string())?;
-    let pending = entries.get(pending_id).ok_or_else(|| {
-        "managed permission request is unknown, expired, or already resolved".to_string()
-    })?;
+    // The same rule a question's answer meets: the owner the card was raised
+    // for, before its deadline, while it is still waiting (it is in the map).
+    let pending = entries
+        .get(pending_id)
+        .filter(|pending| {
+            answer_may_count(
+                &pending.owner_pubkey,
+                current_owner,
+                pending.deadline,
+                Instant::now(),
+                true,
+                ceiling_passed(pending.ceiling_unix_secs, now_unix_ms()),
+            )
+        })
+        .ok_or_else(|| {
+            "managed permission request is unknown, expired, or already resolved".to_string()
+        })?;
     let (option_id, outcome) = match tense {
         Some(tense) => {
             if !offer_allows(&pending.offer, tense) {
@@ -902,14 +1134,20 @@ fn resolve_runtime(
     let pending = entries
         .remove(pending_id)
         .ok_or_else(|| "managed permission request disappeared".to_string())?;
+    drop(entries);
+    // The answer carries when the owner gave it. What it may renew is applied
+    // only once it has reached the waiting turn (the serve loop), never here.
     pending
         .decision_tx
         .send(ResolvedManagedPermission {
             decision,
             outcome,
             tense,
+            owner_answered_at_unix_ms: Some(now_unix_ms()),
+            crossed: false,
         })
-        .map_err(|_| "managed permission request is no longer waiting".to_string())
+        .map_err(|_| "managed permission request is no longer waiting".to_string())?;
+    Ok(())
 }
 
 /// Apply one answer's memory and return the runtime option that carries it.
@@ -993,13 +1231,11 @@ pub(crate) fn resolve_with_app(
         .map_err(|_| "managed permission registry unavailable".to_string())?
         .contains_key(pending_id)
     {
+        let owner = current_owner(app);
         // Only "Always here" needs the owner's authority, to write the rule.
         // Every other answer is settled entirely inside this process.
-        return if matches!(tense, Some(ManagedPermissionTense::AlwaysHere)) {
-            resolve_runtime(Some(app), pending_id, option_id, tense)
-        } else {
-            resolve(pending_id, option_id, tense)
-        };
+        let app = matches!(tense, Some(ManagedPermissionTense::AlwaysHere)).then_some(app);
+        return resolve_runtime(app, owner.as_deref(), pending_id, option_id, tense);
     }
     let pending = take_capability_pending(pending_id)?;
     // A structured capability request keeps its own two option ids. The card's
@@ -1240,6 +1476,7 @@ fn await_capability_review_cancellable(
     let id = luca_protocol::canonical_sha256(&request)
         .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let (tx, rx) = mpsc::channel();
+    let asked_at_unix_ms = now_unix_ms();
     let inserted = capability_pending().lock().ok().and_then(|mut entries| {
         if entries.contains_key(&id) {
             None
@@ -1250,6 +1487,7 @@ fn await_capability_review_cancellable(
                     owner_pubkey: owner_pubkey.to_owned(),
                     request: request.clone(),
                     decision_tx: tx,
+                    asked_at_unix_ms,
                 },
             );
             Some(())
@@ -1264,12 +1502,13 @@ fn await_capability_review_cancellable(
             pending_id: id.clone(),
             request: PendingManagedPermissionRequest::Capability(Box::new(request)),
             offer: None,
+            asked_at_ms: asked_at_unix_ms,
         },
     );
     settle_capability_review_response(
         &id,
         &rx,
-        Duration::from_secs(MANAGED_PERMISSION_TIMEOUT_SECS),
+        Duration::from_secs(CAPABILITY_REVIEW_TIMEOUT_SECS),
         &mut cancelled,
         |event| {
             let _ = app.emit(RESOLVED_EVENT, event);
@@ -1537,6 +1776,7 @@ mod tests {
                     owner_pubkey: "aa".repeat(32),
                     request,
                     decision_tx: tx,
+                    asked_at_unix_ms: 1_700_000_000_000,
                 },
             );
         (id, rx)
@@ -1852,6 +2092,9 @@ mod tests {
                 subject,
                 offer,
                 decision_tx: tx,
+                asked_at_unix_ms: 1_700_000_000_000,
+                deadline: Instant::now() + Duration::from_secs(60),
+                ceiling_unix_secs: None,
             },
         );
         (id, rx)
@@ -1954,6 +2197,9 @@ mod tests {
                 request: late,
                 offer: full_offer(),
                 decision_tx: tx,
+                asked_at_unix_ms: 1_700_000_000_000,
+                deadline: Instant::now() + Duration::from_secs(60),
+                ceiling_unix_secs: None,
             },
             &mut || scope.is_closed(),
         ));
@@ -2019,17 +2265,23 @@ mod tests {
             decision: selected_decision(&owned, Some("runtime-allow".into())),
             outcome: ManagedPermissionResolutionOutcome::Approved,
             tense: Some(ManagedPermissionTense::Once),
+            owner_answered_at_unix_ms: Some(1_700_000_000_000),
+            crossed: false,
         })
         .expect("queued exact approval");
         let mut checks = 0;
-        let response =
-            wait_runtime_permission_response(&owned, &rx, Duration::from_secs(1), &mut || {
-                checks += 1;
-                if checks > 1 {
-                    scope.cancel();
-                }
-                scope.is_closed()
-            });
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let response = wait_runtime_permission_response(&owned, &rx, deadline, None, &mut || {
+            checks += 1;
+            if checks > 1 {
+                scope.cancel();
+            }
+            scope.is_closed()
+        });
+        // The owner's answer and the stop crossed: the turn hears a cancel,
+        // and the answer is kept only to say it did not arrive.
+        assert!(response.crossed);
+        assert_eq!(response.owner_answered_at_unix_ms, Some(1_700_000_000_000));
         assert_eq!(
             response.outcome,
             ManagedPermissionResolutionOutcome::Cancelled
@@ -2678,6 +2930,214 @@ mod tests {
         }
     }
 
+    /// Needs you reads how long each card has waited from the desktop's own
+    /// stamp, for runtime approvals and capability reviews alike (WP-82).
+    #[test]
+    fn every_listed_card_carries_when_the_desktop_raised_it() {
+        let _guard = permission_ledger::test_global_state_guard();
+        cancel_all();
+        let (runtime_id, _runtime_rx) = insert_pending(request("stamped", 7));
+        let (capability_id, _capability_rx) =
+            insert_pending_capability(capability_request("stamped", 7));
+        let listed = list_pending().expect("list pending");
+        for id in [&runtime_id, &capability_id] {
+            let card = listed
+                .iter()
+                .find(|card| &card.pending_id == id)
+                .expect("listed card");
+            assert_eq!(card.asked_at_ms, 1_700_000_000_000);
+        }
+        cancel_all();
+    }
+
+    /// An answer to a card no dispatch is linked to settles exactly as before
+    /// and renews nothing.
+    #[test]
+    fn an_unlinked_answer_still_reaches_the_waiting_side() {
+        let _guard = permission_ledger::test_global_state_guard();
+        cancel_all();
+        let (id, rx) = insert_pending(request("unlinked", 7));
+        resolve(&id, None, Some(ManagedPermissionTense::Once)).expect("answer");
+        let resolved = rx.try_recv().expect("the waiting side has the answer");
+        assert_eq!(
+            resolved.outcome,
+            ManagedPermissionResolutionOutcome::Approved
+        );
+        assert!(resolve(&id, None, Some(ManagedPermissionTense::Once)).is_err());
+    }
+
+    fn owner_answer(crossed: bool) -> OwnerAnswer {
+        let card = request("credit", 7);
+        OwnerAnswer {
+            subject: test_subject(&card),
+            outcome: ManagedPermissionResolutionOutcome::Approved,
+            tense: Some(ManagedPermissionTense::Once),
+            credit: Some(OwnerCredit {
+                link: PersonWaitLink {
+                    dispatch_receipt_id: "ab".repeat(32),
+                    resident_pubkey: "a".repeat(64),
+                    conversation_id: "conversation-1".into(),
+                    session_epoch: 7,
+                    ceiling_unix_secs: u64::MAX,
+                },
+                asked_at_unix_ms: 1_700_000_000_000,
+                answered_at_unix_ms: 1_700_000_360_000,
+            }),
+            crossed,
+        }
+    }
+
+    /// An approval the owner answered that reached the waiting turn keeps
+    /// its own audit line and its credit. What the credit does to the store
+    /// is `an_owner_credit_from_a_linked_card_extends_through_the_store`.
+    #[test]
+    fn an_approval_answer_that_reached_the_turn_keeps_its_line_and_its_credit() {
+        let delivered = reply_reached_turn(false, false, || Ok(()));
+        assert!(delivered);
+        let (line, credit) = owner_answer_effect(owner_answer(false), delivered);
+        assert!(line.text.starts_with("You allowed once"), "{}", line.text);
+        assert!(line.allowed);
+        assert_eq!(
+            credit.map(|credit| credit.answered_at_unix_ms - credit.asked_at_unix_ms),
+            Some(360_000)
+        );
+    }
+
+    /// The crossing case: the owner answered just as the turn let the card
+    /// go. Nothing is written, nothing renewed, and the trail says the answer
+    /// did not arrive.
+    #[test]
+    fn a_withdrawal_never_extends_and_a_crossed_answer_says_it_did_not_arrive() {
+        let mut wrote = false;
+        let delivered = reply_reached_turn(false, true, || {
+            wrote = true;
+            Ok(())
+        });
+        assert!(!delivered);
+        assert!(!wrote, "nothing is written to a turn that let the card go");
+        let (line, credit) = owner_answer_effect(owner_answer(false), delivered);
+        assert_eq!(credit, None);
+        assert!(line.text.contains("stopped waiting"), "{}", line.text);
+        assert!(!line.allowed);
+        // A stop or a closed channel: the same.
+        assert!(!reply_reached_turn(true, false, || Ok(())));
+        // A failed write: the same.
+        assert!(!reply_reached_turn(false, false, || Err(
+            std::io::ErrorKind::BrokenPipe.into()
+        )));
+        // Crossed in the waiter: the turn was told "cancelled", which was
+        // delivered, but the owner's answer was not.
+        let (line, credit) = owner_answer_effect(owner_answer(true), true);
+        assert_eq!(credit, None);
+        assert!(line.text.contains("stopped waiting"));
+        // The room never learns what it was.
+        assert!(!line.room_text.contains("git"));
+    }
+
+    /// An approval's wait ends at its own deadline as an expiry that carries
+    /// no owner answer, and an owner answer that arrives in time comes back
+    /// with when it was given and nothing crossed.
+    #[test]
+    fn an_approval_expires_at_its_deadline_and_an_answer_in_time_comes_back_whole() {
+        let _guard = permission_ledger::test_global_state_guard();
+        cancel_all();
+        let card = request("deadline", 7);
+        let (_tx, rx) = mpsc::channel::<ResolvedManagedPermission>();
+        let expired =
+            wait_runtime_permission_response(&card, &rx, Instant::now(), None, &mut || false);
+        assert_eq!(expired.outcome, ManagedPermissionResolutionOutcome::Expired);
+        assert_eq!(expired.owner_answered_at_unix_ms, None);
+        assert!(!expired.crossed);
+
+        // Its steady deadline a minute away, but its dispatch's day has
+        // passed on the wall clock: it runs out the same way (WP-82).
+        // Its own deadline twelve hours away, so only the day can end it, and
+        // at once.
+        let day_over = request("day-over", 7);
+        let (_tx, rx) = mpsc::channel::<ResolvedManagedPermission>();
+        let started = Instant::now();
+        let ran_out = wait_runtime_permission_response(
+            &day_over,
+            &rx,
+            started + Duration::from_secs(MANAGED_PERMISSION_TIMEOUT_SECS),
+            Some(now_unix_ms() / 1000),
+            &mut || false,
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(ran_out.outcome, ManagedPermissionResolutionOutcome::Expired);
+        assert_eq!(ran_out.owner_answered_at_unix_ms, None);
+
+        let in_time = request("in-time", 7);
+        let (id, rx) = insert_pending(in_time.clone());
+        resolve(&id, None, Some(ManagedPermissionTense::Once)).expect("answer");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let answered =
+            wait_runtime_permission_response(&in_time, &rx, deadline, None, &mut || false);
+        assert_eq!(
+            answered.outcome,
+            ManagedPermissionResolutionOutcome::Approved
+        );
+        assert!(answered.owner_answered_at_unix_ms.is_some());
+        assert!(!answered.crossed);
+        cancel_all();
+    }
+
+    /// The approval path meets the same rule as a question's: an answer from
+    /// anyone but the owner the card was raised for, after its deadline, or
+    /// after its dispatch's day, does not count and leaves the card waiting.
+    #[test]
+    fn an_approval_answer_counts_only_from_its_owner_before_its_deadline() {
+        let _guard = permission_ledger::test_global_state_guard();
+        cancel_all();
+        let (id, rx) = insert_pending(request("shared-guard", 7));
+        assert!(resolve_runtime(
+            None,
+            Some("bb".repeat(32).as_str()),
+            &id,
+            None,
+            Some(ManagedPermissionTense::Once)
+        )
+        .is_err());
+        assert!(
+            resolve_runtime(None, None, &id, None, Some(ManagedPermissionTense::Once)).is_err()
+        );
+        // Inside its own deadline, but its dispatch's day has passed (WP-82).
+        pending()
+            .lock()
+            .expect("registry")
+            .get_mut(&id)
+            .expect("still waiting")
+            .ceiling_unix_secs = Some(now_unix_ms() / 1000);
+        assert!(resolve(&id, None, Some(ManagedPermissionTense::Once)).is_err());
+        pending()
+            .lock()
+            .expect("registry")
+            .get_mut(&id)
+            .expect("still waiting")
+            .ceiling_unix_secs = None;
+        pending()
+            .lock()
+            .expect("registry")
+            .get_mut(&id)
+            .expect("still waiting")
+            .deadline = Instant::now();
+        assert!(resolve(&id, None, Some(ManagedPermissionTense::Once)).is_err());
+        assert!(rx.try_recv().is_err(), "nothing reached the waiting side");
+        cancel_all();
+    }
+
+    /// A pin, not a behaviour test: the capability review keeps its own two
+    /// minutes, apart from the 12-hour card limit, so nobody merges the two
+    /// numbers by accident (see `CAPABILITY_REVIEW_TIMEOUT_SECS`).
+    #[test]
+    fn pin_the_capability_review_at_two_minutes_apart_from_the_card_limit() {
+        assert_eq!(CAPABILITY_REVIEW_TIMEOUT_SECS, 120);
+        assert_ne!(
+            CAPABILITY_REVIEW_TIMEOUT_SECS,
+            luca_protocol::MANAGED_PERMISSION_TIMEOUT_SECS
+        );
+    }
+
     /// The offer the card reads travels camelCase and carries no path, command
     /// or host.
     #[test]
@@ -2686,6 +3146,7 @@ mod tests {
             pending_id: "pending-1".into(),
             request: PendingManagedPermissionRequest::Runtime(Box::new(request("offer", 16))),
             offer: Some(full_offer()),
+            asked_at_ms: 1_700_000_000_000,
         })
         .expect("serialize pending event");
         let offer = event
@@ -2714,6 +3175,7 @@ mod tests {
                 remembers: Vec::new(),
                 note: Some("This one always asks.".into()),
             }),
+            asked_at_ms: 1_700_000_000_000,
         })
         .expect("serialize door event");
         assert!(door.pointer("/offer/remembers").is_none());
@@ -2723,8 +3185,14 @@ mod tests {
             pending_id: "pending-2".into(),
             request: PendingManagedPermissionRequest::Runtime(Box::new(request("no-offer", 16))),
             offer: None,
+            asked_at_ms: 1_700_000_000_000,
         })
         .expect("serialize pending event");
         assert!(event.get("offer").is_none());
+        assert_eq!(
+            event.get("askedAtMs"),
+            Some(&serde_json::json!(1_700_000_000_000_u64)),
+            "the card carries when it was raised, and nothing about the wait's words"
+        );
     }
 }

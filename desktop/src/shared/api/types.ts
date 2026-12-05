@@ -630,6 +630,8 @@ export type PendingManagedPermission = {
   pendingId: string;
   request: ManagedPermissionRequest;
   offer?: PermissionOffer;
+  /** When the desktop raised the card (unix ms), for "Waiting 12 min". */
+  askedAtMs?: number;
 };
 
 export type ManagedPermissionResolutionOutcome =

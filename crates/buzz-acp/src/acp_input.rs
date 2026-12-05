@@ -172,6 +172,7 @@ impl AcpClient {
         &mut self,
         msg: &serde_json::Value,
         expected_session: Option<&str>,
+        mark: &mut crate::person_wait::PersonWaitMark,
     ) -> Result<(), AcpError> {
         let Some(id) = msg.get("id") else {
             return Ok(());
@@ -188,7 +189,9 @@ impl AcpClient {
             && expected_session == session
             && actual_ask
             && !self.deny_unmanaged_permissions
-            && self.restoring_session.is_none();
+            && self.restoring_session.is_none()
+            // A turn being stopped declines at once and raises no card.
+            && !self.cancelling;
         let mut result = serde_json::json!({"action":"decline"});
         #[cfg(unix)]
         if eligible {
@@ -224,7 +227,7 @@ impl AcpClient {
                         message: message.into(),
                         fields,
                     };
-                    result = match client.answer_input(request).await {
+                    result = match client.answer_input(request, mark).await {
                         Ok(answer) => match answer.action {
                             ManagedInputActionV1::Answered => {
                                 serde_json::json!({"action":"accept","content":answer.answers})
@@ -242,7 +245,7 @@ impl AcpClient {
             }
         }
         #[cfg(not(unix))]
-        let _ = eligible;
+        let _ = (eligible, mark);
         self.write_private_input_response(
             &serde_json::json!({"jsonrpc":"2.0","id":id,"result":result}),
         )
@@ -255,42 +258,54 @@ impl ManagedPermissionClient {
     async fn answer_input(
         &self,
         request: ManagedInputRequestV1,
+        mark: &mut crate::person_wait::PersonWaitMark,
     ) -> Result<ManagedInputDecisionV1, AcpError> {
         use futures_util::StreamExt as _;
-        use tokio::io::AsyncWriteExt;
         use tokio_util::codec::{FramedRead, LinesCodec};
         request
             .validate()
             .map_err(|e| AcpError::Protocol(e.into()))?;
-        let mut stream = self.stream.lock().await;
-        let bytes = serde_json::to_vec(&request).map_err(AcpError::Json)?;
+        let mut bytes = serde_json::to_vec(&request).map_err(AcpError::Json)?;
         if bytes.len() > MANAGED_PERMISSION_MAX_FRAME_BYTES {
             return Err(AcpError::Protocol("native question exceeds bound".into()));
         }
-        stream.write_all(&bytes).await?;
-        stream.write_all(b"\n").await?;
-        stream.flush().await?;
+        bytes.push(b'\n');
+        // From here the card is open; any way out but the desktop's own reply
+        // withdraws it, while this side still holds the channel.
+        let mut open = self
+            .open_request(bytes, &request.turn_id, &request.acp_request_id, mark)
+            .await?;
         let mut reader = FramedRead::new(
-            &mut *stream,
+            open.stream(),
             LinesCodec::new_with_max_length(MANAGED_PERMISSION_MAX_FRAME_BYTES),
         );
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_secs(MANAGED_PERMISSION_CLIENT_DEADLINE_SECS);
-        loop {
-            let remaining = deadline
-                .checked_duration_since(tokio::time::Instant::now())
-                .ok_or_else(|| AcpError::Protocol("native question expired".into()))?;
-            let line = tokio::time::timeout(remaining, reader.next())
-                .await
-                .map_err(|_| AcpError::Protocol("native question expired".into()))?
+        let answer = loop {
+            let Ok(line) = tokio::time::timeout_at(deadline, reader.next()).await else {
+                // The card's whole limit ran out with no reply at all.
+                mark.expired();
+                return Err(AcpError::Protocol("native question expired".into()));
+            };
+            let line = line
                 .ok_or_else(|| AcpError::Protocol("native question channel closed".into()))?
                 .map_err(|_| AcpError::Protocol("native question frame exceeds bound".into()))?;
             if let Ok(answer) = serde_json::from_str::<ManagedInputDecisionV1>(&line) {
                 if answer.validate_for(&request).is_ok() {
-                    return Ok(answer);
+                    break answer;
                 }
             }
+        };
+        drop(reader);
+        open.answered();
+        // A "cancelled" that comes only once the card has been open its whole
+        // limit is the card running out, not the person answering.
+        if matches!(answer.action, ManagedInputActionV1::Cancelled)
+            && mark.ran_out(tokio::time::Instant::now())
+        {
+            mark.expired();
         }
+        Ok(answer)
     }
 }
 

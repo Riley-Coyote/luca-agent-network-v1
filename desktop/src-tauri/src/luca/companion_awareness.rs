@@ -602,10 +602,23 @@ impl CompanionAwarenessRuntime {
         reply: &source_runtime::NativeReplyLeaseV1,
         mut resolve: impl FnMut(&AwarenessObservationRefV1, bool) -> AwarenessMaterialFactsV1,
         effect: impl FnOnce(&[zeroize::Zeroizing<Vec<u8>>]) -> T,
+        // The reply lease's row window, read by the caller for this check
+        // (WP-82).
+        row: crate::luca::managed_dispatch_store::LeaseRowWindow,
     ) -> Result<T, AwarenessStoreError> {
-        if lease.owner() != facts.owner_pubkey || notes.is_empty() || notes.len() > 3
-            || !reply.matches_admission(facts.owner_pubkey, facts.resident_pubkey, binding,
-                &[receipt.context_node.clone()], &receipt.observations, facts.now) {
+        if lease.owner() != facts.owner_pubkey
+            || notes.is_empty()
+            || notes.len() > 3
+            || !reply.matches_admission(
+                facts.owner_pubkey,
+                facts.resident_pubkey,
+                binding,
+                std::slice::from_ref(&receipt.context_node),
+                &receipt.observations,
+                facts.now,
+                row,
+            )
+        {
             return Err(AwarenessStoreError::Invalid);
         }
         if raw_references.len()>4
@@ -641,9 +654,23 @@ impl CompanionAwarenessRuntime {
                 payloads.push(payload);
                 parents.push(reference.observation_id.clone());
             }
-            parents.sort();parents.dedup();
-            controller.store.register_dependent(&receipt.context_node, AwarenessDependentKindV1::Context, &parents, facts, &mut resolve)?;
-            controller.store.recheck_leased_reply_dependency(&receipt.context_node, facts, binding, reply, &mut resolve)?;
+            parents.sort();
+            parents.dedup();
+            controller.store.register_dependent(
+                &receipt.context_node,
+                AwarenessDependentKindV1::Context,
+                &parents,
+                facts,
+                &mut resolve,
+            )?;
+            controller.store.recheck_leased_reply_dependency(
+                &receipt.context_node,
+                facts,
+                binding,
+                reply,
+                row,
+                &mut resolve,
+            )?;
             Ok(effect(&payloads))
         })
     }
@@ -810,8 +837,19 @@ impl CompanionAwarenessRuntime {
         references: &[AwarenessObservationRefV1],
         reply_lease: Option<&source_runtime::NativeReplyLeaseV1>,
         resolve: impl FnMut(&AwarenessObservationRefV1, bool) -> AwarenessMaterialFactsV1,
+        row: crate::luca::managed_dispatch_store::LeaseRowWindow,
     ) -> Result<(), AwarenessStoreError> {
-        self.admit_native_history_reply_with_sharing(lease, facts, binding, nodes, references, reply_lease, false, resolve)
+        self.admit_native_history_reply_with_sharing(
+            lease,
+            facts,
+            binding,
+            nodes,
+            references,
+            reply_lease,
+            false,
+            resolve,
+            row,
+        )
     }
 
     pub(crate) fn admit_native_history_reply_with_sharing(
@@ -824,6 +862,9 @@ impl CompanionAwarenessRuntime {
         reply_lease: Option<&source_runtime::NativeReplyLeaseV1>,
         share_with_owned_agents: bool,
         mut resolve: impl FnMut(&AwarenessObservationRefV1, bool) -> AwarenessMaterialFactsV1,
+        // The reply lease's row window, read fresh by the caller for this
+        // admission, with the dispatch store let go (WP-82).
+        row: crate::luca::managed_dispatch_store::LeaseRowWindow,
     ) -> Result<(), AwarenessStoreError> {
         if lease.owner() != facts.owner_pubkey || nodes.is_empty() || references.is_empty() {
             return Err(AwarenessStoreError::Invalid);
@@ -836,6 +877,7 @@ impl CompanionAwarenessRuntime {
                 nodes,
                 references,
                 facts.now,
+                row,
             )
         }) {
             return Err(AwarenessStoreError::Invalid);
@@ -873,6 +915,7 @@ impl CompanionAwarenessRuntime {
                         facts,
                         binding,
                         reply,
+                        row,
                         &mut resolve,
                     ).map_err(|error| {
                         luca_log!(warn,

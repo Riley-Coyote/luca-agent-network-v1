@@ -24,6 +24,7 @@ import {
 import { ResidentDrawer } from "@/features/channels/ui/ResidentDrawer";
 import { useChannelPanelHistoryState } from "@/features/channels/ui/useChannelPanelHistoryState";
 import { residentDrawerPresentation } from "@/features/channels/ui/residentDrawerPresentation";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import { ResidentIdentityMark } from "@/features/channels/ui/ResidentIdentityMark";
 import { useRoomExchangeHistory } from "@/features/exchange/exchangeStore";
 import { ExchangeHistory } from "@/features/exchange/ui/ExchangeHistory";
@@ -130,6 +131,7 @@ export function ConversationContextPanel({
   const observerActivity = useChannelAgentActivity(channel.id);
   const workingPubkeys = useChannelWorkingAgentPubkeys(channel.id);
   const pendingPermissions = useManagedPermissions();
+  const openCards = useOpenCards();
   const activityTraces = useConversationActivityTraces(channel.id);
   const drawerResident = React.useMemo(() => {
     if (channel.channelType !== "dm") return null;
@@ -227,6 +229,7 @@ export function ConversationContextPanel({
         observer: { conversationId: channel.id, activity: observerActivity },
         working: { conversationId: channel.id, pubkeys: workingPubkeys },
         permissions: pendingPermissions,
+        openCards,
         traces: activityTraces,
       })
     : null;

@@ -21,6 +21,8 @@ import {
   playNotificationSound,
   resolveSlotSound,
 } from "@/features/notifications/lib/sound";
+import { focusWaitingCard } from "@/features/capabilities/focusWaitingCard";
+import { cardForNotification } from "@/features/capabilities/waitingOnYouStore";
 import type { Channel, RelayEvent } from "@/shared/api/types";
 
 export function useAppShellDesktopNotifications({
@@ -137,6 +139,16 @@ export function useAppShellDesktopNotifications({
 
       if (!target.channelId) {
         void goHome();
+        return;
+      }
+
+      // A waiting question or approval: its conversation, its card in view.
+      // An id this session no longer knows (a community switch) still opens
+      // the conversation.
+      if (target.waitingCardClickId) {
+        const pendingId = cardForNotification(target.waitingCardClickId);
+        await goChannel(target.channelId);
+        if (pendingId) focusWaitingCard(pendingId);
         return;
       }
 

@@ -317,7 +317,7 @@ impl ManagedDispatchStore {
         }
         if parent.state != ManagedDispatchState::Active
             || parent.submitted_event_id.is_some()
-            || now > parent.expires_at
+            || now > parent.effective_expires_at()
             || parent.session_epoch != row.session_epoch
             || parent.owner_pubkey != row.owner_pubkey
             || parent.conversation_id != row.conversation_id

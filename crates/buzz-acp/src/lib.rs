@@ -19,6 +19,7 @@ mod managed_mcp_provider;
 mod managed_presentation;
 mod mnemos_link;
 mod observer;
+mod person_wait;
 mod pool;
 mod public_work_plan;
 mod queue;
@@ -3486,6 +3487,13 @@ fn dispatch_pending(
         let (tx, rx) = tokio::sync::mpsc::channel::<pool::SteerRequest>(1);
         agent.acp.install_steer_rx(rx);
         let steer_tx = Some(tx);
+
+        // Time this turn spends waiting on the person is not its time: the
+        // read loop records it here, and the in-flight backstop stands still
+        // for it (WP-82).
+        let person_wait = person_wait::PersonWaitClock::new();
+        queue.track_person_wait(channel_id, person_wait.clone());
+        agent.acp.install_person_wait(person_wait);
 
         // Prompt text is now built inside run_prompt_task (needs async for
         // context fetching). Pass None for prompt_text; batch carries the data.

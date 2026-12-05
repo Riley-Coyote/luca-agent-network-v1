@@ -13,6 +13,7 @@ import {
   visiblePermissionTenses,
   type VisiblePermissionTense,
 } from "@/features/agents/managedPermissionPolicy";
+import { AskedAtNote } from "@/features/capabilities/ui/WaitingWords";
 import { resolveManagedPermission } from "@/shared/api/managedPermissions";
 import type {
   ManagedPermissionTense,
@@ -38,7 +39,7 @@ export type AskCommon = {
   "data-testid": string;
   /** Who asks, on a page's plate (WP-33, Decided 6). */
   face?: React.ReactNode;
-  note?: string;
+  note?: React.ReactNode;
   onOpen?: () => void;
   openTestId?: string;
 } & { [attribute: `data-${string}`]: string };
@@ -283,7 +284,14 @@ export function PermissionAsk({
           </div>
         ) : null
       }
-      summary={surface && whereLine ? `${summary} · ${whereLine}` : summary}
+      summary={
+        <>
+          {surface && whereLine ? `${summary} · ${whereLine}` : summary}
+          {/* In its own conversation the card says when it was asked; in a
+              list, the note says how long it has waited (WP-82). */}
+          {common.onOpen ? null : <AskedAtNote askedAtMs={pending.askedAtMs} />}
+        </>
+      }
       title={title}
     />
   );
