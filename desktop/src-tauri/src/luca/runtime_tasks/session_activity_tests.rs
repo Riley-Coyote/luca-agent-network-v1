@@ -1724,6 +1724,20 @@ fn memory_with(tasks: &[RuntimeTaskProjectionV1]) -> super::super::RuntimeTaskMe
     state
 }
 
+/// One reader update without a kept reply place.
+fn update(
+    progress: Option<NativeProgressV1>,
+    end_watch: bool,
+    reason: Option<NativeFollowEndV1>,
+) -> NativeUpdateV1 {
+    NativeUpdateV1 {
+        progress,
+        end_watch,
+        reason,
+        reply: None,
+    }
+}
+
 fn progress(step: NativeProgressStepV1) -> NativeProgressV1 {
     NativeProgressV1 {
         step,
@@ -1741,9 +1755,7 @@ fn the_reader_changes_only_progress_and_never_the_state() {
         let emitted = super::super::apply_native_update(
             &mut memory,
             &task.task_id,
-            Some(progress(NativeProgressStepV1::Working)),
-            false,
-            None,
+            update(Some(progress(NativeProgressStepV1::Working)), false, None),
             |next| {
                 saved.push(next.clone());
                 Ok(())
@@ -1764,9 +1776,7 @@ fn the_reader_changes_only_progress_and_never_the_state() {
         let again = super::super::apply_native_update(
             &mut memory,
             &task.task_id,
-            Some(progress(NativeProgressStepV1::Working)),
-            false,
-            None,
+            update(Some(progress(NativeProgressStepV1::Working)), false, None),
             |_| panic!("nothing to save"),
         )
         .unwrap();
@@ -1781,9 +1791,7 @@ fn a_final_step_ends_the_watch_and_other_tasks_are_left_alone() {
     let done = super::super::apply_native_update(
         &mut memory,
         &task.task_id,
-        Some(progress(NativeProgressStepV1::Finished)),
-        true,
-        None,
+        update(Some(progress(NativeProgressStepV1::Finished)), true, None),
         |_| Ok(()),
     )
     .unwrap()
@@ -1804,10 +1812,14 @@ fn a_final_step_ends_the_watch_and_other_tasks_are_left_alone() {
         Some(serde_json::json!({"step":"picked_up","at":1})),
     );
     let mut memory = memory_with(std::slice::from_ref(&old));
-    let ended =
-        super::super::apply_native_update(&mut memory, &old.task_id, None, true, None, |_| Ok(()))
-            .unwrap()
-            .unwrap();
+    let ended = super::super::apply_native_update(
+        &mut memory,
+        &old.task_id,
+        update(None, true, None),
+        |_| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
     assert!(ended.native_watch.is_none());
     assert_eq!(ended.native_progress, old.native_progress);
     // Not a native send, or in another state: untouched.
@@ -1825,9 +1837,7 @@ fn a_final_step_ends_the_watch_and_other_tasks_are_left_alone() {
         let result = super::super::apply_native_update(
             &mut memory,
             &other.task_id,
-            Some(progress(NativeProgressStepV1::Working)),
-            false,
-            None,
+            update(Some(progress(NativeProgressStepV1::Working)), false, None),
             |_| panic!("never saved"),
         )
         .unwrap();
@@ -1838,9 +1848,7 @@ fn a_final_step_ends_the_watch_and_other_tasks_are_left_alone() {
     assert!(super::super::apply_native_update(
         &mut memory,
         "missing",
-        Some(progress(NativeProgressStepV1::Working)),
-        false,
-        None,
+        update(Some(progress(NativeProgressStepV1::Working)), false, None),
         |_| panic!("never saved")
     )
     .unwrap()
@@ -1880,9 +1888,7 @@ fn a_step_never_goes_back_and_nothing_follows_an_ending() {
     let lowered = super::super::apply_native_update(
         &mut memory,
         &task.task_id,
-        Some(progress(PickedUp)),
-        false,
-        None,
+        update(Some(progress(PickedUp)), false, None),
         |_| panic!("a lower step is never saved"),
     )
     .unwrap();
@@ -1900,9 +1906,7 @@ fn a_failed_save_leaves_the_task_exactly_as_it_was() {
     let result = super::super::apply_native_update(
         &mut memory,
         &task.task_id,
-        Some(progress(NativeProgressStepV1::Working)),
-        false,
-        None,
+        update(Some(progress(NativeProgressStepV1::Working)), false, None),
         |_| Err("disk full".to_owned()),
     );
     assert!(result.is_err());
@@ -1930,6 +1934,13 @@ struct FakeHost {
     turn_open_at_dispatch: bool,
     write: Result<bool, String>,
     records: Vec<RecordedV1>,
+    /// The reply place each write carried.
+    replies: Vec<(String, Option<NativeReplySpanV1>)>,
+    /// Tasks whose reply place is over, and the ones forgotten.
+    replies_over: Vec<String>,
+    forgotten: Vec<String>,
+    /// A Claude look marks this (start, end) as the finished turn's place.
+    span_on_look: Option<(u64, u64)>,
     emitted: Vec<&'static str>,
 }
 
@@ -1953,6 +1964,10 @@ impl FakeHost {
             turn_open_at_dispatch: false,
             write: Ok(true),
             records: Vec::new(),
+            replies: Vec::new(),
+            replies_over: Vec::new(),
+            forgotten: Vec::new(),
+            span_on_look: None,
             emitted: Vec::new(),
         }
     }
@@ -1979,15 +1994,16 @@ impl TickHost for FakeHost {
         Some((watched, std::mem::take(&mut self.over)))
     }
 
-    fn record(
-        &mut self,
-        task_id: &str,
-        progress: Option<NativeProgressV1>,
-        end_watch: bool,
-        reason: Option<NativeFollowEndV1>,
-    ) -> Result<bool, String> {
+    fn record(&mut self, task_id: &str, update: NativeUpdateV1) -> Result<bool, String> {
+        let NativeUpdateV1 {
+            progress,
+            end_watch,
+            reason,
+            reply,
+        } = update;
         self.records
             .push((task_id.to_owned(), progress, end_watch, reason));
+        self.replies.push((task_id.to_owned(), reply));
         if self.write == Ok(true) {
             for task in self.tasks.iter_mut().filter(|task| task.task_id == task_id) {
                 if progress.is_some() {
@@ -2001,12 +2017,25 @@ impl TickHost for FakeHost {
         self.write.clone()
     }
 
+    fn replies_over(&mut self, _now: DateTime<Utc>) -> Vec<String> {
+        std::mem::take(&mut self.replies_over)
+    }
+
+    fn forget_reply(&mut self, task_id: &str, _now: DateTime<Utc>) -> Result<bool, String> {
+        self.forgotten.push(task_id.to_owned());
+        Ok(true)
+    }
+
     fn look(
         &mut self,
         _input: LookV1<'_>,
         track: &mut Track,
         _codex_now: &mut HashMap<Uuid, SessionActivityV1>,
     ) -> Option<NativeProgressV1> {
+        if let (Track::Claude(_, claude), Some((start, end))) = (&mut *track, self.span_on_look) {
+            claude.picked_end = Some(start);
+            claude.last_end_line = Some(end);
+        }
         if let Track::Codex(_, codex) = track {
             if codex.dispatch_unread() {
                 codex.set_dispatch(Some(self.turn_open_at_dispatch));
@@ -2217,9 +2246,7 @@ fn a_watch_that_ends_without_an_ending_says_why_once() {
     let ended = super::super::apply_native_update(
         &mut memory,
         &working.task_id,
-        None,
-        true,
-        Some(NativeFollowEndV1::StoppedAfterADay),
+        update(None, true, Some(NativeFollowEndV1::StoppedAfterADay)),
         |_| Ok(()),
     )
     .unwrap()
@@ -2244,9 +2271,7 @@ fn a_watch_that_ends_without_an_ending_says_why_once() {
         let after = super::super::apply_native_update(
             &mut memory,
             &working.task_id,
-            step,
-            true,
-            reason,
+            update(step, true, reason),
             |_| panic!("nothing is written after the end"),
         )
         .unwrap();
@@ -2263,9 +2288,11 @@ fn a_watch_that_ends_without_an_ending_says_why_once() {
     let done = super::super::apply_native_update(
         &mut memory,
         &task.task_id,
-        Some(progress(NativeProgressStepV1::Finished)),
-        true,
-        Some(NativeFollowEndV1::StoppedAfterADay),
+        update(
+            Some(progress(NativeProgressStepV1::Finished)),
+            true,
+            Some(NativeFollowEndV1::StoppedAfterADay),
+        ),
         |_| Ok(()),
     )
     .unwrap()
@@ -2333,4 +2360,477 @@ fn real_session_records_by_structure_only() {
         numbers.states,
         numbers.tick_ms
     );
+}
+
+// --- WP-81: where a finished reply sits, and reading it --------------------
+
+fn assistant_with(at: &str, stop: Option<&str>, content: serde_json::Value) -> Vec<u8> {
+    claude_line(serde_json::json!({"type":"assistant","timestamp":at,
+        "message":{"role":"assistant","stop_reason":stop,"content":content}}))
+}
+
+fn tool_result_with(at: &str, text: &str) -> Vec<u8> {
+    claude_line(serde_json::json!({"type":"user","timestamp":at,
+        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":text}]}}))
+}
+
+/// A made-up profile folder (canonical, so the inside-the-profile check holds)
+/// and a session file in it.
+fn profile_file(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path().canonicalize().unwrap();
+    let path = root.join(name);
+    std::fs::write(&path, b"").unwrap();
+    (profile, root, path)
+}
+
+fn append_line(path: &Path, line: &[u8]) {
+    append(path, line);
+    append(path, b"\n");
+}
+
+/// Read the file forward from `from` the way the reader does.
+fn follow_claude(path: &Path, from: u64) -> Track {
+    let mut cursor = FileCursor::starting_at(from);
+    let mut track = ClaudeTrack::default();
+    for (end, line) in cursor.read_new_ending(path).unwrap() {
+        track.observe_ending(end, &line, sent_ms(), &expected());
+    }
+    Track::Claude(cursor, track)
+}
+
+fn follow_codex(path: &Path, from: u64) -> Track {
+    let mut cursor = FileCursor::starting_at(from);
+    let mut track = CodexTrack::after_dispatch(CodexDispatchV1::Clear);
+    for (end, line) in cursor.read_new_ending(path).unwrap() {
+        track.observe_ending(end, &line, sent_ms(), &expected());
+    }
+    Track::Codex(cursor, track)
+}
+
+const ENDED: &str = "2026-12-04T10:00:30Z";
+
+/// A Claude Code session: a turn before ours, ours (thinking, a tool call
+/// and its result, early text, then the reply), and a later turn.
+fn claude_session(path: &Path, reply: &str) -> u64 {
+    append_line(path, &person("2026-12-04T09:00:00Z"));
+    append_line(
+        path,
+        &assistant_with(
+            "2026-12-04T09:00:05Z",
+            Some("end_turn"),
+            serde_json::json!([{"type":"text","text":"DECOY-BEFORE"}]),
+        ),
+    );
+    let at_send = std::fs::metadata(path).unwrap().len();
+    append_line(path, &peer_user("2026-12-04T10:00:05Z", MESSAGE));
+    append_line(
+        path,
+        &assistant_with(
+            "2026-12-04T10:00:06Z",
+            None,
+            serde_json::json!([
+            {"type":"thinking","thinking":"DECOY-THINKING","signature":"made-up"},
+            {"type":"text","text":"DECOY-EARLY-TEXT"},
+            {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"DECOY-TOOL-CALL"}}]),
+        ),
+    );
+    append_line(
+        path,
+        &tool_result_with("2026-12-04T10:00:10Z", "DECOY-TOOL-RESULT"),
+    );
+    append_line(
+        path,
+        &assistant_with(
+            "2026-12-04T10:00:20Z",
+            None,
+            serde_json::json!([
+            {"type":"thinking","thinking":"DECOY-THINKING-LATE","signature":"made-up"}]),
+        ),
+    );
+    append_line(
+        path,
+        &assistant_with(
+            ENDED,
+            Some("end_turn"),
+            serde_json::json!([{"type":"text","text":reply}]),
+        ),
+    );
+    // A later turn: the person's next prompt, and its own answer.
+    append_line(path, &person("2026-12-04T10:01:00Z"));
+    append_line(
+        path,
+        &assistant_with(
+            "2026-12-04T10:01:30Z",
+            Some("end_turn"),
+            serde_json::json!([{"type":"text","text":"DECOY-LATER"}]),
+        ),
+    );
+    at_send
+}
+
+fn codex_session(path: &Path, reply: &str) -> u64 {
+    let response = |at: &str, payload: serde_json::Value| {
+        serde_json::json!({"timestamp":at,"type":"response_item","payload":payload})
+            .to_string()
+            .into_bytes()
+    };
+    let complete = |at: &str, turn: &str, text: &str| {
+        codex_event(
+            at,
+            serde_json::json!({"type":"task_complete","turn_id":turn,"last_agent_message":text}),
+        )
+    };
+    append_line(path, &started("2026-12-04T09:00:00Z", Some("t0")));
+    append_line(
+        path,
+        &user_message("2026-12-04T09:00:00Z", "An earlier made-up ask."),
+    );
+    append_line(
+        path,
+        &complete("2026-12-04T09:00:09Z", "t0", "DECOY-BEFORE"),
+    );
+    let at_send = std::fs::metadata(path).unwrap().len();
+    append_line(path, &started("2026-12-04T10:00:02Z", Some("t1")));
+    append_line(path, &user_message("2026-12-04T10:00:02Z", MESSAGE));
+    append_line(
+        path,
+        &codex_event(
+            "2026-12-04T10:00:03Z",
+            serde_json::json!({"type":"agent_reasoning","text":"DECOY-THINKING"}),
+        ),
+    );
+    append_line(
+        path,
+        &response(
+            "2026-12-04T10:00:04Z",
+            serde_json::json!({"type":"function_call_output","call_id":"c1","output":"DECOY-TOOL-RESULT"}),
+        ),
+    );
+    append_line(
+        path,
+        &codex_event(
+            "2026-12-04T10:00:05Z",
+            serde_json::json!({"type":"agent_message","message":"DECOY-EARLY-TEXT"}),
+        ),
+    );
+    append_line(path, &complete(ENDED, "t1", reply));
+    append_line(path, &started("2026-12-04T10:01:00Z", Some("t2")));
+    append_line(
+        path,
+        &user_message("2026-12-04T10:01:00Z", "A later made-up ask."),
+    );
+    append_line(path, &complete("2026-12-04T10:01:30Z", "t2", "DECOY-LATER"));
+    at_send
+}
+
+fn ended_ms() -> i64 {
+    timestamp_ms(Some(ENDED)).unwrap()
+}
+
+#[test]
+fn a_finished_claude_turn_keeps_its_place_and_gives_only_its_last_text() {
+    let (_profile, root, path) = profile_file(&format!("{SESSION}.jsonl"));
+    let at_send = claude_session(&path, "The made-up check passed.");
+    let track = follow_claude(&path, at_send);
+    let Track::Claude(_, claude) = &track else {
+        unreachable!()
+    };
+    let step = claude_step(claude, ClaudeOpenV1::NotOpen, 1).unwrap();
+    assert_eq!(step.step, NativeProgressStepV1::Finished);
+    assert_eq!(step.at, ended_ms());
+    let span = track.reply_span(path.to_str().unwrap()).unwrap();
+    assert!(span.start > at_send && span.end < std::fs::metadata(&path).unwrap().len());
+    let reply = read_reply(&root, &span, "claude_code", step.at).unwrap();
+    assert_eq!(reply.text, "The made-up check passed.");
+    assert!(!reply.truncated);
+    assert_eq!(reply.size_bytes, reply.text.len());
+    // Another ending time, or a different app's shape: nothing.
+    assert_eq!(read_reply(&root, &span, "claude_code", step.at + 1), None);
+    assert_eq!(read_reply(&root, &span, "codex", step.at), None);
+}
+
+#[test]
+fn a_finished_codex_turn_gives_only_its_own_last_agent_message() {
+    let (_profile, root, path) = profile_file("rollout-made-up.jsonl");
+    let at_send = codex_session(&path, "Made-up Codex reply.");
+    let track = follow_codex(&path, at_send);
+    let Track::Codex(_, codex) = &track else {
+        unreachable!()
+    };
+    let step = codex_step(codex, false, 1).unwrap();
+    assert_eq!(step.step, NativeProgressStepV1::Finished);
+    assert_eq!(step.at, ended_ms());
+    let span = track.reply_span(path.to_str().unwrap()).unwrap();
+    let reply = read_reply(&root, &span, "codex", step.at).unwrap();
+    assert_eq!(reply.text, "Made-up Codex reply.");
+    assert_eq!(read_reply(&root, &span, "claude_code", step.at), None);
+}
+
+#[test]
+fn no_decoy_ever_reaches_a_reply() {
+    for (runtime, name) in [("claude_code", "claude.jsonl"), ("codex", "codex.jsonl")] {
+        let (_profile, root, path) = profile_file(name);
+        let (at_send, track) = if runtime == "codex" {
+            let at_send = codex_session(&path, "REPLY");
+            (at_send, follow_codex(&path, at_send))
+        } else {
+            let at_send = claude_session(&path, "REPLY");
+            (at_send, follow_claude(&path, at_send))
+        };
+        assert!(at_send > 0);
+        let span = track.reply_span(path.to_str().unwrap()).unwrap();
+        let reply = read_reply(&root, &span, runtime, ended_ms()).unwrap();
+        assert_eq!(reply.text, "REPLY", "{runtime}");
+        assert!(!reply.text.contains("DECOY"), "{runtime}");
+    }
+}
+
+#[test]
+fn a_long_reply_is_cut_at_8_kib_on_a_character_boundary() {
+    // One byte, then two-byte characters: byte 8192 falls inside one.
+    let long = format!("a{}", "é".repeat(5_000));
+    assert!(!long.is_char_boundary(MAX_REPLY_BYTES));
+    for (runtime, name) in [("claude_code", "claude.jsonl"), ("codex", "codex.jsonl")] {
+        let (_profile, root, path) = profile_file(name);
+        let track = if runtime == "codex" {
+            let at_send = codex_session(&path, &long);
+            follow_codex(&path, at_send)
+        } else {
+            let at_send = claude_session(&path, &long);
+            follow_claude(&path, at_send)
+        };
+        let span = track.reply_span(path.to_str().unwrap()).unwrap();
+        let reply = read_reply(&root, &span, runtime, ended_ms()).unwrap();
+        assert!(reply.truncated, "{runtime}");
+        assert_eq!(reply.size_bytes, long.len(), "{runtime}");
+        assert_eq!(reply.text.len(), MAX_REPLY_BYTES - 1, "{runtime}");
+        assert!(long.starts_with(&reply.text), "{runtime}");
+    }
+}
+
+#[test]
+fn a_reply_is_read_only_where_the_file_still_shows_that_ending() {
+    let (_profile, root, path) = profile_file(&format!("{SESSION}.jsonl"));
+    let at_send = claude_session(&path, "REPLY");
+    let track = follow_claude(&path, at_send);
+    let span = track.reply_span(path.to_str().unwrap()).unwrap();
+    assert!(read_reply(&root, &span, "claude_code", ended_ms()).is_some());
+    // The span's end is not an ending line.
+    let mut moved = span.clone();
+    moved.end = span.start + 1;
+    assert_eq!(read_reply(&root, &moved, "claude_code", ended_ms()), None);
+    // Outside the current profile.
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert_eq!(
+        read_reply(
+            &elsewhere.path().canonicalize().unwrap(),
+            &span,
+            "claude_code",
+            ended_ms()
+        ),
+        None
+    );
+    // A file now shorter than the span.
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..usize::try_from(span.end).unwrap() - 1]).unwrap();
+    assert_eq!(read_reply(&root, &span, "claude_code", ended_ms()), None);
+}
+
+#[test]
+fn a_turn_without_its_pick_up_or_ending_line_keeps_no_place() {
+    let (_profile, _root, path) = profile_file(&format!("{SESSION}.jsonl"));
+    let at_send = claude_session(&path, "REPLY");
+    // Folded in without line ends (as tests and old tracks do): no place.
+    let mut cursor = FileCursor::starting_at(at_send);
+    let mut track = ClaudeTrack::default();
+    for line in cursor.read_new(&path).unwrap() {
+        track.observe(&line, sent_ms(), &expected());
+    }
+    assert_eq!(Track::Claude(cursor, track).reply_span("x"), None);
+    // Still running: no ending, no place.
+    let (_p, _r, running) = profile_file("running.jsonl");
+    append_line(&running, &peer_user("2026-12-04T10:00:05Z", MESSAGE));
+    append_line(
+        &running,
+        &tool_result_with("2026-12-04T10:00:10Z", "made-up"),
+    );
+    assert_eq!(follow_claude(&running, 0).reply_span("x"), None);
+}
+
+fn reply_span() -> NativeReplySpanV1 {
+    NativeReplySpanV1 {
+        session_file: "/private/tmp/made-up.jsonl".into(),
+        start: 10,
+        end: 99,
+    }
+}
+
+#[test]
+fn only_a_finished_ending_keeps_the_place_of_its_reply() {
+    for (step, kept) in [
+        (NativeProgressStepV1::Finished, true),
+        (NativeProgressStepV1::Failed, false),
+        (NativeProgressStepV1::Interrupted, false),
+    ] {
+        let task = sent_task("awaiting_native", SENT, None);
+        let mut memory = memory_with(std::slice::from_ref(&task));
+        let saved = super::super::apply_native_update(
+            &mut memory,
+            &task.task_id,
+            NativeUpdateV1 {
+                progress: Some(progress(step)),
+                end_watch: true,
+                reason: None,
+                reply: Some(reply_span()),
+            },
+            |_| Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(saved.native_watch.is_none(), "the hash always leaves");
+        assert_eq!(saved.native_reply.is_some(), kept, "{step:?}");
+    }
+    // Not with a step that is not an ending, nor once the watch is over.
+    let task = sent_task("awaiting_native", SENT, None);
+    let mut memory = memory_with(std::slice::from_ref(&task));
+    let working = super::super::apply_native_update(
+        &mut memory,
+        &task.task_id,
+        NativeUpdateV1 {
+            progress: Some(progress(NativeProgressStepV1::Working)),
+            end_watch: false,
+            reason: None,
+            reply: Some(reply_span()),
+        },
+        |_| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(working.native_reply, None);
+    let mut ended = sent_task("awaiting_native", SENT, None);
+    ended.native_watch = None;
+    let mut memory = memory_with(&[ended.clone()]);
+    assert!(super::super::apply_native_update(
+        &mut memory,
+        &ended.task_id,
+        NativeUpdateV1 {
+            progress: Some(progress(NativeProgressStepV1::Finished)),
+            end_watch: true,
+            reason: None,
+            reply: Some(reply_span()),
+        },
+        |_| panic!("nothing is written after the watch"),
+    )
+    .unwrap()
+    .is_none());
+}
+
+fn finished_with_reply(ended_at: &str) -> RuntimeTaskProjectionV1 {
+    let mut task = sent_task(
+        "awaiting_native",
+        SENT,
+        Some(serde_json::json!({"step":"finished","at":timestamp_ms(Some(ended_at)).unwrap()})),
+    );
+    task.native_watch = None;
+    task.native_reply = Some(reply_span());
+    task
+}
+
+#[test]
+fn a_replys_place_is_dropped_a_day_after_the_ending() {
+    let task = finished_with_reply(ENDED);
+    assert_eq!(
+        kept_reply(&task, at("2026-12-05T10:00:29Z")),
+        Some(&reply_span())
+    );
+    assert!(!reply_is_over(&task, at("2026-12-05T10:00:29Z")));
+    assert_eq!(kept_reply(&task, at("2026-12-05T10:00:30Z")), None);
+    assert!(reply_is_over(&task, at("2026-12-05T10:00:30Z")));
+    // Forgetting saves first, changes nothing else, and happens once.
+    let mut memory = memory_with(std::slice::from_ref(&task));
+    let mut saved = Vec::new();
+    let late = at("2026-12-05T11:00:00Z");
+    assert!(
+        super::super::apply_forget_reply(&mut memory, &task.task_id, late, |next| {
+            saved.push(next.clone());
+            Ok(())
+        })
+        .unwrap()
+    );
+    let after = &memory.projections[&task.task_id];
+    assert_eq!(after.native_reply, None);
+    assert_eq!(after.native_progress, task.native_progress);
+    assert_eq!(after.updated_at, task.updated_at);
+    assert_eq!(saved.len(), 1);
+    assert!(
+        !super::super::apply_forget_reply(&mut memory, &task.task_id, late, |_| {
+            panic!("nothing left to forget")
+        })
+        .unwrap()
+    );
+    // Too early: kept. A failed save: kept.
+    let mut memory = memory_with(std::slice::from_ref(&task));
+    assert!(
+        !super::super::apply_forget_reply(&mut memory, &task.task_id, at(ENDED), |_| {
+            panic!("not yet")
+        })
+        .unwrap()
+    );
+    assert!(
+        super::super::apply_forget_reply(&mut memory, &task.task_id, late, |_| {
+            Err("disk full".into())
+        })
+        .is_err()
+    );
+    assert!(memory.projections[&task.task_id].native_reply.is_some());
+}
+
+#[test]
+fn a_replys_place_is_saved_in_the_receipt_and_never_sent() {
+    let task = finished_with_reply(ENDED);
+    let page = serde_json::to_value(&task).unwrap();
+    assert!(page.get("nativeReply").is_none());
+    assert!(!page.to_string().contains("made-up.jsonl"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&super::super::receipt_bytes(&task).unwrap()).unwrap();
+    assert_eq!(
+        saved["nativeReply"]["sessionFile"],
+        "/private/tmp/made-up.jsonl"
+    );
+    assert_eq!(saved["nativeReply"]["end"], 99);
+    let restored: RuntimeTaskProjectionV1 = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.native_reply, task.native_reply);
+}
+
+#[test]
+fn a_tick_keeps_the_place_with_the_ending_and_drops_an_old_one() {
+    let board = Mutex::new(Board::default());
+    let mut reader = ReaderState::default();
+    let task = sent_task("awaiting_native", SENT, None);
+    let mut host = FakeHost::new(vec![task.clone()]);
+    host.steps = [Some(progress(NativeProgressStepV1::Finished))].into();
+    host.span_on_look = Some((10, 99));
+    host.replies_over = vec!["an-older-task".into()];
+    let now = at("2026-12-04T10:05:00Z");
+    tick_with(&mut host, &mut reader, &board, now, Instant::now());
+    assert_eq!(
+        host.replies,
+        vec![(
+            task.task_id.clone(),
+            Some(NativeReplySpanV1 {
+                session_file: "/private/tmp/made-up.jsonl".into(),
+                start: 10,
+                end: 99,
+            })
+        )]
+    );
+    assert_eq!(host.forgotten, vec!["an-older-task".to_owned()]);
+    // Any other step carries no place.
+    let mut host = FakeHost::new(vec![task.clone()]);
+    let mut reader = ReaderState::default();
+    host.steps = [Some(progress(NativeProgressStepV1::Working))].into();
+    host.span_on_look = Some((10, 99));
+    tick_with(&mut host, &mut reader, &board, now, Instant::now());
+    assert_eq!(host.replies, vec![(task.task_id.clone(), None)]);
 }

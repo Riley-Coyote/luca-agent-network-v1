@@ -62,7 +62,7 @@ pub(super) fn launch_owned_task(
         })
     {
         return Err(
-            "This exact session has active or uncertain Polyphonic work; review its receipt first."
+            "This exact session has active or uncertain Polyphonic work. Wait until that work has finished, then propose again; the owner confirms once more."
                 .into(),
         );
     }

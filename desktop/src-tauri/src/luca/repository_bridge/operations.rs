@@ -151,6 +151,9 @@ pub(super) fn prepare(
         RepositoryToolOperationV1::ReadRuntimeTaskResult => {
             Err("runtime task results are handled by the broker".into())
         }
+        RepositoryToolOperationV1::CheckRuntimeTaskSession => {
+            Err("runtime task checks are handled by the broker".into())
+        }
         RepositoryToolOperationV1::List => {
             Err("repositories does not use a source operation".into())
         }
@@ -262,6 +265,9 @@ pub(super) fn execute(
         }
         RepositoryToolOperationV1::ReadRuntimeTaskResult => {
             Err("runtime task results are handled by the broker".into())
+        }
+        RepositoryToolOperationV1::CheckRuntimeTaskSession => {
+            Err("runtime task checks are handled by the broker".into())
         }
         RepositoryToolOperationV1::List => Err("repositories is handled by the broker".into()),
         RepositoryToolOperationV1::Tree => tree(root, decode(arguments)?),

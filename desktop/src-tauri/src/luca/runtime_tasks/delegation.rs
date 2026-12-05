@@ -434,7 +434,7 @@ fn claude_live_target(
         .iter()
         .find(|row| session_of(row) == Some(id.as_str()))
         .filter(|_| exactly_one_listed(rows.iter().map(session_of), &Some(id.as_str())))
-        .ok_or("The exact Claude session has no unique live controller. Select saved-session continuation instead.")?;
+        .ok_or("The exact Claude session has no unique live controller, so it cannot take a message now. Propose again with operation continue_session; the owner confirms once more.")?;
     let pid = row
         .get("pid")
         .and_then(|v| v.as_u64())
@@ -758,6 +758,7 @@ pub(super) async fn start_existing(
             }
         }),
         native_follow_ended: None,
+        native_reply: None,
     };
     // Resolve and encode everything before intent. A missing host or malformed
     // input must never leave a queued receipt for work that cannot dispatch.
@@ -872,7 +873,7 @@ pub(super) async fn start_existing(
                 && task.runtime_family == projection.runtime_family
                 && session_activity::blocks_new_send(task, now)
         }) {
-            return Err("This exact session has active or uncertain Polyphonic work; review its receipt before another dispatch.".into());
+            return Err("This exact session has active or uncertain Polyphonic work. Wait until that work has finished, then propose again; the owner confirms once more.".into());
         }
         delivery::ensure_current_scope(&app, &projection)?;
         if app

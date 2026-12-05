@@ -685,6 +685,59 @@ fn lucas_route_hint_and_state_follow_the_open_check() {
     );
 }
 
+#[test]
+fn each_listed_session_says_which_operation_to_propose_or_why_none() {
+    use super::super::super::session_activity::ClaudeControllerV1;
+    let operation = |candidate: &super::super::RuntimeTaskTargetCandidateV1,
+                     snapshot: Option<&str>| {
+        let (routing, _) = super::super::super::resident_session_route(
+            candidate,
+            ClaudeControllerV1::from_snapshot(snapshot, &candidate.target),
+        );
+        super::super::super::resident_session_operation(candidate, routing)
+    };
+    let profile = Profile::new(ConnectedBrainSourceKindV1::ClaudeHistory);
+    let session = id(1);
+    profile.claude(&session, "claude-desktop", &[], NOW);
+    let mut list = profile.list(50, 0);
+    let open = serde_json::json!([{"kind":"interactive","sessionId":session,"pid":4321,
+        "name":"synthetic receiver","status":"idle","cwd":list.candidates[0].target.canonical_working_folder}])
+    .to_string();
+    // Live Claude: a message. Saved Claude: continue it.
+    assert_eq!(
+        operation(&list.candidates[0], Some(&open)),
+        (Some("send_message"), None)
+    );
+    assert_eq!(
+        operation(&list.candidates[0], Some("[]")),
+        (Some("continue_session"), None)
+    );
+    // No saved permission setting: neither, and why.
+    list.candidates[0].claude_can_continue = false;
+    let (none, why) = operation(&list.candidates[0], Some(&open));
+    assert_eq!(none, None);
+    assert!(why.unwrap().contains("no saved permission setting"));
+
+    let codex = Profile::new(ConnectedBrainSourceKindV1::CodexHistory);
+    codex.codex(&id(2), &codex.folder("project"), 2, NOW);
+    let mut list = codex.list(50, 0);
+    assert_eq!(
+        operation(&list.candidates[0], None),
+        (Some("send_message"), None)
+    );
+    list.candidates[0].codex_origin = Some(super::super::CodexSessionOriginV1::SavedCli);
+    assert_eq!(
+        operation(&list.candidates[0], None),
+        (Some("continue_session"), None)
+    );
+    list.candidates[0].codex_origin = Some(super::super::CodexSessionOriginV1::Unknown);
+    let (none, why) = operation(&list.candidates[0], None);
+    assert_eq!(none, None);
+    assert!(why
+        .unwrap()
+        .contains("can't tell whether this Codex session"));
+}
+
 /// Numbers only, from this Mac's real profiles: never a title or a message.
 /// Run with `--ignored --nocapture`.
 #[test]

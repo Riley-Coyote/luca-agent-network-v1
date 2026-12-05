@@ -198,6 +198,9 @@ pub const POLYPHONIC_PRE_ALLOWED_TOOLS: &[(&str, &str)] = &[
     ("luca-repositories", "list_resident_runtimes"),
     ("luca-repositories", "list_runtime_task_sessions"),
     ("luca-repositories", "read_runtime_task_result"),
+    // A resident's own task only; the desktop checks resident, conversation,
+    // owner and community, and the owner already confirmed that send.
+    ("luca-repositories", "check_runtime_task_session"),
     // Owner-attached images only; the desktop verifies conversation scope.
     ("luca-repositories", "read_conversation_image"),
     ("luca-repositories", "repo_tree"),
@@ -593,6 +596,7 @@ mod tests {
             "polyphonic_open",
             "propose_runtime_task",
             "read_runtime_task_result",
+            "check_runtime_task_session",
             "read_conversation_image",
             "configure_companion",
             "repo_tree",
