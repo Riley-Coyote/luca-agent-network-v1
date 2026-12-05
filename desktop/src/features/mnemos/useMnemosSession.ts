@@ -165,6 +165,8 @@ export function useMnemosSession(mindId: string) {
           return settle(error);
       }
       try {
+        // A reopen begun on screen finishes its one read even if the window
+        // hides meanwhile; the native limit from that opening bounds it.
         reopening.current ??= mnemosPlace.open(mindId, false).finally(() => {
           reopening.current = null;
         });
