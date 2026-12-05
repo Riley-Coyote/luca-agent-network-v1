@@ -15,6 +15,12 @@ import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
 import { channelsQueryKey, useChannelsQuery } from "@/features/channels/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useCanonicalLucaPubkey } from "@/features/luca/canonicalLucaResident";
+import {
+  runtimeTaskWords,
+  taskNeedsYou,
+} from "@/features/capabilities/lib/followedWords";
+import { FollowedTag } from "@/features/capabilities/ui/FollowedTag";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import { useProfileQuery } from "@/features/profile/hooks";
 import { ProjectProposalSettled } from "@/features/projects/ui/ProjectProposalAsk";
@@ -37,11 +43,7 @@ import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import type { Channel } from "@/shared/api/types";
 import { useQueryListStanding } from "@/shared/lib/listStanding";
 import { dashboardTaskInMotion } from "./DashboardSections";
-import {
-  HARNESS_NAMES,
-  dashboardTaskTime,
-  dashboardTaskWord,
-} from "./dashboardModel";
+import { HARNESS_NAMES, dashboardTaskTime } from "./dashboardModel";
 import { useAskAgain } from "./homeAskAgain";
 import { homeAwayLooked } from "./homeAway";
 import { Face, Section } from "./HomeBase";
@@ -895,6 +897,7 @@ function Motion({
   openTask: (task: RuntimeTaskProjection) => void;
 }) {
   const { stop, stopping } = useStopRuntimeTask(allTasks);
+  const cards = useOpenCards();
   if (moving.length === 0 && !failed) return null;
   return (
     <Section
@@ -917,8 +920,16 @@ function Motion({
         const elapsed = Number.isFinite(started)
           ? managedElapsedReadout(Math.max(0, now - started))
           : null;
-        // Only a task that is not plainly working says what it is doing.
-        const word = task.state === "active" ? null : dashboardTaskWord(task);
+        // Only a task that is not plainly working says what it is doing;
+        // what wants the person always does (WP-80).
+        const words = runtimeTaskWords(task, {
+          needsYou: taskNeedsYou(task, cards),
+        });
+        const shown =
+          words && !(task.state === "active" && words.tone !== "asks")
+            ? words
+            : null;
+        const word = shown?.word ?? null;
         return (
           <li className="pf-home-base-row" key={task.taskId}>
             <button
@@ -932,8 +943,12 @@ function Motion({
               <Face mark={{ kind: "app", runtimeId: task.runtimeFamily }} />
               <span className="pf-home-base-words">
                 <span className="pf-home-base-lead">{task.summary}</span>
-                {word ? (
-                  <span className="pf-home-base-rest">{word}</span>
+                {shown ? (
+                  <FollowedTag
+                    form="word"
+                    className="pf-home-base-rest"
+                    words={shown}
+                  />
                 ) : null}
               </span>
               {elapsed ? (

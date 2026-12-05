@@ -323,12 +323,12 @@ describe("runtime task presentation", () => {
         html,
         /Completed with|Stopped with|Review task result|Retry synthesis|Retry summary|Loading result|Resident summary/,
       );
-      if (state === "awaiting_native")
-        assert.match(html, /Queued in Codex — work is not complete/);
-      if (state === "failed" || state === "interrupted") {
-        assert.match(html, /Delivery uncertain/);
-        assert.match(html, /no automatic retry will run/);
-      }
+      // The classic card says the line's own words (WP-80, Decided 11),
+      // never the engineering sentence it said before.
+      assert.doesNotMatch(html, /not observing|Handle approvals/);
+      if (state === "awaiting_native") assert.match(html, />Delivered</);
+      if (state === "failed") assert.match(html, />Not delivered</);
+      if (state === "interrupted") assert.match(html, />Not sure it arrived</);
     }
     assert.equal(runtimeTaskAction(task({ state: "awaiting_native" })), null);
     assert.equal(
@@ -356,12 +356,14 @@ describe("runtime task presentation", () => {
       });
     const madeUp = handoff("Claude Code session 95695a4c");
     assert.doesNotMatch(madeUp, /session 95695a4c/);
-    // Without a real name the sentence starts on its own words.
+    // Without a real name the card leads with the session's folder, as its
+    // row in the new look does (one naming rule, handoffShownName).
+    assert.match(madeUp, /title="exact-project">exact-project</);
+    // With one, the session's name leads, as its row's does.
     assert.match(
-      madeUp,
-      /<p class="mt-2 text-xs text-ink-muted">Polyphonic is not observing/,
+      handoff("Release notes"),
+      /title="Release notes">Release notes</,
     );
-    assert.match(handoff("Release notes"), /Release notes\. Polyphonic/);
   });
 
   it("confirmation authorizes one result summary only for run and continuation", () => {

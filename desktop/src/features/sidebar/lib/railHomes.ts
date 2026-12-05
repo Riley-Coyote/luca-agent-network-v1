@@ -1,3 +1,4 @@
+import type { FollowedWords } from "@/features/capabilities/lib/followedWords";
 import type { RoomProject } from "@/features/channels/lib/roomProjects";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 
@@ -451,8 +452,11 @@ export type RailSideRow = {
   at: number;
   /** The time the row says, or null when none is known yet. */
   shownAt?: number | null;
-  /** What it says in place of a time: talking…, working…, paused. */
+  /** What it says in place of a time: talking…, paused; a task says `tag`. */
   word?: "talking" | "working" | "paused" | null;
+  /** A runtime task's state in the one mapping's words (WP-80): drawn in
+   *  place of `word`, so the rail says what every other place says. */
+  tag?: FollowedWords | null;
   /** Talking or working: it never folds away. */
   live: boolean;
   conversationId: string;

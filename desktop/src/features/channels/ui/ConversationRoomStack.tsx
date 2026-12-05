@@ -1,5 +1,7 @@
 import * as React from "react";
 import "@/shared/styles/globals/temporary-surfaces.css";
+import "./workColumns.css";
+import "./roomStackFold.css";
 
 import {
   ROOM_STACK_EDGE_FADE,
@@ -12,6 +14,10 @@ import {
   roomStackTooSmall,
   roomStackWhole,
 } from "./conversationAgentActivityShelf";
+import { useWorkColumns } from "./useWorkColumns";
+import { needsYouCount } from "@/features/capabilities/lib/followedWords";
+import { useAllRuntimeTasks } from "@/features/capabilities/useAllRuntimeTasks";
+import { followedNeeds } from "@/features/notifications/lib/followedNotifications";
 
 /** A form an ask opens under its row: a question's fields, a proposal's
  *  details (PlaceAskRow's panel). A permission's Details is not a form. */
@@ -104,8 +110,8 @@ function bodyRows(
  *   .css).
  * - At rest it takes at most 40% of the conversation and scrolls inside;
  *   where that can't hold one whole ask, or while one exchange is focused
- *   (`held`), it folds to the first ask's title and a Waiting count. Shown again
- *   where 40% can't hold an ask, it takes just its label and that one ask.
+ *   (`held`), it folds to one line: how many need you, the first ask's
+ *   title, and Show. Shown again where 40% can't hold an ask, it takes just its label and that one ask.
  * - While a form is open it may take the whole height above the message box,
  *   and the form is brought into view.
  *
@@ -155,6 +161,19 @@ export function ConversationRoomStack({
   const [label, setLabel] = React.useState(0);
   const [firstAsk, setFirstAsk] = React.useState(0);
   const [workCount, setWorkCount] = React.useState(0);
+  // This conversation's part of Needs you: its asks, and the followed
+  // sessions that wait on the person (`followedNeeds`, the one set the Chats
+  // badge and the rail's row count). Luca's own task asks only through an OK
+  // or a question already among the asks.
+  const tasks = useAllRuntimeTasks();
+  const followedHere = React.useMemo(
+    () =>
+      followedNeeds(tasks).filter((need) => need.conversationId === resetKey)
+        .length,
+    [resetKey, tasks],
+  );
+  const needing = askCount + followedHere;
+  useWorkColumns(bodyRef, true);
   const [formOpen, setFormOpen] = React.useState(false);
 
   const tooSmall = reach
@@ -262,7 +281,11 @@ export function ConversationRoomStack({
     const composerPlane = composer?.closest("[data-luca-reading-plane]");
     if (composerPlane) resize.observe(composerPlane);
     const mutations = new MutationObserver(measure);
-    mutations.observe(stack, { childList: true, subtree: true });
+    mutations.observe(stack, {
+      attributeFilter: ["data-handoff-tone"],
+      childList: true,
+      subtree: true,
+    });
     // The first message carries the message box down from the middle. It
     // moves without changing size, which no size observer sees, so the
     // stack's room is measured again when it moves.
@@ -386,22 +409,33 @@ export function ConversationRoomStack({
         ref={headRef}
       >
         {folded ? (
+          // What it is first: how many need you, then the first ask, then a
+          // quiet Show. The whole line is the one button.
           <button
             aria-expanded={false}
             aria-controls={bodyId}
-            aria-label={`Needs you · ${askCount} · Show${firstTitle ? `: ${firstTitle}` : ""}`}
+            aria-label={`${needsYouCount(needing)}${firstTitle ? `: ${firstTitle}` : ""}. Show`}
             className="luca-room-stack__fold"
             data-testid="pending-held"
             onClick={show}
             ref={toggleRef}
             type="button"
           >
-            <span className="luca-room-stack__fold-title">
-              {firstTitle || "Needs you"}
+            <span
+              className="luca-room-stack__fold-count"
+              data-testid="room-stack-fold-count"
+            >
+              {needsYouCount(needing)}
             </span>
-            <span className="luca-room-stack__fold-show">
-              Waiting{askCount > 1 ? ` · ${askCount}` : ""}
-            </span>
+            {firstTitle ? (
+              <span className="luca-room-stack__fold-title">
+                <span aria-hidden className="luca-room-stack__fold-dot">
+                  ·
+                </span>
+                {firstTitle}
+              </span>
+            ) : null}
+            <span className="luca-room-stack__fold-show">Show</span>
           </button>
         ) : (
           <>

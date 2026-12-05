@@ -3,6 +3,14 @@ import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { folderName } from "@/app/shell/placeRails/appTask";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import {
+  followedUnderWay,
+  isFollowedMessage,
+  runtimeTaskWords,
+  taskNeedsYou,
+} from "@/features/capabilities/lib/followedWords";
+import { FollowedTag } from "@/features/capabilities/ui/FollowedTag";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
+import {
   HARNESS_NAMES,
   dashboardTaskActive,
   dashboardTaskTime,
@@ -12,8 +20,23 @@ import type { HomeContext } from "./HomeCompanion";
 
 /** Work in motion: what is queued, working or stopping, and what was sent
  *  to its app and has not come back. Home's In motion reads the same. */
+/** A task's state as the shared tag, an open request in its conversation
+ *  included. */
+function TaskTag({ task }: { task: RuntimeTaskProjection }) {
+  const cards = useOpenCards();
+  const words = runtimeTaskWords(task, {
+    needsYou: taskNeedsYou(task, cards),
+  });
+  return words ? <FollowedTag form="word" words={words} /> : null;
+}
+
+/** Work in motion: a running task, or a message handed to another app while
+ *  it is under way, by the same test the rail uses (WP-80). A follow that
+ *  ended, or no news for a day, is not in motion. */
 export function dashboardTaskInMotion(task: RuntimeTaskProjection) {
-  return dashboardTaskActive(task) || task.state === "awaiting_native";
+  if (dashboardTaskActive(task)) return true;
+  if (isFollowedMessage(task)) return followedUnderWay(task);
+  return task.state === "awaiting_native";
 }
 
 export function DashboardWork({
@@ -57,12 +80,8 @@ export function DashboardWork({
                 </small>
               </span>
               <span className="pf-home-work-state">
-                {dashboardTaskActive(task) ? (
-                  <span className="pf-home-working-dot" />
-                ) : task.state === "succeeded" ? (
-                  <Check size={13} />
-                ) : null}
-                {dashboardTaskWord(task)}
+                {/* The one tag every place draws (WP-80): its own mark. */}
+                <TaskTag task={task} />
                 <small>{dashboardTaskTime(task.updatedAt)}</small>
               </span>
               <ChevronRight size={14} />

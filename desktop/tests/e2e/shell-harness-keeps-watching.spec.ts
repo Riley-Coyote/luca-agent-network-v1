@@ -470,7 +470,9 @@ test("a running task stays open when it finishes in a background window, with it
   const title = "Check workspace keyboard access";
   await row(page, title).click();
   await expect(workspace.locator(".hws-detail-head h2")).toHaveText(title);
-  await expect(workspace.locator(".hws-work-line")).toContainText("Working…");
+  await expect(
+    workspace.locator(".hws-work-line .luca-followed-tag"),
+  ).toHaveText("Working");
   await background(page, true);
   await finishTask(page, "fixture-claude-working", {
     result: "Keyboard access checked: every control is reachable.",
@@ -748,7 +750,9 @@ test("a task that finishes while you are in a chat is open, finished, when you c
   const workspace = await openClaudePage(page);
   const title = "Check workspace keyboard access";
   await row(page, title).click();
-  await expect(workspace.locator(".hws-work-line")).toContainText("Working…");
+  await expect(
+    workspace.locator(".hws-work-line .luca-followed-tag"),
+  ).toHaveText("Working");
   await goToChat(page);
   await finishTask(page, "fixture-claude-working", {
     result: "Finished while you were reading the chat.",
@@ -931,7 +935,9 @@ async function openOwnerScreen(page: Page) {
   await expect(detail).toContainText(
     "Showing the latest part of this session.",
   );
-  await expect(detail.locator(".hws-work-line")).toContainText("Working…");
+  await expect(detail.locator(".hws-work-line .luca-followed-tag")).toHaveText(
+    "Working",
+  );
   await expect(
     detail.getByRole("button", { name: "Stop", exact: true }),
   ).toBeVisible();
@@ -1071,7 +1077,9 @@ test("through the rail: a task that finished while you were away is open, finish
   const workspace = await openClaudePage(page);
   const title = "Check workspace keyboard access";
   await row(page, title).click();
-  await expect(workspace.locator(".hws-work-line")).toContainText("Working…");
+  await expect(
+    workspace.locator(".hws-work-line .luca-followed-tag"),
+  ).toHaveText("Working");
   await awayThroughTheRail(page, () =>
     finishTask(page, "fixture-claude-working", {
       result: "Finished while you were in Luca’s chat.",
@@ -1943,15 +1951,14 @@ test.describe("WP-74: the app page is a chat", () => {
     });
     await expect(own.locator(".hws-own-status")).toHaveText("Delivered");
     const line = workspace.locator(".hws-work-line");
-    await expect(line).toHaveText("Working in Claude Code");
-    // Said once: the line says it now, so the bubble keeps its state unseen.
+    // Nothing more than Delivered is proven (WP-80, Decided 4): no line, and
+    // the bubble says it.
+    await expect(line).toHaveCount(0);
     await expect(own.locator(".hws-own-status")).toHaveAttribute(
       "data-status",
       "delivered",
     );
-    await expect(own.locator(".hws-own-status")).toBeHidden();
-    // Claude Code can't open a chat from here today, so no Open.
-    await expect(line.getByRole("button")).toHaveCount(0);
+    await expect(own.locator(".hws-own-status")).toBeVisible();
     await still(page, "08-sent-delivered-1311.png");
     await oldWords(page, "delivered");
     // The session's own copy arrives in a later read and replaces yours.
@@ -2082,13 +2089,11 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(
       workspace.locator('.hws-turn[data-role="own"] .hws-own-status').last(),
     ).toHaveText("Delivered");
-    // Said once, by the line, while the work runs in the other app.
-    await expect(workspace.locator(".hws-work-line")).toHaveText(
-      "Working in Claude Code",
-    );
+    // Nothing more is proven yet (WP-80, Decided 4): the bubble says it.
+    await expect(workspace.locator(".hws-work-line")).toHaveCount(0);
     await expect(
       workspace.locator('.hws-turn[data-role="own"] .hws-own-status').last(),
-    ).toBeHidden();
+    ).toBeVisible();
     await expect(
       workspace.locator(".hws-turn").filter({ hasText: text }),
     ).toHaveCount(1);
@@ -2155,13 +2160,13 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(untitled.locator(".hws-session-word")).toHaveCount(0);
     await expect(
       list.locator('section[aria-label="Open now"] .hws-session-word'),
-    ).toHaveText(["Working…"]);
+    ).toHaveText(["Working"]);
     await expect(
       row(page, CHAT_TITLE).locator(".hws-session-project"),
     ).toHaveText("mnemos");
     await expect(
       row(page, "Check keyboard access").locator(".hws-session-word"),
-    ).toHaveText("Working…");
+    ).toHaveText("Working");
     await expect(
       row(page, FINISHED_TITLE).locator(".hws-session-word"),
     ).toHaveText("Finished");
@@ -2730,8 +2735,8 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(workspace).not.toContainText("not necessarily this session");
     await expect(workspace).not.toContainText("Requests for");
     const line = workspace.locator(".hws-work-line");
-    await expect(line).toContainText("Needs you");
-    await expect(line).not.toContainText("Working…");
+    await expect(line).toContainText("Needs your OK");
+    await expect(line).not.toContainText("Working");
     await expect(line.locator(".hws-running")).toHaveCount(0);
     await expect(taskRow.locator(".hws-session-word")).toHaveText("Needs you");
     // What waits in Luca's own chat is said by the rail, on any page.
@@ -2753,7 +2758,7 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(approval).toHaveCount(1);
     await approvals(page, ["luca-own-chat"]);
     await expect(approval).toHaveCount(0);
-    await expect(line).toContainText("Working…");
+    await expect(line.locator(".luca-followed-tag")).toHaveText("Working");
   });
 
   test("D1: every message sent into a listed session stays in its row", async ({
@@ -2811,9 +2816,9 @@ test.describe("WP-74: the app page is a chat", () => {
       "All 412 tests pass",
     );
     await sendInto(page, "Is it up yet?");
-    await expect(workspace.locator(".hws-work-line")).toHaveText(
-      "Working in Claude Code",
-    );
+    await expect(
+      workspace.locator('.hws-turn[data-role="own"] .hws-own-status').last(),
+    ).toHaveText("Delivered");
     await page.evaluate(() => {
       const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
       if (fixture)

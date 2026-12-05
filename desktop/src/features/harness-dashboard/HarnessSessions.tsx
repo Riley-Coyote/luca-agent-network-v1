@@ -8,6 +8,7 @@ import {
   Search,
 } from "lucide-react";
 
+import { FollowedTag } from "@/features/capabilities/ui/FollowedTag";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { harnessTimeLabel, isHarnessRowOpen, type HarnessRow } from "./model";
 
@@ -50,7 +51,15 @@ function SessionRow({
         <span title={row.updatedAt ?? undefined}>
           {harnessTimeLabel(row.updatedAt)}
         </span>
-        {word ? (
+        {word && row.words ? (
+          // A session's state: the one tag every place draws (WP-80).
+          <FollowedTag
+            form="short"
+            className="hws-session-word"
+            testId="harness-session-word"
+            words={row.words}
+          />
+        ) : word ? (
           <span className="hws-session-word" data-state={row.state}>
             {word}
           </span>

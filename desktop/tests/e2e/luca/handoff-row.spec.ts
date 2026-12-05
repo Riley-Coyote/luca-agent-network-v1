@@ -129,31 +129,42 @@ async function still(page: Page, name: string, size = WIDE) {
   await page.screenshot({ path: `${STILLS}/${name}.png` });
 }
 
-/** How many visible pieces of text on the whole screen carry `text`. */
-async function timesShown(page: Page, text: string) {
-  return page.evaluate((needle) => {
-    let shown = 0;
-    const walker = document.createTreeWalker(
-      document.body,
-      NodeFilter.SHOW_TEXT,
-    );
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (!node.textContent?.includes(needle)) continue;
-      const element = node.parentElement;
-      if (!element) continue;
-      const box = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      if (
-        box.width > 1 &&
-        box.height > 1 &&
-        style.visibility !== "hidden" &&
-        Number(style.opacity) > 0
-      )
-        shown += 1;
-    }
-    return shown;
-  }, text);
+/** How many visible pieces of text carry `text`: in the conversation (the
+ *  screen outside the rail), or in the rail, which lists a hand-off under its
+ *  app while it is under way (WP-80). */
+async function timesShown(
+  page: Page,
+  text: string,
+  where: "conversation" | "rail" = "conversation",
+) {
+  return page.evaluate(
+    ({ needle, where }) => {
+      let shown = 0;
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+      );
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.textContent?.includes(needle)) continue;
+        const element = node.parentElement;
+        if (!element) continue;
+        const inRail = element.closest("[data-shell-rail]") !== null;
+        if (inRail !== (where === "rail")) continue;
+        const box = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        if (
+          box.width > 1 &&
+          box.height > 1 &&
+          style.visibility !== "hidden" &&
+          Number(style.opacity) > 0
+        )
+          shown += 1;
+      }
+      return shown;
+    },
+    { needle: text, where },
+  );
 }
 
 async function sendOwnerMessage(page: Page, content: string) {
@@ -229,10 +240,14 @@ test("an approved send shows Sending… at once, then Delivered, and leaves on t
     page.locator('.luca-room-stack__head[data-kind="work"]'),
   ).toBeVisible();
   await expect(handoff).toHaveAttribute("data-handoff-tone", "calm");
-  // A row still sending cannot be closed: nothing about it has settled.
-  await expect(handoff.getByRole("button")).toHaveCount(0);
+  // A row still sending cannot be closed: nothing about it has settled. (Its
+  // name is the way to its page, not a control on the row.)
+  await expect(
+    handoff.locator(".luca-handoff-item__actions").getByRole("button"),
+  ).toHaveCount(0);
   await still(page, "01-sending");
   const sending = await timesShown(page, "Sending…");
+  const sendingRail = await timesShown(page, "Sending…", "rail");
 
   await update(page, "handoff-a", { state: "awaiting_native" });
   await expect(handoff).toContainText("Delivered");
@@ -242,6 +257,7 @@ test("an approved send shows Sending… at once, then Delivered, and leaves on t
   await expect(handoff.getByRole("button", { name: /Open/ })).toHaveCount(0);
   await still(page, "02-delivered");
   const delivered = await timesShown(page, "Delivered");
+  const deliveredRail = await timesShown(page, "Delivered", "rail");
   await still(page, "02-delivered-900", NARROW);
   const deliveredNarrow = await timesShown(page, "Delivered");
   await page.setViewportSize(WIDE);
@@ -256,12 +272,18 @@ test("an approved send shows Sending… at once, then Delivered, and leaves on t
   await still(page, "03-left-on-next-message");
   record("places-sending-delivered", {
     sending,
+    sendingRail,
     delivered,
+    deliveredRail,
     deliveredNarrow,
     afterNextMessage: await timesShown(page, "Delivered"),
   });
+  // The conversation says it once; the rail, which keeps the hand-off under
+  // its app while it is under way, says the same word once.
   expect(sending).toBe(1);
+  expect(sendingRail).toBe(1);
   expect(delivered).toBe(1);
+  expect(deliveredRail).toBe(1);
   expect(deliveredNarrow).toBe(1);
 });
 
@@ -291,7 +313,7 @@ test("Not sure it arrived and Not delivered stay past the next message until dis
   await sendOwnerMessage(page, "Did it arrive?");
   await expect(unconfirmed).toContainText("Not sure it arrived");
   await unconfirmed
-    .getByRole("button", { name: "Dismiss Claude Code" })
+    .getByRole("button", { name: "Dismiss Claude Code · release" })
     .click();
   await expect(unconfirmed).toHaveCount(0);
   await page.reload();
@@ -323,12 +345,14 @@ test("a delivered row stays when the next message fails to send, and leaves when
   await page.getByTestId("message-input").fill("Is it there yet?");
   await page.keyboard.press("Enter");
   const failed = page.getByTestId("message-send-failed");
-  await expect(failed).toHaveText(/Not sent.*Retry/);
+  await expect(failed).toHaveText(/Not delivered.*Try again/);
   // Give the row every chance to leave; a message that was not sent keeps it.
   await page.waitForTimeout(750);
   await expect(handoff).toContainText("Delivered");
   await still(page, "09-delivered-kept-after-failed-send");
-  await failed.getByRole("button", { name: "Retry sending message" }).click();
+  await failed
+    .getByRole("button", { name: "Try sending the message again" })
+    .click();
   await expect(failed).toHaveCount(0);
   await expect(handoff).toHaveCount(0);
 });
@@ -343,7 +367,9 @@ test("a dismissal covers the hand-off only in the state it was in", async ({
   });
   const handoff = row(page, "handoff-once");
   await expect(handoff).toContainText("Delivered");
-  await handoff.getByRole("button", { name: "Dismiss Claude Code" }).click();
+  await handoff
+    .getByRole("button", { name: "Dismiss Claude Code · release" })
+    .click();
   await expect(handoff).toHaveCount(0);
   // A dismissed Delivered row stays gone after a reload.
   await page.reload();
@@ -358,7 +384,9 @@ test("a dismissal covers the hand-off only in the state it was in", async ({
   });
   await expect(handoff).toContainText("Not sure it arrived");
   await still(page, "10-returned-after-dismissal");
-  await handoff.getByRole("button", { name: "Dismiss Claude Code" }).click();
+  await handoff
+    .getByRole("button", { name: "Dismiss Claude Code · release" })
+    .click();
   await expect(handoff).toHaveCount(0);
   await update(page, "handoff-once", {
     state: "interrupted",
@@ -456,12 +484,46 @@ test("every row's buttons have a name no other row shares", async ({
     );
   record("button-names", names);
   expect(new Set(names).size).toBe(names.length);
+  // Each row's name is a way to its session's page here (WP-80), then its
+  // buttons.
+  // Every name carries the session, what was asked and the state (WP-80
+  // round 2); a count only where all three are equal.
+  const asked = "Pass the release note to the open session";
+  // What wants a look comes first (round 2, ruling 7a).
   expect(names).toEqual([
-    "Dismiss Claude Code, Delivered, 1",
-    "Dismiss Claude Code, Delivered, 2",
-    "Dismiss Claude Code, Not sure it arrived",
-    "Open Weekly report in Codex",
-    "Dismiss Codex · Weekly report",
+    `Go to Claude Code · release, ${asked}, Not sure it arrived`,
+    `Dismiss Claude Code · release, ${asked}, Not sure it arrived`,
+    `Go to Claude Code · release, ${asked}, Delivered, 1`,
+    `Dismiss Claude Code · release, ${asked}, Delivered, 1`,
+    `Go to Claude Code · release, ${asked}, Delivered, 2`,
+    `Dismiss Claude Code · release, ${asked}, Delivered, 2`,
+    `Go to Codex · Weekly report, ${asked}, Delivered`,
+    `Open Codex · Weekly report, ${asked}, Delivered, in Codex`,
+    `Dismiss Codex · Weekly report, ${asked}, Delivered`,
+  ]);
+  // The rows named alike show what was asked after the name; the one named
+  // apart does not. Their tooltips always carry it, and never the state.
+  const pieces = await rows.evaluateAll((each) =>
+    each.map((row) => ({
+      asked:
+        row.querySelector(".luca-handoff-item__asked")?.textContent ?? null,
+      title: row
+        .querySelector(".luca-handoff-item__name")
+        ?.getAttribute("title"),
+    })),
+  );
+  record("asked-pieces", pieces);
+  expect(pieces.map((piece) => piece.asked)).toEqual([
+    ` · ${asked}`,
+    ` · ${asked}`,
+    ` · ${asked}`,
+    null,
+  ]);
+  expect(pieces.map((piece) => piece.title)).toEqual([
+    `Claude Code · release, ${asked}`,
+    `Claude Code · release, ${asked}`,
+    `Claude Code · release, ${asked}`,
+    `Codex · Weekly report, ${asked}`,
   ]);
 });
 
@@ -489,12 +551,12 @@ test("Not delivered has no Retry while the app says it cannot retry", async ({
     0,
   );
   await expect(
-    refused.getByRole("button", { name: "Open in Codex" }),
+    refused.getByRole("button", { name: /^Open\b.*\bin Codex$/ }),
   ).toBeVisible();
   await expect(page.getByTestId("runtime-task-notice")).toHaveCount(0);
   await still(page, "05-not-delivered");
   const places = await timesShown(page, "Not delivered");
-  await refused.getByRole("button", { name: "Open in Codex" }).click();
+  await refused.getByRole("button", { name: /^Open\b.*\bin Codex$/ }).click();
   expect(
     await page.evaluate(() => window.__BUZZ_E2E_OPENED_RUNTIME_TASKS__),
   ).toEqual(["handoff-refused"]);
@@ -538,7 +600,7 @@ test("a Polyphonic-run task keeps its row beside a hand-off", async ({
     return {
       stop: buttonRight(stack.querySelector(".luca-runtime-task-item"), "Stop"),
       dismiss: buttonRight(
-        stack.querySelector(".luca-handoff-item"),
+        stack.querySelector(".luca-handoff-item:not(.luca-runtime-task-item)"),
         "Dismiss",
       ),
       marks: [...stack.querySelectorAll(".luca-handoff-item__mark")].map(
@@ -615,8 +677,11 @@ test("in the classic layout, work in an empty chat takes the greeting's place", 
   await expect(page.locator(".luca-first-message-greeting")).toBeHidden();
   // Nothing is painted over the work: every word in it is what a point at
   // its middle reaches.
+  await still(page, "09-classic-work-replaces-greeting");
   const covered = await page.evaluate(() => {
     const out: string[] = [];
+    // What a covered word is under, for the record.
+    const hits: string[] = [];
     const work = document.querySelectorAll(
       '.luca-runtime-task-item, .luca-handoff-item, [data-testid="runtime-task-result-receipt"]',
     );
@@ -633,10 +698,15 @@ test("in the classic layout, work in an empty chat takes the greeting's place", 
           r.left + Math.min(r.width, 12) / 2,
           r.top + r.height / 2,
         );
-        if (!hit || !item.contains(hit)) out.push(text.slice(0, 30));
+        if (!hit || !item.contains(hit)) {
+          out.push(text.slice(0, 30));
+          hits.push(
+            `${text.slice(0, 30)} <- ${hit?.tagName ?? "none"}.${String(hit?.className ?? "").slice(0, 80)}`,
+          );
+        }
       }
     }
-    return { items: work.length, covered: out };
+    return { items: work.length, covered: out, hits };
   });
   record("classic-work-replaces-greeting", covered);
   expect(covered.items).toBeGreaterThan(0);
@@ -661,15 +731,19 @@ test("two hand-offs at once are two rows, oldest first", async ({ page }) => {
   const first = row(page, "handoff-first");
   const second = row(page, "handoff-second");
   await expect(first).toContainText("Sending…");
-  // The mark names the app: the row shows the session's name alone, with
-  // the full label kept for a pointer's hover.
+  // The mark names the app: the row shows the session's name alone. A
+  // pointer's hover gets what the row can't show: the full label and what
+  // was asked. The state is in the row, so the tooltip leaves it out.
   await expect(second).toContainText("Weekly report");
   await expect(second.locator(".luca-activity-item__label").first()).toHaveText(
     "Weekly report",
   );
   await expect(
     second.locator(".luca-activity-item__label").first(),
-  ).toHaveAttribute("title", "Codex · Weekly report");
+  ).toHaveAttribute(
+    "title",
+    "Codex · Weekly report, Pass the release note to the open session",
+  );
   // The seeds were saved a minute ahead; the host's report comes after them.
   await update(page, "handoff-second", {
     state: "awaiting_native",
@@ -874,11 +948,12 @@ async function restingPanel(page: Page) {
 test("the panel rests on whole rows and the first line of the next when they don't all fit", async ({
   page,
 }) => {
-  await open(page, { runtimeTasks: sendingRows(7) });
-  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(7);
+  // Nine: at 44px a row, seven now fit whole (WP-80 round 2).
+  await open(page, { runtimeTasks: sendingRows(9) });
+  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(9);
   // A conversation with a message in it: the panel rests at 40% of it.
   await sendOwnerMessage(page, "Where are they all?");
-  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(7);
+  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(9);
   const wide = await restingPanel(page);
   await still(page, "19-peek-row-1311");
   await page.setViewportSize(NARROW);
@@ -886,7 +961,17 @@ test("the panel rests on whole rows and the first line of the next when they don
   await still(page, "19-peek-row-900", NARROW);
   record("peek-seven", { wide, narrow });
   for (const each of [wide, narrow]) {
-    expect(each.rows).toHaveLength(7);
+    // The premise, in plain numbers: the rows together are taller than the
+    // rest height, so they cannot all fit.
+    const rowsHeight = each.rows.reduce(
+      (sum, row) => sum + (row.bottom - row.top),
+      0,
+    );
+    expect(
+      rowsHeight,
+      `the rows (${rowsHeight}px) must be taller than the rest height (${each.withoutRule}px)`,
+    ).toBeGreaterThan(each.withoutRule);
+    expect(each.rows).toHaveLength(9);
     expect(each.scrolls).toBe(true);
     // Never taller than the plain rest height.
     expect(each.rest).toBeLessThanOrEqual(each.withoutRule);
@@ -1014,7 +1099,7 @@ test("the row matches its neighbours' type, spacing and left edge", async ({
     handoffItem: await box(handoff),
     residentItem: await box(resident),
     handoffAction: await measure(
-      handoff.getByRole("button", { name: "Dismiss Claude Code" }),
+      handoff.getByRole("button", { name: "Dismiss Claude Code · release" }),
     ),
     residentAction: await measure(
       resident.locator(".luca-activity-item__action").first(),
@@ -1025,7 +1110,13 @@ test("the row matches its neighbours' type, spacing and left edge", async ({
   expect(result.handoffText.lineHeight).toBe(result.residentText.lineHeight);
   expect(result.handoffText.fontFamily).toBe(result.residentText.fontFamily);
   expect(result.handoffText.left).toBe(result.residentText.left);
-  expect(result.handoffWord.fontSize).toBe(result.residentText.fontSize);
+  // The name at the chat's base size (text-base), the state as the small
+  // word at the label size (text-xs): decision 8's one row grammar.
+  const rem = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+  );
+  expect(result.handoffText.fontSize).toBe(`${rem}px`);
+  expect(result.handoffWord.fontSize).toBe(`${0.75 * rem}px`);
   expect(result.handoffItem.left).toBe(result.residentItem.left);
   expect(result.handoffItem.height).toBe(result.residentItem.height);
   expect(result.handoffAction.fontSize).toBe(result.residentAction.fontSize);

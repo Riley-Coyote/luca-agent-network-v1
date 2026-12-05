@@ -42,12 +42,99 @@ test("runtime rail settles only acknowledged returns or native sends, not worker
       true,
     );
   }
-  for (const state of ["awaiting_native", "succeeded"]) {
-    assert.equal(
-      runtimeTaskRailVisible({ state, controlOwner: "native_app" }, false),
+  // A message delivered into another app's session stays under the app
+  // while it is followed (WP-80); a finished run is not a hand-off.
+  assert.equal(
+    runtimeTaskRailVisible(
+      { state: "awaiting_native", controlOwner: "native_app" },
       false,
+    ),
+    true,
+  );
+  assert.equal(
+    runtimeTaskRailVisible(
+      { state: "succeeded", controlOwner: "native_app" },
+      false,
+    ),
+    false,
+  );
+});
+
+test("a followed message stays in the rail until it ends or stops being followed", () => {
+  const followed = (extra) => ({
+    state: "awaiting_native",
+    controlOwner: "native_app",
+    ...extra,
+  });
+  for (const step of ["picked_up", "working", "needs_you"])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({ nativeProgress: { step, at: 1 } }),
+        false,
+      ),
+      true,
+      step,
     );
+  for (const step of ["finished", "failed", "interrupted", "not_delivered"])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({ nativeProgress: { step, at: 1 } }),
+        false,
+      ),
+      false,
+      step,
+    );
+  for (const nativeFollowEnded of [
+    "stopped_after_a_day",
+    "could_never_be_followed",
+    "lost_track",
+  ])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({
+          nativeFollowEnded,
+          nativeProgress: { step: "working", at: 1 },
+        }),
+        false,
+      ),
+      false,
+      nativeFollowEnded,
+    );
+});
+
+test("a followed message that wants a look stays until dismissed or its day is over", () => {
+  const now = new Date(2026, 11, 5, 15, 0);
+  const today = new Date(2026, 11, 5, 9, 0).getTime();
+  const yesterday = new Date(2026, 11, 4, 9, 0).getTime();
+  const errored = (at) => ({
+    state: "awaiting_native",
+    controlOwner: "native_app",
+    nativeProgress: { step: "failed", at },
+  });
+  // An error today: kept while it is a current issue, gone once dismissed.
+  assert.equal(runtimeTaskRailVisible(errored(today), true, now), true);
+  assert.equal(runtimeTaskRailVisible(errored(today), false, now), false);
+  // The day it ended is over.
+  assert.equal(runtimeTaskRailVisible(errored(yesterday), true, now), false);
+  // No ending time known: until dismissed, whatever the day.
+  for (const state of ["failed", "interrupted"]) {
+    const send = { state, controlOwner: "native_app" };
+    assert.equal(runtimeTaskRailVisible(send, true, now), true, state);
+    assert.equal(runtimeTaskRailVisible(send, false, now), false, state);
   }
+  // Stopped does not want a look: it leaves as before.
+  assert.equal(
+    runtimeTaskRailVisible(
+      {
+        state: "awaiting_native",
+        controlOwner: "native_app",
+        nativeProgress: { step: "interrupted", at: today },
+      },
+      true,
+      now,
+    ),
+    false,
+  );
 });
 
 test("runtime rail follows the exact current issue, not a perpetual failure badge", () => {

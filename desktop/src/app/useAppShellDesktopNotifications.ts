@@ -24,6 +24,7 @@ import {
 import { focusWaitingCard } from "@/features/capabilities/focusWaitingCard";
 import { cardForNotification } from "@/features/capabilities/waitingOnYouStore";
 import type { Channel, RelayEvent } from "@/shared/api/types";
+import { followedRowForNotification } from "@/features/notifications/useFollowedNeedsYouNotifications";
 
 export function useAppShellDesktopNotifications({
   channels,
@@ -149,6 +150,22 @@ export function useAppShellDesktopNotifications({
         const pendingId = cardForNotification(target.waitingCardClickId);
         await goChannel(target.channelId);
         if (pendingId) focusWaitingCard(pendingId);
+        return;
+      }
+
+      // A followed message's session needs you: its conversation, its row
+      // in view (WP-80).
+      if (target.followedRowClickId) {
+        const taskId = followedRowForNotification(target.followedRowClickId);
+        await goChannel(target.channelId);
+        if (taskId)
+          requestAnimationFrame(() =>
+            document
+              .querySelector(
+                `[data-testid="handoff-row-${CSS.escape(taskId)}"]`,
+              )
+              ?.scrollIntoView({ block: "nearest" }),
+          );
         return;
       }
 

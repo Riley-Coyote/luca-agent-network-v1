@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  HANDOFF_STAGE_BY_STATE,
-  HANDOFF_STAGE_ROWS,
   handoffAccessibleNames,
   handoffAnnouncement,
+  handoffRowsSharingName,
+  handoffTooltip,
   handoffRevision,
   handoffRow,
   handoffStillDismissed,
   handoffSessionName,
   ownerWroteSince,
+  sessionShownName,
   visibleHandoffRows,
 } from "./runtimeTaskHandoff.ts";
 
@@ -63,9 +64,9 @@ describe("the hand-off row table", () => {
     });
   });
 
-  it("maps a failed send to Not delivered, with Retry only when the app says it can retry", () => {
-    assert.equal(HANDOFF_STAGE_BY_STATE.failed, "not_delivered");
-    assert.equal(HANDOFF_STAGE_ROWS.not_delivered?.word, "Not delivered");
+  it("maps a failed send to Not delivered, with Try again only when the app says it can retry", () => {
+    assert.equal(handoffRow(task({ state: "failed" }))?.stage, "not_delivered");
+    assert.equal(handoffRow(task({ state: "failed" }))?.word, "Not delivered");
     assert.equal(handoffRow(task({ state: "failed" }))?.canRetry, false);
     assert.equal(
       handoffRow(task({ state: "failed", canRetry: true }))?.canRetry,
@@ -77,14 +78,59 @@ describe("the hand-off row table", () => {
     );
   });
 
-  it("keeps named places for later stages that nothing produces yet", () => {
-    for (const stage of ["picked_up", "working", "finished", "needs_you"]) {
-      assert.ok(stage in HANDOFF_STAGE_ROWS);
-      assert.equal(HANDOFF_STAGE_ROWS[stage], null);
-    }
-    const produced = new Set(Object.values(HANDOFF_STAGE_BY_STATE));
-    for (const stage of ["picked_up", "working", "finished", "needs_you"])
-      assert.equal(produced.has(stage), false);
+  it("says each proven step in the mapping's words (WP-80)", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const step = (name, extra = {}) =>
+      handoffRow(
+        task({
+          state: "awaiting_native",
+          nativeProgress: { step: name, at, ...extra },
+        }),
+      );
+    assert.equal(step("picked_up")?.word, "Picked up");
+    assert.equal(step("working")?.word, "Working");
+    assert.equal(step("working")?.alive, true);
+    assert.equal(
+      step("needs_you", { needsYouKind: "permission" })?.word,
+      "Needs your OK in Claude Code",
+    );
+    assert.equal(
+      step("needs_you", { needsYouKind: "permission" })?.tone,
+      "asks",
+    );
+    assert.match(step("finished")?.word ?? "", /^Finished · /);
+    assert.equal(step("finished")?.tone, "done");
+    assert.equal(step("interrupted")?.word, "Stopped");
+    assert.equal(step("failed")?.word, "Hit an error");
+  });
+
+  it("keeps an ending until it is dismissed, and never closes a live row", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const finished = task({
+      state: "awaiting_native",
+      nativeProgress: { step: "finished", at },
+    });
+    const later = Math.floor(Date.now() / 1000) + 60;
+    assert.equal(handoffRow(finished)?.dismissable, true);
+    assert.equal(handoffRow(finished)?.leavesOnNextMessage, false);
+    assert.equal(
+      visibleHandoffRows([finished], {
+        ...visibleOptions,
+        latestOwnerMessageSeconds: later,
+        currentProblem: () => false,
+      }).length,
+      1,
+    );
+    for (const name of ["working", "needs_you"])
+      assert.equal(
+        handoffRow(
+          task({
+            state: "awaiting_native",
+            nativeProgress: { step: name, at },
+          }),
+        )?.dismissable,
+        false,
+      );
   });
 
   it("draws no row for the run states and none for Polyphonic's own work", () => {
@@ -103,14 +149,14 @@ describe("the hand-off row table", () => {
     assert.equal(handoffSessionName("  "), null);
     assert.equal(handoffSessionName(null), null);
     assert.equal(handoffSessionName("Release notes"), "Release notes");
-    assert.equal(handoffRow(task())?.label, "Claude Code");
+    assert.equal(handoffRow(task())?.label, "Claude Code · exact-project");
     assert.equal(
       handoffRow(task({ targetLabel: "Release notes" }))?.label,
       "Claude Code · Release notes",
     );
     assert.equal(
       handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.label,
-      "Codex",
+      "Codex · exact-project",
     );
   });
 
@@ -127,28 +173,33 @@ describe("the hand-off row table", () => {
       interrupted: "unsure",
       failed: "failed",
     });
-    // Only the three tones there are; a problem is never calm.
-    for (const row of Object.values(HANDOFF_STAGE_ROWS)) {
-      if (!row) continue;
-      assert.ok(["calm", "unsure", "failed"].includes(row.tone), row.word);
-      assert.equal(row.problem, row.tone !== "calm", row.word);
+    // Before a step is proven, a problem is never calm.
+    for (const state of [
+      "queued",
+      "awaiting_native",
+      "interrupted",
+      "failed",
+    ]) {
+      const row = handoffRow(task({ state }));
+      assert.equal(row?.problem, row?.tone !== "calm", row?.word);
     }
   });
 
-  it("shows the session's name alone, and the app's name only without one", () => {
+  it("shows the session's name alone, never the bare app name beside its mark", () => {
     const named = handoffRow(task({ targetLabel: "Release notes" }));
     assert.equal(named?.shown, "Release notes");
     // The full label stays for screen readers and the buttons' names.
     assert.equal(named?.label, "Claude Code · Release notes");
-    assert.equal(handoffRow(task())?.shown, "Claude Code");
+    // Untitled: the folder's name; with no folder, what it was about.
+    assert.equal(handoffRow(task())?.shown, "exact-project");
     assert.equal(
-      handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.shown,
-      "Codex",
+      handoffRow(task({ runtimeFamily: "codex", workingFolder: "" }))?.shown,
+      "Pass the release note along",
     );
     // Never a made-up label or a session's id where a person reads.
     assert.equal(
       handoffRow(task({ targetLabel: "Codex session 0a1b2c3d" }))?.shown,
-      "Claude Code",
+      "exact-project",
     );
   });
 
@@ -230,17 +281,47 @@ describe("which hand-off rows the conversation shows", () => {
     );
   });
 
-  it("lists rows oldest first, so a row never moves", () => {
+  it("lists what needs you first, then work, then the rest oldest first", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
     const rows = visibleHandoffRows(
       [
         task({ taskId: "second", startedAt: "2026-12-04T12:05:00.000Z" }),
         task({ taskId: "first", startedAt: "2026-12-04T12:01:00.000Z" }),
+        task({
+          taskId: "working",
+          state: "awaiting_native",
+          startedAt: "2026-12-04T12:00:00.000Z",
+          nativeProgress: { step: "working", at },
+        }),
+        task({
+          taskId: "asks",
+          state: "awaiting_native",
+          startedAt: "2026-12-04T12:09:00.000Z",
+          nativeProgress: { step: "needs_you", needsYouKind: "question", at },
+        }),
       ],
       visibleOptions,
     );
     assert.deepEqual(
       rows.map((row) => row.taskId),
-      ["first", "second"],
+      ["asks", "working", "first", "second"],
+    );
+  });
+
+  it("brings a dismissed row back when its session starts needing you", () => {
+    const at = Date.parse("2026-12-04T12:05:00.000Z");
+    const delivered = task({ state: "awaiting_native" });
+    const asking = task({
+      state: "awaiting_native",
+      nativeProgress: { step: "needs_you", needsYouKind: "permission", at },
+    });
+    assert.equal(
+      handoffStillDismissed(
+        handoffRow(asking),
+        handoffRevision(delivered),
+        handoffRevision(asking),
+      ),
+      false,
     );
   });
 
@@ -255,7 +336,7 @@ describe("which hand-off rows the conversation shows", () => {
     assert.equal(handoffAnnouncement(new Map(), [before], opened), "");
     assert.equal(
       handoffAnnouncement(new Map(), [sending], opened),
-      "Claude Code: Sending…",
+      "Claude Code · exact-project: Sending…",
     );
     assert.equal(
       handoffAnnouncement(
@@ -271,7 +352,7 @@ describe("which hand-off rows the conversation shows", () => {
         [deliveredRow],
         opened,
       ),
-      "Claude Code: Delivered",
+      "Claude Code · exact-project: Delivered",
     );
   });
 
@@ -367,17 +448,99 @@ describe("which hand-off rows the conversation shows", () => {
       ),
     ];
     const names = handoffAccessibleNames(rows);
+    // Always the name, what was asked, and the state; a count where still
+    // equal.
     assert.deepEqual(Object.fromEntries(names), {
-      a: "Claude Code, Delivered, 1",
-      b: "Claude Code, Not sure it arrived",
-      c: "Claude Code, Delivered, 2",
-      d: "Claude Code · Fix the composer",
-      e: "Codex · Weekly report",
+      a: "Claude Code · exact-project, Pass the release note along, Delivered, 1",
+      b: "Claude Code · exact-project, Pass the release note along, Not sure it arrived",
+      c: "Claude Code · exact-project, Pass the release note along, Delivered, 2",
+      d: "Claude Code · Fix the composer, Pass the release note along, Sending…",
+      e: "Codex · Weekly report, Pass the release note along, Sending…",
     });
     assert.equal(new Set(names.values()).size, rows.length);
-    // One unnamed row alone keeps the plain name.
+    // One row alone still carries what was asked and its state.
     assert.deepEqual(Object.fromEntries(handoffAccessibleNames([rows[0]])), {
-      a: "Claude Code",
+      a: "Claude Code · exact-project, Pass the release note along, Delivered",
     });
+    // A row named by its summary does not say it twice.
+    const bySummary = handoffRow(
+      task({ taskId: "f", targetLabel: null, workingFolder: null }),
+    );
+    assert.deepEqual(Object.fromEntries(handoffAccessibleNames([bySummary])), {
+      f: "Claude Code · Pass the release note along, Sending…",
+    });
+  });
+
+  it("the tooltip is the label and what was asked, never the state", () => {
+    const row = handoffRow(
+      task({
+        taskId: "e",
+        runtimeFamily: "codex",
+        targetLabel: "Weekly report",
+      }),
+    );
+    assert.equal(
+      handoffTooltip(row),
+      "Codex · Weekly report, Pass the release note along",
+    );
+    // A row named by its summary does not say it twice.
+    const bySummary = handoffRow(
+      task({ taskId: "f", targetLabel: null, workingFolder: null }),
+    );
+    assert.equal(
+      handoffTooltip(bySummary),
+      "Claude Code · Pass the release note along",
+    );
+  });
+});
+
+describe("handoffRowsSharingName: what was asked shows only to tell rows apart", () => {
+  const row = (taskId, shown, summary = `Asked ${taskId}`) => ({
+    taskId,
+    shown,
+    summary,
+  });
+  it("two alike both show it", () => {
+    assert.deepEqual(
+      [...handoffRowsSharingName([row("a", "notes"), row("b", "notes")])],
+      ["a", "b"],
+    );
+  });
+  it("three with two alike: only those two", () => {
+    assert.deepEqual(
+      [
+        ...handoffRowsSharingName([
+          row("a", "notes"),
+          row("b", "grid"),
+          row("c", "notes"),
+        ]),
+      ],
+      ["a", "c"],
+    );
+  });
+  it("none alike: none", () => {
+    assert.equal(
+      handoffRowsSharingName([row("a", "notes"), row("b", "grid")]).size,
+      0,
+    );
+  });
+  it("a row leaving makes the other drop its piece", () => {
+    const both = [row("a", "notes"), row("b", "notes")];
+    assert.equal(handoffRowsSharingName(both).has("a"), true);
+    assert.equal(handoffRowsSharingName(both.slice(0, 1)).has("a"), false);
+  });
+});
+
+describe("the name a person reads for a session", () => {
+  it("is its real name, else its folder, never the made-up label", () => {
+    assert.equal(
+      sessionShownName("Release notes", "/synthetic/project"),
+      "Release notes",
+    );
+    assert.equal(
+      sessionShownName("Claude Code session 1a2b3c4d", "/synthetic/project/"),
+      "project",
+    );
+    assert.equal(sessionShownName("Codex session 0a1b2c3d", null), null);
   });
 });

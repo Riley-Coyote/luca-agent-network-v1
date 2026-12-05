@@ -87,7 +87,11 @@ export type RuntimeTaskProjection = {
    * Why the app stopped following a sent message that never reached an
    * ending. Not a step: `nativeProgress` keeps the last step proven.
    */
-  nativeFollowEnded?: "could_never_be_followed" | "stopped_after_a_day";
+  nativeFollowEnded?:
+    | "could_never_be_followed"
+    | "stopped_after_a_day"
+    /** The session's file shrank or was replaced: its place was lost. */
+    | "lost_track";
 };
 
 export type RuntimeTaskResult = {
@@ -106,6 +110,9 @@ export type RuntimeTaskProposal = {
   runtimeFamily: "codex" | "claude_code";
   summary: string;
   operation?: RuntimeTaskOperation;
+  /** For `send_message`: the whole text exactly as it will be sent. Absent
+   *  for other operations, and from an older host. */
+  message?: string | null;
   /** Native-owned opaque references, not user-entered provider session UUIDs. */
   sourceId?: string | null;
   sessionId?: string | null;

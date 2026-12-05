@@ -1,0 +1,66 @@
+/* The folded stack's one line (WP-80): what it is first. At the left the
+ * signal's 6px dot and "{n} need you" in the asks' style (ink, weight 500);
+ * then a middle dot and the first ask's title in the names' grey, cut short
+ * where the line ends; a quiet Show at the right end. The whole line is one
+ * button. Placed after temporary-surfaces.css's fold rules, which it
+ * replaces. */
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold {
+  align-items: center;
+  gap: 0;
+  justify-content: flex-start;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold-count {
+  align-items: center;
+  color: hsl(var(--mn-ink));
+  display: inline-flex;
+  flex: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold-count::before {
+  background: hsl(var(--mn-signal, 214 45% 53%));
+  border-radius: 50%;
+  content: "";
+  flex: none;
+  height: 6px;
+  width: 6px;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold-title {
+  color: hsl(var(--mn-ink-muted));
+  flex: 0 1 auto;
+  font-size: 0.875rem;
+  font-weight: 400;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold-dot {
+  padding-inline: 0.4em;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold-show {
+  color: hsl(var(--mn-ink-muted));
+  flex: none;
+  font-size: 0.75rem;
+  margin-left: auto;
+  padding-left: 12px;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-room-stack__fold:hover
+  .luca-room-stack__fold-show {
+  color: hsl(var(--mn-ink));
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-room-stack__fold:focus-visible {
+  outline: 2px solid hsl(var(--mn-signal, 214 45% 53%));
+  outline-offset: 2px;
+}

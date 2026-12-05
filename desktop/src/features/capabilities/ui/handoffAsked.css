@@ -1,0 +1,24 @@
+/* What was asked, after a hand-off's name, only where two rows showing share
+ * that name (WP-80): quiet, and the first thing to give way when the line is
+ * short. The name keeps its room. */
+:root[data-luca-shell] .luca-handoff-item__name:has(.luca-handoff-item__asked) {
+  display: flex;
+  min-width: 0;
+}
+
+:root[data-luca-shell] .luca-handoff-item__shown {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-luca-shell] .luca-handoff-item__asked {
+  color: hsl(var(--mn-ink-faint, var(--muted-foreground)));
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}

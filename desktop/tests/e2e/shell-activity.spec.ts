@@ -747,7 +747,7 @@ test("the work under whoever does it, in the Chats rail", async ({ page }) => {
         label: row.querySelector(".luca-rail-session-title")?.textContent,
         trailing:
           row.querySelector(
-            ".luca-rail-working, .luca-rail-status, .luca-rail-session-ago",
+            ".luca-rail-working, .luca-rail-status, .luca-rail-tag, .luca-rail-session-ago",
           )?.textContent ?? null,
       })),
     );
@@ -763,8 +763,8 @@ test("the work under whoever does it, in the Chats rail", async ({ page }) => {
   measure("work_rows", work);
   // Luca is one chat: nothing hangs under it.
   expect(work.luca).toBe(0);
-  // The words (fix 16): talking… for a live exchange, working… for a
-  // running task, paused for a paused one.
+  // The words (fix 16): talking… for a live exchange, paused for a paused
+  // one; a task says the one mapping's word while it works (WP-80).
   expect(work.atlas).toContainEqual({
     side: "live",
     label: "Luca · general",
@@ -779,8 +779,10 @@ test("the work under whoever does it, in the Chats rail", async ({ page }) => {
     "Rail glass plates",
     "Fix the failing build",
   ]);
-  expect(work.claude[0].trailing).toBe("working");
-  expect(work.claude[1].trailing).toMatch(/^\d+[mhdw]$/);
+  expect(work.claude[0].trailing).toBe("Working");
+  // An ending says its word only on its day; after, the row rests on its
+  // time (WP-80).
+  expect(work.claude[1].trailing).toMatch(/^(\d+[mhdw]|Finished)$/);
   expect(work.codex.map((row) => row.label)).toEqual(["Release script check"]);
   // Atlas asked Luca in engineering: Luca nests nothing, so it hangs nowhere.
   await expect(page.getByTestId(`rail-side-exchange:${X_DONE}`)).toHaveCount(0);
@@ -811,8 +813,8 @@ test("the work under whoever does it, in the Chats rail", async ({ page }) => {
         ?.getAttribute("aria-label"),
     }));
   measure("app_folded", foldedHome);
-  expect(foldedHome.signal).toBe("working");
-  expect(foldedHome.label).toContain("working");
+  expect(foldedHome.signal).toBe("Working");
+  expect(foldedHome.label).toContain("Working");
   await page
     .getByTestId("rail-home-app:claude")
     .locator("[data-chevron]")

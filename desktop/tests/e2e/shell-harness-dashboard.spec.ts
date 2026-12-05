@@ -421,7 +421,9 @@ test("saved continuation reviews the exact folder and native permission policy b
     workingFolder: HARNESS_FIXTURE_FOLDER,
     permissionMode: "normal",
   });
-  await expect(page.locator(".hws-work-line")).toContainText("Working…");
+  await expect(page.locator(".hws-work-line .luca-followed-tag")).toHaveText(
+    "Working",
+  );
 });
 
 test("a native follow-up keeps exact references and never reports queue acceptance as completion", async ({
@@ -455,11 +457,12 @@ test("a native follow-up keeps exact references and never reports queue acceptan
   const own = page.locator(".hws-transcript .hws-turn").last();
   await expect(own).toContainText("Keep this in the same native session.");
   await expect(own.locator(".hws-own-status")).toHaveText("Delivered");
-  // Its work runs in Codex, which can open that chat; Polyphonic can't stop it.
+  // Codex can open that chat; nothing more than Delivered is proven, so the
+  // line claims nothing (WP-80, Decided 4) and the bubble says Delivered.
   const line = page.locator(".hws-work-line");
-  await expect(line).toContainText("Working in Codex");
-  // Said once: the line says it now, so the bubble keeps its state unseen.
-  await expect(own.locator(".hws-own-status")).toBeHidden();
+  await expect(line.locator(".luca-followed-tag")).toHaveCount(0);
+  await expect(line).not.toContainText("Working");
+  await expect(own.locator(".hws-own-status")).toBeVisible();
   await expect(line.getByRole("button", { name: "Open" })).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "Stop", exact: true }),

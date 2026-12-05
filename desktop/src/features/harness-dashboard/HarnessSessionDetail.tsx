@@ -6,7 +6,6 @@ import {
   MoreHorizontal,
   Play,
   Plus,
-  Square,
   X,
 } from "lucide-react";
 
@@ -35,15 +34,14 @@ import { cn } from "@/shared/lib/cn";
 import { Markdown } from "@/shared/ui/markdown";
 import {
   canOpenHarnessTask,
-  canStopHarnessTask,
   harnessComposerAudience,
   harnessDraftKey,
-  harnessTaskLine,
   sameHarnessWords,
   type HarnessPlace,
   type HarnessRow,
 } from "./model";
 import { useHarnessSnapshot } from "./hooks";
+import { HarnessWorkLine } from "./HarnessWorkLine";
 import { captureHarnessDispatch, type HarnessSnapshot } from "./requestGuard";
 
 /**
@@ -704,12 +702,9 @@ export function HarnessSessionDetail({
     );
 
   const messages = newTask ? [] : (transcript.value?.messages ?? []);
-  const lastTurn = messages.at(-1);
-  // Something true right now, in this order: a task Polyphonic runs (or how
-  // it ended); else work running in the other app after a delivered message.
   // An approval in this task's own conversation waits on the person: it is
-  // drawn here, at the end of the messages, and the task says "Needs you". A
-  // message handed to the other app has its approvals there, not here.
+  // drawn here, at the end of the messages, and the line says "Needs your
+  // OK". A message handed to the other app has its approvals there.
   const taskPending =
     !newTask && task && task.controlOwner !== "native_app"
       ? pending.filter(
@@ -719,17 +714,13 @@ export function HarnessSessionDetail({
               task.residentPubkey.toLowerCase(),
         )
       : [];
-  const needsYou = taskPending.length > 0;
-  const taskLine = newTask ? null : harnessTaskLine(task, new Date(), needsYou);
-  // Claimed only while what it rests on was read: never after a failed read.
-  const nativeRunning =
+  // A message handed to the other app says only what its session proved
+  // (WP-80, Decided 4); never after a failed read.
+  const nativeShown =
     !newTask &&
-    !taskLine &&
     !transcript.error &&
     task?.controlOwner === "native_app" &&
-    task.state === "awaiting_native" &&
-    (shownSends.some((each) => each.status === "delivered") ||
-      lastTurn?.role === "user");
+    Boolean(task.nativeProgress);
   const boxShown = newTask || (exactSession?.canSend && !listFailed);
   const resumeShown =
     !newTask && exactSession?.canContinue && !ownedWorking && !confirmation;
@@ -915,7 +906,7 @@ export function HarnessSessionDetail({
                   data-status={own.status}
                   hidden={
                     own.status === "delivered" &&
-                    (index < shownSends.length - 1 || nativeRunning)
+                    (index < shownSends.length - 1 || nativeShown)
                   }
                   role={own.status === "failed" ? "alert" : "status"}
                 >
@@ -980,36 +971,15 @@ export function HarnessSessionDetail({
                 />
               </div>
             ) : null}
-            {taskLine ? (
-              <div
-                className="hws-work-line"
-                data-state={needsYou ? "waiting" : undefined}
-                role="status"
-              >
-                {!needsYou &&
-                (task?.state === "active" || task?.state === "queued") ? (
-                  <span className="hws-running" />
-                ) : null}
-                {taskLine}
-                {canStopHarnessTask(task) ? (
-                  <button type="button" onClick={onStop} disabled={sending}>
-                    <Square size={10} aria-hidden />
-                    Stop
-                  </button>
-                ) : null}
-              </div>
-            ) : nativeRunning ? (
-              <div className="hws-work-line" role="status">
-                <span className="hws-running" />
-                Working in {name}
-                {canOpen ? (
-                  <button type="button" onClick={openInApp}>
-                    Open
-                    <ArrowUpRight size={12} aria-hidden />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            <HarnessWorkLine
+              canOpen={canOpen}
+              nativeShown={nativeShown}
+              okHere={taskPending.length > 0}
+              onOpen={openInApp}
+              onStop={onStop}
+              sending={sending}
+              task={newTask ? null : task}
+            />
             {notice ? (
               <div className="hws-work-line hws-notice-line" role="status">
                 {notice}

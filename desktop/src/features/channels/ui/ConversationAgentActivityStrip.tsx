@@ -24,14 +24,8 @@ import { activityTraceRanOut } from "@/features/messages/activity/activityTraceP
 import { useConversationActivityTraces } from "@/features/messages/activity/useActivityTrace";
 import { cn } from "@/shared/lib/cn";
 import { normalizePubkey } from "@/shared/lib/pubkey";
-import {
-  retryRuntimeTask,
-  type RuntimeTaskProjection,
-} from "@/shared/api/tauriRuntimeTasks";
-import {
-  runtimeTaskAction,
-  runtimeTaskVisible,
-} from "@/features/capabilities/lib/runtimeTaskPresentation";
+import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import { runtimeTaskVisible } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import { runtimeTasksKey } from "@/features/capabilities/useRuntimeTasks";
 import {
   RuntimeTaskHandoffAnnouncer,
@@ -39,9 +33,16 @@ import {
   useHandoffAccessibleNames,
   useRuntimeTaskHandoffRows,
 } from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
+import {
+  followedAppName,
+  runtimeTaskWords,
+  taskNeedsYou,
+} from "@/features/capabilities/lib/followedWords";
+import {
+  RuntimeTaskElapsed,
+  RuntimeTaskOwnLine,
+} from "@/features/capabilities/ui/RuntimeTaskOwnLine";
 import { useStopRuntimeTask } from "@/features/capabilities/useStopRuntimeTask";
-import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
-import { HarnessLogo } from "@/shared/ui/HarnessLogo";
 import { focusWaitingCard } from "@/features/capabilities/focusWaitingCard";
 import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import { useChannelsQuery } from "@/features/channels/hooks";
@@ -247,187 +248,6 @@ function hasCancellableManagedTurn(uiKey: string | undefined): boolean {
   return Boolean(
     turn && turn.sessionEpoch !== 0 && turn.dispatchReceiptId.length > 0,
   );
-}
-
-function runtimeTaskLabel(task: RuntimeTaskProjection): string {
-  switch (task.state) {
-    case "queued":
-      return "Starting task";
-    case "active":
-      return task.currentStep ?? "Working";
-    case "stopping":
-      return "Stopping task";
-    case "failed":
-      return task.error ?? "Task needs attention";
-    case "interrupted":
-      return "Interrupted when Polyphonic closed";
-    case "succeeded":
-      return "Task complete";
-    default:
-      return "Task stopped";
-  }
-}
-
-function runtimeTaskProvider(task: RuntimeTaskProjection): string {
-  return task.runtimeFamily === "codex" ? "Codex" : "Claude Code";
-}
-
-function RuntimeTaskCompactItem({
-  expanded,
-  onDismiss,
-  onStop,
-  onToggle,
-  stopping,
-  task,
-  privateConversation,
-}: {
-  expanded: boolean;
-  onDismiss: () => void;
-  onStop: (task: RuntimeTaskProjection) => void;
-  onToggle: () => void;
-  stopping: boolean;
-  task: RuntimeTaskProjection;
-  privateConversation: boolean;
-}) {
-  const action = runtimeTaskAction(task);
-  const { goAppTask } = useAppNavigation();
-  // The new look only: the classic row has no margin to hang a mark in.
-  const shellFrame = useShellFrameEnabled();
-  const needsAttention =
-    task.state === "failed" || task.state === "interrupted";
-  return (
-    <div className="luca-runtime-task">
-      <div
-        className="luca-activity-item luca-runtime-task-item"
-        data-activity-state={task.state}
-      >
-        {/* The app's mark, hung in the margin as a hand-off's row hangs it. */}
-        {shellFrame ? (
-          <span aria-hidden className="luca-handoff-item__mark">
-            <HarnessLogo
-              appearance="brand"
-              decorative
-              harness={task.runtimeFamily === "codex" ? "codex" : "claude"}
-              size={14}
-            />
-          </span>
-        ) : null}
-        <button
-          className="luca-activity-item__resident"
-          onClick={onToggle}
-          type="button"
-        >
-          <span className="luca-runtime-task-item__identity">
-            <span className="luca-activity-item__name">
-              {runtimeTaskProvider(task)}
-            </span>
-            <span
-              className="luca-runtime-task-item__title"
-              title={task.summary}
-            >
-              {task.summary}
-            </span>
-            <RuntimeTaskElapsed task={task} />
-          </span>
-          {needsAttention ? (
-            <span className="luca-runtime-task-item__summary">
-              {task.summary}
-            </span>
-          ) : null}
-          <span className="luca-activity-item__state">
-            {task.options?.purpose === "ask" &&
-            task.state === "active" &&
-            task.currentStep === "Working in Claude Code"
-              ? "Waiting for a reply"
-              : runtimeTaskLabel(task)}
-          </span>
-        </button>
-        <button
-          className="luca-activity-item__action"
-          type="button"
-          onClick={() =>
-            goAppTask(
-              task.runtimeFamily === "codex" ? "codex" : "claude",
-              task.taskId,
-            )
-          }
-        >
-          Open task
-        </button>
-        {task.completedSteps > 0 && task.options?.purpose !== "ask" ? (
-          <button
-            aria-expanded={expanded}
-            className="luca-activity-item__steps"
-            onClick={onToggle}
-            type="button"
-          >
-            <span>{task.completedSteps}</span>
-            {expanded ? <ChevronDown aria-hidden /> : <ChevronUp aria-hidden />}
-          </button>
-        ) : null}
-        {action === "stop" ? (
-          <button
-            className="luca-activity-item__action"
-            disabled={stopping}
-            onClick={() => onStop(task)}
-            type="button"
-          >
-            <Square aria-hidden className="size-3" />
-            Stop
-          </button>
-        ) : action === "retry" ? (
-          <button
-            className="luca-activity-item__action"
-            onClick={() => void retryRuntimeTask(task.taskId)}
-            type="button"
-          >
-            <RotateCcw aria-hidden className="size-3" />
-            Retry
-          </button>
-        ) : action === "dismiss" ? (
-          <button
-            className="luca-activity-item__action"
-            onClick={onDismiss}
-            type="button"
-          >
-            <X aria-hidden className="size-3" />
-            Dismiss
-          </button>
-        ) : null}
-      </div>
-      <WorkPlan
-        plan={task.plan}
-        privateConversation={privateConversation}
-        settled={task.state !== "active" && task.state !== "queued"}
-      />
-    </div>
-  );
-}
-
-function RuntimeTaskElapsed({ task }: { task: RuntimeTaskProjection }) {
-  const live =
-    task.state === "queued" ||
-    task.state === "active" ||
-    task.state === "stopping";
-  const [now, setNow] = React.useState(() => Date.now());
-  const startedAt = Date.parse(task.startedAt);
-  const completedAt = task.completedAt ? Date.parse(task.completedAt) : now;
-  const elapsed =
-    Number.isFinite(startedAt) && Number.isFinite(completedAt)
-      ? Math.max(0, completedAt - startedAt)
-      : 0;
-  React.useEffect(() => {
-    if (!live) return;
-    const id = window.setTimeout(
-      () => setNow(Date.now()),
-      nextActivityWaitChangeMs(elapsed),
-    );
-    return () => window.clearTimeout(id);
-  }, [elapsed, live]);
-  const label = managedElapsedReadout(elapsed);
-  return label ? (
-    <span className="luca-activity-item__elapsed">{label}</span>
-  ) : null;
 }
 
 /**
@@ -847,6 +667,7 @@ function ConversationAgentActivityStripBody({
     [],
   );
   const handoffNames = useHandoffAccessibleNames(handoffRows);
+  const openCards = useOpenCards();
   const visibleRuntimeTasks = runtimeTasks.filter(
     (task) =>
       (!quietRuntimeTasks ||
@@ -1159,6 +980,17 @@ function ConversationAgentActivityStripBody({
       }
       data-testid="conversation-activity-shelf"
     >
+      {/* What wants the person leads the stack (WP-80, Decided 2). */}
+      {handoffRows
+        .filter((row) => row.tone === "asks")
+        .map((row) => (
+          <RuntimeTaskHandoffLine
+            key={row.taskId}
+            {...handoffNames.of(row)}
+            onDismiss={dismissHandoff}
+            row={row}
+          />
+        ))}
       <div
         className="luca-activity-shelf__inner"
         hidden={innerEmpty && handoffRows.length > 0}
@@ -1180,7 +1012,7 @@ function ConversationAgentActivityStripBody({
           <div className="luca-activity-shelf__idle-content">{idleContent}</div>
         ) : null}
         {visibleRuntimeTasks[0] ? (
-          <RuntimeTaskCompactItem
+          <RuntimeTaskOwnLine
             expanded={expanded}
             onDismiss={() =>
               dismissRuntimeTask(visibleRuntimeTasks[0]?.taskId ?? "")
@@ -1273,14 +1105,16 @@ function ConversationAgentActivityStripBody({
           </div>
         ) : null}
       </div>
-      {handoffRows.map((row) => (
-        <RuntimeTaskHandoffLine
-          key={row.taskId}
-          name={handoffNames.get(row.taskId) ?? row.label}
-          onDismiss={dismissHandoff}
-          row={row}
-        />
-      ))}
+      {handoffRows
+        .filter((row) => row.tone !== "asks")
+        .map((row) => (
+          <RuntimeTaskHandoffLine
+            key={row.taskId}
+            {...handoffNames.of(row)}
+            onDismiss={dismissHandoff}
+            row={row}
+          />
+        ))}
       {expanded ? (
         <div
           className="luca-work-tray__expanded"
@@ -1307,7 +1141,7 @@ function ConversationAgentActivityStripBody({
               <section className="luca-work-tray__run" key={task.taskId}>
                 <div className="luca-work-tray__run-heading">
                   <span>{task.summary}</span>
-                  <span>{runtimeTaskProvider(task)}</span>
+                  <span>{followedAppName(task.runtimeFamily)}</span>
                 </div>
                 <div className="luca-runtime-task-run__meta">
                   <span>
@@ -1338,7 +1172,11 @@ function ConversationAgentActivityStripBody({
                   </ol>
                 ) : (
                   <p className="luca-work-tray__empty-step">
-                    {runtimeTaskLabel(task)}
+                    {
+                      runtimeTaskWords(task, {
+                        needsYou: taskNeedsYou(task, openCards),
+                      })?.tag
+                    }
                   </p>
                 )}
                 {task.error ? (

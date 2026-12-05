@@ -5,6 +5,18 @@ import type {
 } from "@/shared/api/tauriHarnessDashboard";
 import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import { harnessTimeLabel } from "@/shared/lib/rowTimeLabel";
+import {
+  type FollowedWords,
+  followedEnding,
+  type NeedsYouKind,
+  runtimeTaskWords,
+  sessionActivityWords,
+} from "@/features/capabilities/lib/followedWords";
+
+// The row-time formatter lives in a neutral file the words mapping also
+// reads; this page's callers keep its name here.
+export { harnessTimeLabel };
 
 export type HarnessRowState =
   | "working"
@@ -28,6 +40,8 @@ export type HarnessRow = {
   state: HarnessRowState;
   /** The row's one state word, only when there is something to say. */
   word: string | null;
+  /** The mapping's words behind `word`, for the shared tag. */
+  words: FollowedWords | null;
   session: HarnessSession | null;
   task: RuntimeTaskProjection | null;
 };
@@ -39,90 +53,61 @@ function nativeOwned(task: RuntimeTaskProjection): boolean {
 
 /**
  * Lifecycle comes from a receipt or an explicit native live signal, never
- * mtime. The word is a task Polyphonic runs; a message handed to the other
- * app has none of its own (its session says whether it is open). A running
- * task that is waiting on the person reads "Needs you", never "Working…".
+ * mtime. The words are the one mapping's (`followedWords.ts`, WP-80). A
+ * message handed to the other app has none of its own here while it is
+ * under way (its session's own activity speaks for the row); once its
+ * session ended, it takes the stack's words ("Finished"). A running task that is waiting on the
+ * person says what it waits on ("Needs your OK"), never "Working".
  */
 export function taskPresentation(
   task: RuntimeTaskProjection,
-  needsYou = false,
+  needsYou: NeedsYouKind | null = null,
 ): {
   state: HarnessRowState;
   word: string | null;
+  words: FollowedWords | null;
 } {
-  if (task.controlOwner === "native_app" || task.state === "awaiting_native")
+  const ending = nativeOwned(task) ? followedEnding(task) : null;
+  if (ending)
+    return {
+      state: ending.tone === "failed" ? "failed" : "ready",
+      word: ending.word,
+      words: ending,
+    };
+  if (nativeOwned(task))
     return {
       state:
         task.state === "failed" || task.state === "interrupted"
           ? "failed"
           : "waiting",
       word: null,
+      words: null,
     };
-  switch (task.state) {
-    case "queued":
-    case "active":
-      return needsYou
-        ? { state: "waiting", word: "Needs you" }
-        : { state: "working", word: "Working…" };
-    case "stopping":
-      return { state: "working", word: "Stopping…" };
-    case "succeeded":
-      return { state: "ready", word: "Finished" };
-    case "stopped":
-      return { state: "ready", word: "Stopped" };
-    case "failed":
-      return { state: "failed", word: "Failed" };
-    case "interrupted":
-      return { state: "failed", word: "Interrupted" };
-  }
+  const words = runtimeTaskWords(task, { needsYou });
+  const state: HarnessRowState =
+    words?.tone === "asks"
+      ? "waiting"
+      : task.state === "queued" ||
+          task.state === "active" ||
+          task.state === "stopping"
+        ? "working"
+        : task.state === "failed" || task.state === "interrupted"
+          ? "failed"
+          : "ready";
+  return { state, word: words?.word ?? null, words };
 }
 
 /**
- * The live line for a task Polyphonic runs, keeping each state's meaning:
- * working (with Stop), stopping, finished with its time, stopped, failed.
- * Null for a message handed to the other app.
+ * The live line for a task Polyphonic runs: the mapping's whole tag, its
+ * ending's time included. Null for a message handed to the other app.
  */
 export function harnessTaskLine(
   task: RuntimeTaskProjection | null,
   now = new Date(),
-  needsYou = false,
+  needsYou: NeedsYouKind | null = null,
 ): string | null {
   if (!task || nativeOwned(task)) return null;
-  if (task.state === "succeeded") {
-    const finished = harnessFinishedLabel(task, now);
-    return finished ? `Finished ${finished}` : "Finished";
-  }
-  return taskPresentation(task, needsYou).word;
-}
-
-/**
- * When a row last changed, the way a chat list says it: today "3:12 pm",
- * yesterday "Yesterday", this week the weekday, else "Dec 3", and in another
- * year "Dec 3, 2025".
- */
-export function harnessTimeLabel(
-  value: string | null,
-  now = new Date(),
-): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "";
-  const startOfDay = (each: Date) =>
-    new Date(each.getFullYear(), each.getMonth(), each.getDate()).getTime();
-  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
-  if (days <= 0) {
-    const hours = date.getHours();
-    const minutes = String(date.getMinutes()).padStart(2, "0");
-    return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "am" : "pm"}`;
-  }
-  if (days === 1) return "Yesterday";
-  if (days < 7) return date.toLocaleDateString("en-US", { weekday: "long" });
-  // Another year carries its year: "Dec 3, 2025".
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-  });
+  return runtimeTaskWords(task, { needsYou, now })?.tag ?? null;
 }
 
 /** Two messages say the same when their words match, spacing aside. */
@@ -155,14 +140,17 @@ function workspaceName(folder: string): string {
 
 /**
  * Only native-resolved task IDs may join a task to a catalogue session.
- * `waitingOnYou` says whether a running task is held for the person (an
- * approval it asked for); such a task reads "Needs you".
+ * `waitingOnYou` says what a running task is held on for the person (an OK,
+ * or a question it asked); such a task says so. A listed session's own
+ * activity speaks for its row too (WP-80, Decided 5); where one says Working
+ * and the other says it needs you, needs-you wins.
  */
 export function projectHarnessRows(
   runtimeFamily: HarnessRuntimeFamily,
   catalogue: HarnessSessionList | null,
   tasks: readonly RuntimeTaskProjection[],
-  waitingOnYou: (task: RuntimeTaskProjection) => boolean = () => false,
+  waitingOnYou: (task: RuntimeTaskProjection) => NeedsYouKind | null = () =>
+    null,
 ): HarnessRow[] {
   const runtimeTasks = tasks.filter(
     (task) => task.runtimeFamily === runtimeFamily,
@@ -207,6 +195,15 @@ export function projectHarnessRows(
       const presented = task
         ? taskPresentation(task, waitingOnYou(task))
         : null;
+      const activity = sessionActivityWords(
+        session.activity,
+        session.needsYouKind,
+      );
+      // One word: what wants the person wins, then the session's own word.
+      const words =
+        presented?.words?.tone === "asks"
+          ? presented.words
+          : (activity ?? presented?.words ?? null);
       const workspace =
         session.workspace || workspaceName(session.workingFolder);
       const titled = session.titled === true && Boolean(session.title.trim());
@@ -219,9 +216,12 @@ export function projectHarnessRows(
         workingFolder: session.workingFolder,
         updatedAt: task?.updatedAt ?? session.updatedAt,
         state:
-          presented?.state ??
-          (session.liveState === "saved" ? "saved" : "unknown"),
-        word: presented?.word ?? open,
+          words?.tone === "asks"
+            ? "waiting"
+            : (presented?.state ??
+              (session.liveState === "saved" ? "saved" : "unknown")),
+        word: words?.word ?? open,
+        words,
         session,
         task,
       });
@@ -390,7 +390,8 @@ export function canStopHarnessTask(
   );
 }
 
-/** "Open now" needs an explicit live session or an admitted nonterminal task. */
+/** "Open now" needs an explicit live session or an admitted nonterminal task.
+ *  A followed message whose session ended is not open (WP-80). */
 export function isHarnessRowOpen(row: HarnessRow): boolean {
   return (
     row.session?.liveState === "live" ||
@@ -398,7 +399,8 @@ export function isHarnessRowOpen(row: HarnessRow): boolean {
       row.task &&
         ["queued", "active", "stopping", "awaiting_native"].includes(
           row.task.state,
-        ),
+        ) &&
+        !followedEnding(row.task),
     )
   );
 }

@@ -68,6 +68,7 @@ export function useProposalDraft(
     runtimeFamily: proposal.runtimeFamily,
     summary: proposal.summary,
     prompt: proposal.summary,
+    message: proposal.message,
     workingFolder:
       existingSession || proposal.options?.purpose === "ask"
         ? proposal.targetWorkingFolder

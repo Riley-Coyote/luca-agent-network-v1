@@ -1,4 +1,8 @@
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
+import {
+  type NeedsYouKind,
+  runtimeTaskWords,
+} from "@/features/capabilities/lib/followedWords";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
@@ -41,20 +45,26 @@ export function dashboardTasksNeedingReview(
         )),
   );
 }
-/** External delivery is not completion. Only a native success receipt says Done. */
-export function dashboardTaskWord(task: Pick<RuntimeTaskProjection, "state">) {
-  return (
-    {
-      queued: "Queued",
-      active: "Working",
-      stopping: "Stopping",
-      awaiting_native: "Sent to native app",
-      succeeded: "Done",
-      stopped: "Stopped",
-      failed: "Failed",
-      interrupted: "Interrupted",
-    } as const
-  )[task.state];
+/**
+ * A task's state in the one mapping's words (WP-80): external delivery is not
+ * completion ("Delivered", never "Finished"); only a success receipt or a
+ * proven ending says Finished. `needsYou` is what an open request in its
+ * conversation waits on.
+ */
+export function dashboardTaskWord(
+  task: Pick<
+    RuntimeTaskProjection,
+    | "state"
+    | "runtimeFamily"
+    | "controlOwner"
+    | "completedAt"
+    | "updatedAt"
+    | "nativeProgress"
+    | "nativeFollowEnded"
+  >,
+  needsYou: NeedsYouKind | null = null,
+): string {
+  return runtimeTaskWords(task, { needsYou })?.word ?? "";
 }
 export function dashboardTaskTime(at: string, now = Date.now()) {
   const elapsed = now - Date.parse(at);

@@ -34,6 +34,9 @@ export type DesktopNotificationTarget = {
    *  (WP-82), mapped in memory to the card it brings into view on click.
    *  Never the card's own id, never its words. */
   waitingCardClickId?: string | null;
+  /** A random id for one followed message's needs-you notification (WP-80),
+   *  mapped in memory to the hand-off row it opens. */
+  followedRowClickId?: string | null;
 };
 
 type DesktopNotificationPayload = {
@@ -99,6 +102,10 @@ function parseNotificationTarget(
     typeof candidate.waitingCardClickId === "string"
       ? candidate.waitingCardClickId
       : null;
+  const followedRowClickId =
+    typeof candidate.followedRowClickId === "string"
+      ? candidate.followedRowClickId
+      : null;
 
   if (!channelId && !eventId) {
     return null;
@@ -114,6 +121,7 @@ function parseNotificationTarget(
     pubkey,
     threadRootId,
     ...(waitingCardClickId ? { waitingCardClickId } : {}),
+    ...(followedRowClickId ? { followedRowClickId } : {}),
   };
 }
 

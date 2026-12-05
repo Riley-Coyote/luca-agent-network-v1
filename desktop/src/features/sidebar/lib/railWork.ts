@@ -13,16 +13,45 @@ import type { RailSideRow } from "./railHomes";
 import type { AgentInboxPage } from "@/shared/api/agentInbox";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { runtimeTaskNativeHandoff } from "@/features/capabilities/lib/runtimeTaskPresentation";
+import {
+  followedMessageWords,
+  followedUnderWay,
+  wantsALook,
+} from "@/features/capabilities/lib/followedWords";
+
+/** Whether a moment falls on the same calendar day as now. */
+function sameDay(at: number, now: Date): boolean {
+  const day = new Date(at);
+  return (
+    day.getFullYear() === now.getFullYear() &&
+    day.getMonth() === now.getMonth() &&
+    day.getDate() === now.getDate()
+  );
+}
 
 /** Presentation only: a saved result is not delivered until acknowledged. */
 export function runtimeTaskRailVisible(
   task: RuntimeTaskProjection,
   currentIssue: boolean,
+  now = new Date(),
 ): boolean {
+  // A followed message that wants a look (an error, or a send not known to
+  // have arrived) stays, with its short word, until it is dismissed or the
+  // day it ended is over; with no ending time known, until it is dismissed.
+  if (runtimeTaskNativeHandoff(task)) {
+    const words = followedMessageWords(task, now);
+    if (words && wantsALook(words))
+      return (
+        currentIssue && (words.endedAt === null || sameDay(words.endedAt, now))
+      );
+  }
   if (task.state === "failed" || task.state === "interrupted")
     return currentIssue;
   if (["queued", "active", "stopping"].includes(task.state)) return true;
-  if (runtimeTaskNativeHandoff(task)) return false;
+  // A followed message stays under its app from the moment it is sent until
+  // it ends or stops being followed (WP-80): Delivered, Picked up, Working,
+  // Needs you. Then it leaves; the conversation's row keeps the ending.
+  if (runtimeTaskNativeHandoff(task)) return followedUnderWay(task);
   if (task.state !== "succeeded") return false;
   if (["published", "cancelled"].includes(task.deliveryState ?? ""))
     return false;
@@ -225,8 +254,11 @@ export function appTaskRows(
     if (item.kind !== "task") continue;
     const family = taskFamily(item);
     if (!family) continue;
-    const row = rowOf(item, item.summary);
+    // A followed message is named by its session; Luca's own task by its
+    // summary.
+    const row = rowOf(item, item.sessionName ?? item.summary);
     row.runtimeTaskId = item.id;
+    row.tag = item.words;
     const rows = byApp.get(family);
     if (rows) rows.push(row);
     else byApp.set(family, [row]);

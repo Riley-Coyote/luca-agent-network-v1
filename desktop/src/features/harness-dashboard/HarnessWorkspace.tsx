@@ -6,6 +6,8 @@ import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
 import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { useManagedPermissions } from "@/features/agents/useManagedPermissions";
+import { taskNeedsYou } from "@/features/capabilities/lib/followedWords";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
 import {
   ALL_RUNTIME_TASKS_KEY,
   useAllRuntimeTasks,
@@ -148,23 +150,12 @@ function HarnessWorkspaceScope({
     initialTaskId || initialSessionId ? null : readHarnessOpen(runtimeFamily),
   );
   // A request names its conversation, not its task: a running task in a
-  // conversation with an open approval is waiting on the person.
-  const waitingConversations = React.useMemo(
-    () =>
-      new Set(
-        allPending.map(
-          (item) =>
-            `${item.request.conversationId}|${item.request.residentPubkey.toLowerCase()}`,
-        ),
-      ),
-    [allPending],
-  );
+  // conversation with an open OK or question is waiting on the person, and
+  // says which (the app's open cards, the same ones every place reads).
+  const openCards = useOpenCards();
   const waitingOnYou = React.useCallback(
-    (task: RuntimeTaskProjection) =>
-      waitingConversations.has(
-        `${task.conversationId}|${task.residentPubkey.toLowerCase()}`,
-      ),
-    [waitingConversations],
+    (task: RuntimeTaskProjection) => taskNeedsYou(task, openCards),
+    [openCards],
   );
   const rows = React.useMemo(
     () =>

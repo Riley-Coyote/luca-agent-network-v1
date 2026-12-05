@@ -1,4 +1,6 @@
 import * as React from "react";
+import { saysWordAtRest } from "@/features/capabilities/lib/followedWords";
+import { RailTag, StatusLabel, UnreadDot, WorkingLabel } from "./railSignals";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
@@ -1122,28 +1124,6 @@ function homeFace(home: RailHome, working = false) {
   }
 }
 
-/** A status the agent is in, not work in progress: no ellipsis. */
-function StatusLabel({ children }: { children: string }) {
-  return <span className="luca-rail-status text-2xs">{children}</span>;
-}
-
-function WorkingLabel({ count }: { count: number }) {
-  return (
-    <span className="luca-rail-working text-2xs">
-      {count > 1 ? `${count} working` : "working"}
-    </span>
-  );
-}
-
-function UnreadDot() {
-  return (
-    <span
-      aria-hidden
-      className="luca-rail-dot luca-signal-dot motion-enter-signal"
-    />
-  );
-}
-
 function HomeRow({
   active,
   agent,
@@ -1245,19 +1225,21 @@ function HomeRow({
     0,
   );
   // Live work out of sight (the home folded, or behind "N more") is said on
-  // the home: working… for a running task,
-  // talking… for an exchange (review fix 12).
+  // the home: a task's own tag, needs-you first (WP-80); talking for an
+  // exchange (review fix 12).
   const shownSide = new Set(
     nested && expanded
       ? shown.flatMap((entry) => (entry.kind === "side" ? [entry.row.id] : []))
       : [],
   );
   const hiddenLive = side.filter((row) => row.live && !shownSide.has(row.id));
-  const sideWord = hiddenLive.some((row) => row.word === "working")
-    ? "working"
-    : hiddenLive.some((row) => row.word === "talking")
-      ? "talking"
-      : null;
+  const hiddenTag = (
+    hiddenLive.find((row) => row.tag?.tone === "asks") ??
+    hiddenLive.find((row) => row.tag?.alive || row.tag?.stage === "sending")
+  )?.tag;
+  const sideWord = hiddenLive.some((row) => row.word === "talking")
+    ? "talking"
+    : null;
   // State words are lowercase, as the study and the Agents rail say them.
   // Only work in progress trails off: "waking…" and "working…" keep their
   // ellipsis; a status such as "needs attention" has none.
@@ -1280,6 +1262,8 @@ function HomeRow({
     <StatusLabel>{status}</StatusLabel>
   ) : working > 0 ? (
     <WorkingLabel count={working} />
+  ) : hiddenTag ? (
+    <RailTag words={hiddenTag} />
   ) : sideWord ? (
     <span className="luca-rail-working text-2xs">{sideWord}</span>
   ) : unread ? (
@@ -1324,7 +1308,8 @@ function HomeRow({
           aria-label={[
             home.name,
             unread ? "unread" : null,
-            status ?? (working > 0 ? "working" : sideWord),
+            status ??
+              (working > 0 ? "working" : (hiddenTag?.short ?? sideWord)),
           ]
             .filter(Boolean)
             .join(", ")}
@@ -1396,13 +1381,16 @@ function HomeRow({
             if (entry.kind === "side") {
               const row = entry.row;
               const lit = row.id === openSideId;
+              const said = row.tag && saysWordAtRest(row.tag) ? row.tag : null;
               const ago = row.shownAt
                 ? relativeTime(new Date(row.shownAt).toISOString())
                 : "";
               return (
                 <button
                   aria-current={lit ? "page" : undefined}
-                  aria-label={[row.label, row.word].filter(Boolean).join(", ")}
+                  aria-label={[row.label, said?.short ?? row.word]
+                    .filter(Boolean)
+                    .join(", ")}
                   className="luca-rail-session text-lip"
                   data-current={lit ? "true" : undefined}
                   data-last={last}
@@ -1416,7 +1404,9 @@ function HomeRow({
                   type="button"
                 >
                   <span className="luca-rail-session-title">{row.label}</span>
-                  {row.word === "paused" ? (
+                  {said ? (
+                    <RailTag testId={`rail-side-tag-${row.id}`} words={said} />
+                  ) : row.word === "paused" ? (
                     <StatusLabel>paused</StatusLabel>
                   ) : row.word ? (
                     <span className="luca-rail-working text-2xs">

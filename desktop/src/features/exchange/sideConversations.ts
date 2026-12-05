@@ -1,4 +1,9 @@
 import { placeDayLabel } from "@/app/shell/placeRails/placeDays";
+import {
+  type FollowedWords,
+  runtimeTaskWords,
+} from "@/features/capabilities/lib/followedWords";
+import { sessionShownName } from "@/features/capabilities/lib/runtimeTaskHandoff";
 import { runtimeTaskNativeHandoff } from "@/features/capabilities/lib/runtimeTaskPresentation";
 import type { ExchangePhase, ExchangeRecord } from "@/shared/api/types";
 import type {
@@ -64,6 +69,12 @@ export type TaskSide = Common & {
   summary: string;
   state: RuntimeTaskState;
   word: TaskWord;
+  /** The one mapping's words for it (WP-80); an open request in its
+   *  conversation is laid on by whoever knows the open cards. */
+  words: FollowedWords | null;
+  /** A message handed to another app's session: that session's name (its
+   *  title, else its folder), else null. */
+  sessionName: string | null;
 };
 
 export type SideConversation = ExchangeSide | TaskSide;
@@ -191,17 +202,28 @@ export function exchangeSide(
  *  or when it last reported. */
 export function taskSide(task: RuntimeTaskProjection): TaskSide {
   const word = taskWord(task.state);
+  const followed = runtimeTaskNativeHandoff(task);
+  const words = runtimeTaskWords(task);
   return {
     kind: "task",
     id: task.taskId,
     conversationId: task.conversationId,
     at: ms(task.completedAt) || ms(task.updatedAt) || ms(task.startedAt),
-    live: word === "working" && !runtimeTaskNativeHandoff(task),
+    // A followed message is live only while its session is proven to work
+    // or need you; the rail keeps it reachable while under way regardless
+    // (activeRuntimeRailRows).
+    live: followed
+      ? Boolean(words && (words.tone === "asks" || words.alive))
+      : word === "working",
     residentPubkey: task.residentPubkey.toLowerCase(),
     runtimeFamily: task.runtimeFamily,
     summary: task.summary,
     state: task.state,
     word,
+    words,
+    sessionName: followed
+      ? sessionShownName(task.targetLabel, task.workingFolder)
+      : null,
   };
 }
 

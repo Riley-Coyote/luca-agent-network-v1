@@ -1,0 +1,122 @@
+/* A session's state as one small tag after its name (WP-80): the words come
+ * from followedWords.ts, the tone decides how loud. Every place that says a
+ * session's state draws this one tag, in the new look and the classic one,
+ * so it reads its colours with the classic theme's as a fallback.
+ *
+ * calm   a quiet word.
+ * asks   the one thing that wants the person, and the only one at weight
+ *        500: ink, the signal's 6px dot (the app page's own "Needs you").
+ *        Where it is answered (" in Claude Code") is not the ask: regular
+ *        weight, in the names' grey.
+ * done   an ending, said once and quiet: the word in the names' grey at
+ *        the regular weight, no mark, its time in the faint grey. Nothing
+ *        on a finished row is brighter than its name.
+ * unsure a ring; failed a filled dot. Never by colour alone.
+ * alive  work going on: a small dot that breathes, and rests under reduced
+ *        motion. */
+.luca-followed-tag {
+  align-items: center;
+  color: hsl(var(--mn-ink-faint, var(--muted-foreground)));
+  display: inline-flex;
+  flex: none;
+  font-weight: 400;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.luca-followed-tag__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luca-followed-tag__time {
+  color: hsl(var(--mn-ink-faint, var(--muted-foreground)));
+}
+
+.luca-followed-tag:is(
+  [data-tone="asks"],
+  [data-tone="unsure"],
+  [data-tone="failed"]
+) {
+  color: hsl(var(--mn-ink, var(--foreground)));
+}
+
+.luca-followed-tag[data-tone="done"],
+.luca-followed-tag__where {
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
+  font-weight: 400;
+}
+
+.luca-followed-tag[data-tone="asks"] {
+  font-weight: 500;
+}
+
+.luca-followed-tag:is(
+  [data-tone="asks"],
+  [data-tone="unsure"],
+  [data-tone="failed"],
+  [data-alive]
+)::before {
+  border-radius: 50%;
+  content: "";
+  flex: none;
+  height: 6px;
+  width: 6px;
+}
+
+.luca-followed-tag[data-tone="asks"]::before {
+  background: hsl(var(--mn-signal, 214 45% 53%));
+}
+
+.luca-followed-tag[data-tone="unsure"]::before {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.luca-followed-tag[data-tone="failed"]::before {
+  background: hsl(var(--destructive));
+}
+
+.luca-followed-tag[data-alive]:not([data-tone="asks"])::before {
+  animation: luca-followed-breathe 1.8s ease-in-out infinite;
+  background: currentColor;
+}
+
+@keyframes luca-followed-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .luca-followed-tag[data-alive]::before {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* In the rail a calm tag takes the rail's own quiet ink and air. */
+[data-shell-rail] .luca-followed-tag {
+  letter-spacing: 0.01em;
+}
+
+[data-shell-rail]
+  .luca-followed-tag:is([data-tone="calm"], [data-tone="done"]) {
+  color: var(--rail-faint, hsl(var(--mn-ink-faint, var(--muted-foreground))));
+}
+
+/* On Needs you, a followed session's ask is its item's third line, never
+ * louder than its title: the page's button-label size, and its top where
+ * an own ask's first line under who asks sits ("Details"). */
+.luca-ask[data-needs-kind="followed"] .luca-ask-answers {
+  margin-top: -4px;
+}
+
+.luca-ask[data-needs-kind="followed"] .luca-followed-tag {
+  font-size: 0.78125rem;
+}

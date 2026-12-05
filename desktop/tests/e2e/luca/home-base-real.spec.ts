@@ -320,6 +320,10 @@ function harness(): HarnessDashboardFixture {
     },
     {
       ...native,
+      // Picked up four minutes ago and still followed: work in motion
+      // (WP-80). A follow that ended is not in motion.
+      nativeFollowEnded: undefined,
+      nativeProgress: { step: "picked_up", at: T - 4 * 60_000 },
       startedAt: ago(30),
       summary: "Follow up in the engine page",
       taskId: "home-task-native",
@@ -959,7 +963,7 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   // where it is and offers none.
   expect(motion.rows.map((row) => [row.text, row.stop])).toEqual([
     ["Mapping the app12m", "Stop"],
-    ["Follow up in the engine pageSent to native app30m", ""],
+    ["Follow up in the engine pagePicked up30m", ""],
   ]);
   expect(motion.more).toEqual([]);
   expect(shown.mac).toEqual(["On this Mac: Claude Code, Codex, Hermes"]);
@@ -1145,10 +1149,25 @@ test("a session row and a conversation row open where they were left", async ({
   await expect(page.getByTestId("harness-workspace")).toBeVisible();
   const session = {
     address: await page.evaluate(() => decodeURIComponent(location.hash)),
+    // The selected row is this session's: an untitled session is named by
+    // its folder, so its title is the folder and no project line repeats it.
     selected: await page
-      .locator(".hws-session-row[aria-current='true'] .hws-session-project")
+      .locator(".hws-session-row[aria-current='true'] .hws-session-title")
       .textContent(),
+    selectedRows: await page
+      .locator(".hws-session-row[aria-current='true']")
+      .count(),
   };
+  expect(session.selectedRows).toBe(1);
+  // Two sessions share that folder: the selected one is the newer, this
+  // session (the list is newest first), not the older one.
+  const sameFolder = await page
+    .locator(".hws-session-row")
+    .filter({ hasText: "luca-agent-network-v1" })
+    .evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("aria-current") === "true"),
+    );
+  expect(sameFolder).toEqual([true, false]);
   expect(session.address).toBe(
     "#/apps/claude?session=stable-home-claude-memory",
   );
@@ -3455,6 +3474,21 @@ test("WP-69: with the switch off nothing of it runs: every listener on the windo
       `The release's listeners are missing from home-base-real.answers-${RELEASE}.json.`,
     );
   // The only differences from the release, each by name, count and reason.
+  // WP-82: the waiting-card notifications (AppShell.tsx:531,
+  // features/notifications/useWaitingCardNotifications.ts:54-55) hold their
+  // own questions reader and permissions reader, on every page. The
+  // questions reader adds one "focus", one MANAGED_INPUT_REFRESH_EVENT and
+  // one document "visibilitychange" (features/capabilities/
+  // useManagedInputs.ts:54-56); the permissions reader adds one Try again
+  // listener (features/agents/useManagedPermissions.ts:92). Traced by
+  // listener stacks and a walk of the mounted components, on Home and in a
+  // chat.
+  const waitingCards = (place: Record<string, number>) => ({
+    "document visibilitychange": (place["document visibilitychange"] ?? 0) + 1,
+    "window focus": (place["window focus"] ?? 0) + 1,
+    [`window ${MANAGED_INPUT_REFRESH_EVENT}`]:
+      (place[`window ${MANAGED_INPUT_REFRESH_EVENT}`] ?? 0) + 1,
+  });
   const expected = {
     // HomeDashboard.tsx reads Home's switch (useHomeBaseEnabled), and the
     // feature store's subscribe (shared/features/useFeatureEnabled.ts) holds
@@ -3462,15 +3496,36 @@ test("WP-69: with the switch off nothing of it runs: every listener on the windo
     // goes, so a chat holds the release's.
     home: {
       ...release.home,
+      ...waitingCards(release.home),
       "window storage": (release.home["window storage"] ?? 0) + 1,
-      [`window ${READ_AGAIN}`]: 4,
+      // Four readers of WP-68 round 3 (below), and WP-82's fifth.
+      [`window ${READ_AGAIN}`]: 5,
     },
     // Each reader of the permissions list waits for Home's Try again
     // (features/agents/useManagedPermissions.ts, WP-68 round 3): four
-    // readers, on Home's page and in a chat, none on the release. They do
-    // nothing unless the event is sent, and with the switch absent it is
-    // never sent (below).
-    chat: { ...release.chat, [`window ${READ_AGAIN}`]: 4 },
+    // readers, on Home's page and in a chat, none on the release, and
+    // WP-82's fifth. They do nothing unless the event is sent, and with the
+    // switch absent it is never sent (below).
+    chat: {
+      ...release.chat,
+      ...waitingCards(release.chat),
+      [`window ${READ_AGAIN}`]: 5,
+      // WP-76: a chat's hand-off rows (features/capabilities/ui/
+      // RuntimeTaskHandoffRows.tsx:131-132) hold one "storage" and one
+      // notices-changed listener.
+      [`window ${NOTICES_CHANGED_EVENT}`]:
+        (release.chat[`window ${NOTICES_CHANGED_EVENT}`] ?? 0) + 1,
+      // The join's design corrections (ef619c847): a chat's own-task line
+      // reads the shell frame (useShellFrameEnabled; since WP-80 in
+      // features/capabilities/ui/RuntimeTaskOwnLine.tsx:50), which holds
+      // one classic-layout listener and its "storage" listener
+      // (shared/features/classicLayout.ts:37-38) and the feature store's
+      // "storage" listener (shared/features/useFeatureEnabled.ts:21).
+      [`window ${CLASSIC_LAYOUT_EVENT}`]:
+        (release.chat[`window ${CLASSIC_LAYOUT_EVENT}`] ?? 0) + 1,
+      // Hand-off rows 1, the classic layout 1, the feature store 1.
+      "window storage": (release.chat["window storage"] ?? 0) + 3,
+    },
   };
   const differs = (place: "chat" | "home") =>
     [
@@ -3508,6 +3563,18 @@ test("WP-69: with the switch off nothing of it runs: every listener on the windo
 /** The event Home's Try again sends to every reader of the permissions
  *  list (features/agents/useManagedPermissions.ts). */
 const READ_AGAIN = "luca:managed-permissions-read-again";
+
+/** The event that asks the questions list to be read again
+ *  (shared/api/managedInputs.ts, MANAGED_INPUT_REFRESH_EVENT). */
+const MANAGED_INPUT_REFRESH_EVENT = "luca:managed-input-refresh";
+
+/** The event that says a task notice was seen or dismissed
+ *  (features/capabilities/ui/RuntimeTaskHandoffRows.tsx, NOTICES_CHANGED). */
+const NOTICES_CHANGED_EVENT = "polyphonic:runtime-task-notices-changed";
+
+/** The event that says the classic layout was switched
+ *  (shared/features/classicLayout.ts, CHANGED_EVENT). */
+const CLASSIC_LAYOUT_EVENT = "polyphonic:classic-layout-changed";
 
 /** Run once against a build of the release with HOME_BASE_PHASE=base and
  *  HOME_BASE_COMMIT naming it (it keeps what it sees, with that commit), then

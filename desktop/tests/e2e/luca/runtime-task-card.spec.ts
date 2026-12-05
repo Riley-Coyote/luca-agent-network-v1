@@ -691,7 +691,7 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
   await expect(row).toContainText("Not sure it arrived");
   await expect(notice).toHaveCount(0);
   await expect(
-    row.getByRole("button", { name: "Open in Codex" }),
+    row.getByRole("button", { name: /^Open\b.*\bin Codex$/ }),
   ).toBeVisible();
   await expect(row.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await row.getByRole("button", { name: "Dismiss Codex" }).click();
@@ -768,7 +768,7 @@ test("a quiet failed task retries only after an explicit owner click", async ({
   await notice.getByRole("button", { name: "Retry task", exact: true }).click();
   await expect(notice).toHaveCount(0);
   await expect(page.locator(".luca-runtime-task-item")).toContainText(
-    "Starting task",
+    "Starting…",
   );
   expect(
     await page.evaluate(() =>
@@ -1183,6 +1183,104 @@ test("a native-app follow-up locks the exact target and preserves its permission
   ).toEqual([]);
 });
 
+const WP80_OUT =
+  process.env.WP80_OUT ??
+  "/private/tmp/claude-501/s/366937360359/scratchpad/map-dec4/wp80";
+
+async function raiseSend(page: Page, light: boolean, message: string) {
+  await quietShell(page, false, light);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1311, height: 995 });
+  await open(page, { tasks: [priorTask()] });
+  return raise(
+    page,
+    proposal({
+      operation: "send_message",
+      runtimeFamily: "claude_code",
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetLabel: "Release notes",
+      targetWorkingFolder: TARGET_FOLDER,
+      summary: "Tighten the release notes",
+      message,
+    }),
+  );
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`a one-line send shows the message itself (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseSend(
+      page,
+      light,
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message")).toHaveText(
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message-toggle")).toHaveCount(
+      0,
+    );
+    // The summary is not drawn as if it were the message.
+    await expect(card).not.toContainText("Tighten the release notes");
+    await waitForAnimations(page);
+    await page.screenshot({
+      path: `${WP80_OUT}/C-card-one-line-1311-${scheme}.png`,
+    });
+  });
+
+  test(`a twelve-line send shows six, then Show all, never cut silently (${scheme})`, async ({
+    page,
+  }) => {
+    const twelve = Array.from(
+      { length: 12 },
+      (_, index) => `Line ${index + 1} of the note.`,
+    ).join("\n");
+    const card = await raiseSend(page, light, twelve);
+    const text = card.getByTestId("runtime-task-message");
+    const toggle = card.getByTestId("runtime-task-message-toggle");
+    await expect(toggle).toHaveText("Show all · 12 lines");
+    const lines = () =>
+      text.evaluate((element) =>
+        Math.round(
+          element.clientHeight /
+            Number.parseFloat(getComputedStyle(element).lineHeight),
+        ),
+      );
+    expect(await lines()).toBe(6);
+    await waitForAnimations(page);
+    await page.screenshot({
+      path: `${WP80_OUT}/C-card-twelve-lines-1311-${scheme}.png`,
+    });
+    await toggle.click();
+    await expect(toggle).toHaveText("Show less");
+    expect(await lines()).toBe(12);
+  });
+}
+
+test("an older host's send says its summary is the first line", async ({
+  page,
+}) => {
+  await open(page, { tasks: [priorTask()] });
+  const card = await raise(
+    page,
+    proposal({
+      operation: "send_message",
+      runtimeFamily: "codex",
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetLabel: "The exact requested Codex session",
+      targetWorkingFolder: TARGET_FOLDER,
+    }),
+  );
+  await expect(card).toContainText(
+    "First line: Update the release notes for beta 7.",
+  );
+  await expect(card.getByTestId("runtime-task-message")).toHaveCount(0);
+});
+
 test("saved-session continuation offers Continue, not a new task or target override", async ({
   page,
 }) => {
@@ -1270,10 +1368,13 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
     await expect(receipt).toBeVisible();
-    await expect(receipt).toContainText(
+    // The one mapping's words (WP-80), as every place says them.
+    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
       state === "awaiting_native"
-        ? "Queued in Codex — work is not complete"
-        : "Delivery uncertain in Codex",
+        ? "Delivered"
+        : state === "interrupted"
+          ? "Not sure it arrived"
+          : "Not delivered",
     );
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
@@ -1342,18 +1443,18 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     });
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
+    // The one mapping's words (WP-80); the engineering sentence is gone
+    // (decision 11).
     const label =
       state === "awaiting_native"
-        ? "Queued in Claude Code — work is not complete"
-        : "Delivery uncertain in Claude Code";
+        ? "Delivered"
+        : state === "interrupted"
+          ? "Not sure it arrived"
+          : "Not delivered";
     await expect(receipt).toBeVisible();
-    await expect(receipt).toContainText(label);
-    await expect(receipt).toContainText(
-      "Handle approvals and stopping in Claude Code.",
-    );
-    if (state !== "awaiting_native") {
-      await expect(receipt).toContainText("no automatic retry will run");
-    }
+    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(label);
+    await expect(receipt).not.toContainText("Handle approvals");
+    await expect(receipt).not.toContainText("not observing");
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
     await expect(receipt).not.toContainText("Resident summary");
@@ -1370,9 +1471,12 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     ]) {
       await expect(receipt.getByRole("button", { name })).toHaveCount(0);
     }
-    // The summary button is inert on a handoff: clicking it cannot fetch a
-    // result or dispatch manual synthesis under the initiating resident.
-    await receipt.getByText(native.summary, { exact: true }).click();
+    // The title button is inert on a handoff: clicking it cannot fetch a
+    // result or dispatch manual synthesis under the initiating resident. A
+    // hand-off's title is its session's name (WP-80, as its row's is).
+    await receipt
+      .getByText(native.targetLabel ?? native.summary, { exact: true })
+      .click();
     await expect(receipt).toContainText(label);
     await expect(receipt.locator("pre")).toHaveCount(0);
     const calls = await page.evaluate(
@@ -1715,7 +1819,7 @@ test("an accepted Stop merges its exact receipt even when the native event is mi
   const item = page.locator(".luca-runtime-task-item");
   await item.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(item).toHaveAttribute("data-activity-state", "stopping");
-  await expect(item).toContainText("Stopping task");
+  await expect(item.locator(".luca-followed-tag")).toHaveText("Stopping");
   const stoppedIds = await page.evaluate(() =>
     window.__RUNTIME_TASK_CARD_TEST__?.calls
       .filter((call) => call.command === "cancel_runtime_task")
@@ -1886,12 +1990,16 @@ test("a subscribed event survives an older list backfill and a stale update", as
     window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("luca://runtime-task", task);
   }, acknowledged);
   const receipt = page.getByTestId("runtime-task-result-receipt");
-  await expect(receipt).toContainText("Queued in Codex — work is not complete");
+  await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    "Delivered",
+  );
   await releaseLists(page);
   await page.evaluate((task) => {
     window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("luca://runtime-task", task);
   }, older);
-  await expect(receipt).toContainText("Queued in Codex — work is not complete");
+  await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    "Delivered",
+  );
 });
 
 test("a resolved proposal is not resurrected by an in-flight list", async ({

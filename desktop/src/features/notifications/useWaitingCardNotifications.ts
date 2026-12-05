@@ -10,6 +10,7 @@ import {
 } from "@/features/capabilities/waitingOnYouStore";
 import { useSideConversations } from "@/features/exchange/useSideConversations";
 import type { NotificationSettings } from "@/features/notifications/hooks";
+import { useFollowedNeedsYouNotifications } from "@/features/notifications/useFollowedNeedsYouNotifications";
 import { sendDesktopNotification } from "@/features/notifications/lib/desktop";
 import {
   playNotificationSound,
@@ -44,6 +45,12 @@ export function useWaitingCardNotifications({
   mutedChannelIds?: ReadonlySet<string>;
   settings: NotificationSettings;
 }) {
+  // A followed message's session needing you tells you the same way (WP-80).
+  useFollowedNeedsYouNotifications({
+    activeChannelId,
+    mutedChannelIds,
+    settings,
+  });
   const permissions = useManagedPermissionsStanding();
   const questions = useManagedInputsStanding();
   const side = useSideConversations();

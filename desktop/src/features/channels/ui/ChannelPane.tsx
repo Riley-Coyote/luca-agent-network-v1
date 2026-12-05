@@ -885,10 +885,10 @@ export const ChannelPane = React.memo(function ChannelPane({
               data-testid="message-send-failed"
               role="status"
             >
-              <span>Not sent</span>
+              <span>Not delivered</span>
               <span aria-hidden="true">·</span>
               <button
-                aria-label="Retry sending message"
+                aria-label="Try sending the message again"
                 className="rounded-sm font-medium underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50"
                 data-testid="retry-failed-message"
                 disabled={isSending}
@@ -897,7 +897,7 @@ export const ChannelPane = React.memo(function ChannelPane({
                 }}
                 type="button"
               >
-                Retry
+                Try again
               </button>
             </div>
           </div>
