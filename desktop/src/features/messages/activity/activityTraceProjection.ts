@@ -24,25 +24,32 @@ const CONTROL_RECEIPTS = new Set([
  */
 export const NO_ANSWER_IN_TIME = "No answer in time";
 
+/** Is this the host's own ran-out line, the same for the owner and the room? */
+export function isRanOutLine(entry: ActivityTraceEntry): boolean {
+  return (
+    entry.kind === "permission" &&
+    entry.text === NO_ANSWER_IN_TIME &&
+    entry.roomText === NO_ANSWER_IN_TIME
+  );
+}
+
 /**
  * Did this turn end because a question or an approval ran out (WP-82)? The
- * host ends such a turn as failed, and the ran-out line is the last thing on
- * its trail. A turn that failed for any other reason, even one that had a
- * card run out earlier and went on, keeps its own word.
+ * host ends such a turn as failed, and numbers the ran-out line with the last
+ * sequence it had received, so the line can tie the step before it but
+ * nothing received after it numbers lower. Ran out means: failed, the line is
+ * on the trail, and no entry has a higher sequence than the line. A turn that
+ * went on after a card ran out has later entries and keeps "failed". It reads
+ * sequences only, never the order the list happens to be stored in.
  */
 export function activityTraceRanOut(
   trace: Pick<ActivityTrace, "status" | "entries">,
 ): boolean {
   if (trace.status !== "failed") return false;
-  const last = trace.entries.reduce<ActivityTraceEntry | null>(
-    (latest, entry) =>
-      !latest || entry.sequence > latest.sequence ? entry : latest,
-    null,
-  );
-  return (
-    last?.kind === "permission" &&
-    last.text === NO_ANSWER_IN_TIME &&
-    last.roomText === NO_ANSWER_IN_TIME
+  return trace.entries.some(
+    (line) =>
+      isRanOutLine(line) &&
+      trace.entries.every((entry) => entry.sequence <= line.sequence),
   );
 }
 

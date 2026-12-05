@@ -230,6 +230,31 @@ test("a turn ran out only when its trail ends on the line nobody answered", () =
     activityTraceRanOut(trace({ status: "failed", entries: [] })),
     false,
   );
+  // The host numbers the line with the last sequence it had received, so it
+  // can tie the step before it; storage order must not decide either way.
+  const tiedStep = line(4, "activity", "Running tests");
+  assert.equal(
+    activityTraceRanOut(
+      trace({ status: "failed", entries: [tiedStep, ranOut] }),
+    ),
+    true,
+  );
+  assert.equal(
+    activityTraceRanOut(
+      trace({ status: "failed", entries: [ranOut, tiedStep] }),
+    ),
+    true,
+  );
+  // Anything received after the line numbers higher, wherever it is stored.
+  assert.equal(
+    activityTraceRanOut(
+      trace({
+        status: "failed",
+        entries: [line(5, "narration", "Trying again"), ranOut],
+      }),
+    ),
+    false,
+  );
   // A card ran out, the turn went on, then failed for its own reason.
   assert.equal(
     activityTraceRanOut(

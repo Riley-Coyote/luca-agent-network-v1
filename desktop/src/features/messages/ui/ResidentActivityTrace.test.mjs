@@ -430,6 +430,41 @@ test("a turn that ran out stopped waiting, and a turn that really failed still f
   assert.doesNotMatch(stopped, /stopped waiting/);
 });
 
+// The host numbers a ran-out line with the last sequence it received, so it
+// can tie the step before it. The line that ended the turn is drawn last and
+// the heading still says it stopped waiting, however the list is stored.
+test("a ran-out line that ties the step before it is drawn after it", () => {
+  const step = entry(
+    "tied-step",
+    5,
+    "activity",
+    "Running tests",
+    "Running tests",
+  );
+  const ranOutLine = {
+    ...entry(
+      "permission-ran-out",
+      5,
+      "permission",
+      "No answer in time",
+      "No answer in time",
+    ),
+    status: "failed",
+  };
+  for (const entries of [
+    [step, ranOutLine],
+    [ranOutLine, step],
+  ]) {
+    const html = render({ status: "failed", entries });
+    assert.ok(html.includes("Luca stopped waiting after 8m · 1 step"));
+    const list = html.slice(html.indexOf("<ol"));
+    assert.ok(
+      list.indexOf("Running tests") < list.indexOf("No answer in time"),
+      "the ran-out line is drawn after the step it ties",
+    );
+  }
+});
+
 test("a permission decision joins the record with its own mark and never becomes the phrase", () => {
   const allowed = entry(
     "permission-1",

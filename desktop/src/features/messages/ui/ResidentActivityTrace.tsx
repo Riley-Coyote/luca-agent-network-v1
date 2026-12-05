@@ -16,6 +16,7 @@ import { type WaitingKind, waitingLine } from "@/shared/lib/waitingOnYou";
 import {
   activityTraceRanOut,
   companionControlReceiptText,
+  isRanOutLine,
   NO_ANSWER_IN_TIME,
 } from "../activity/activityTraceProjection";
 import {
@@ -236,7 +237,14 @@ export function ResidentActivityTrace({
             entry.kind === "permission",
         )
         .slice()
-        .sort((left, right) => left.sequence - right.sequence),
+        // The host numbers a ran-out line with the last sequence it had
+        // received, so it can tie the step before it: the line that ended
+        // the turn is drawn last.
+        .sort(
+          (left, right) =>
+            left.sequence - right.sequence ||
+            Number(isRanOutLine(left)) - Number(isRanOutLine(right)),
+        ),
     [trace.entries],
   );
   const activities = entries.filter((entry) => entry.kind === "activity");
