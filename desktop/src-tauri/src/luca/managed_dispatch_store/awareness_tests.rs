@@ -492,6 +492,21 @@ fn lease_for(
     crate::luca::companion_awareness::turn_context::AwarenessTurnReceiptV1,
     NativeReplyLeaseV1,
 ) {
+    let expiry = fixture.store.dispatches[&(
+        fixture.trigger.id.to_hex(),
+        fixture.resident.public_key().to_hex(),
+    )]
+        .expires_at;
+    lease_expiring(fixture, expiry)
+}
+
+fn lease_expiring(
+    fixture: &Fixture,
+    expiry: u64,
+) -> (
+    crate::luca::companion_awareness::turn_context::AwarenessTurnReceiptV1,
+    NativeReplyLeaseV1,
+) {
     use crate::luca::companion_awareness::{
         source_runtime::{synthetic_reply_lease, SourceMaterialBindingV1, SourceMaterialScopeV1},
         turn_context::{AwarenessTurnReceiptV1, AwarenessTurnScopeV1},
@@ -514,11 +529,7 @@ fn lease_for(
             reference: observation.clone(),
             scope: SourceMaterialScopeV1::ProfileChild(id("native-child")),
         }],
-        fixture.store.dispatches[&(
-            fixture.trigger.id.to_hex(),
-            fixture.resident.public_key().to_hex(),
-        )]
-            .expires_at,
+        expiry,
         &observation.captured_at,
     );
     (receipt, lease)
@@ -783,3 +794,8 @@ fn isolated_turns_keep_only_current_dependencies_and_clean_chat_survives_withdra
         .store
         .awareness_history_requires_isolation(&authority));
 }
+
+// WP-82's tests of the person's wait and the lease's window, on the fixture
+// and lease helpers above.
+#[path = "awareness_lease_window_tests.rs"]
+mod lease_window;

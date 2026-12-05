@@ -21,10 +21,13 @@ export type PendingManagedInput = {
     message: string;
     fields: ManagedInputField[];
   };
+  /** When the desktop raised the card (unix ms), for "Waiting 12 min". */
+  askedAtMs?: number;
 };
 
 type RawInput = {
   pendingId: string;
+  askedAtMs?: number | null;
   request: {
     conversation_id: string;
     resident_pubkey: string;
@@ -38,7 +41,7 @@ export async function listPendingManagedInputs(): Promise<
   PendingManagedInput[]
 > {
   const raw = await invokeTauri<RawInput[]>("list_pending_managed_inputs");
-  return raw.map(({ pendingId, request }) => ({
+  return raw.map(({ pendingId, request, askedAtMs }) => ({
     pendingId,
     request: {
       conversationId: request.conversation_id,
@@ -46,6 +49,7 @@ export async function listPendingManagedInputs(): Promise<
       message: request.message,
       fields: request.fields,
     },
+    ...(typeof askedAtMs === "number" ? { askedAtMs } : {}),
   }));
 }
 

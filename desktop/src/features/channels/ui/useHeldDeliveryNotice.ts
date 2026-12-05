@@ -36,6 +36,8 @@ export type HeldDeliveryNotice = {
   /** True when at least one held turn is confirmed (cancellable) — the
    * interrupt button is only honest then. */
   canInterrupt: boolean;
+  /** The conversation the message is held in. */
+  channelId: string | null;
 };
 
 function turnIsLive(uiKey: string): boolean {
@@ -146,6 +148,7 @@ export function useHeldDeliveryNotice({
       residentPubkeys: held.residentPubkeys,
       turns,
       canInterrupt: turns.length > 0,
+      channelId,
     };
   })();
 

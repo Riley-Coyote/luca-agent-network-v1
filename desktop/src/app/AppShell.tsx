@@ -40,6 +40,7 @@ import { useChannelBrowserDialog } from "@/app/useChannelBrowserDialog";
 import { useMarkAsReadShortcuts } from "@/app/useMarkAsReadShortcuts";
 import { useSettingsShortcuts } from "@/app/useSettingsShortcuts";
 import { useAppShellDesktopNotifications } from "@/app/useAppShellDesktopNotifications";
+import { useWaitingCardNotifications } from "@/features/notifications/useWaitingCardNotifications";
 import { useAppShellLifecycleEffects } from "@/app/useAppShellLifecycleEffects";
 import { HomeAwayWatch } from "@/features/dashboard/HomeAwayWatch";
 import { useThreadActivityFeedItems } from "@/app/useThreadActivityFeedItems";
@@ -525,6 +526,12 @@ export function AppShell() {
     notificationSettings: notificationSettings.settings,
     openSearchHit,
     pubkey: identityQuery.data?.pubkey,
+  });
+  // A question or approval waits for you, and tells you once (WP-82).
+  useWaitingCardNotifications({
+    activeChannelId: selectedChannelId ?? null,
+    mutedChannelIds,
+    settings: notificationSettings.settings,
   });
 
   const {

@@ -26,6 +26,7 @@ import {
 import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
 import { type NeedsYou, useNeedsYou } from "@/app/shell/placeRails/useNeedsYou";
 import { ProposalAsk } from "@/features/capabilities/ui/RuntimeTaskProposalConfirmation";
+import { WaitingNote } from "@/features/capabilities/ui/WaitingWords";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { useRoomProjects } from "@/features/channels/lib/roomProjects";
 import {
@@ -270,6 +271,14 @@ export function NeedsYouCard() {
   );
 }
 
+/** An item's note: how long a question or approval has waited (WP-82),
+ *  else when the item began waiting. */
+function itemNote(item: Item): React.ReactNode {
+  if (item.kind === "permission" || item.kind === "question")
+    return <WaitingNote askedAtMs={item.value.askedAtMs} />;
+  return item.at ? placeNoteTime(new Date(item.at).toISOString()) : "now";
+}
+
 function NeedsYouItem({
   item,
   nameOf,
@@ -297,7 +306,7 @@ function NeedsYouItem({
     "data-needs-kind": item.kind,
     "data-testid": `needs-you-${item.key}`,
     face: <AgentMark />,
-    note: item.at ? placeNoteTime(new Date(item.at).toISOString()) : "now",
+    note: itemNote(item),
     onOpen,
     openTestId: "needs-you-open",
   };

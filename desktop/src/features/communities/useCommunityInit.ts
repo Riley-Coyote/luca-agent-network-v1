@@ -39,6 +39,7 @@ import { resetShellStatus } from "@/app/shell/shellStatus";
 import { resetMnemosPlace } from "@/features/mnemos/placeStore";
 import { resetHomeAway } from "@/features/dashboard/homeAway";
 import { resetHarnessOpen } from "@/features/harness-dashboard/lastOpen";
+import { resetWaitingOnYouStore } from "@/features/capabilities/waitingOnYouStore";
 
 import {
   initFirstCommunity,
@@ -83,6 +84,7 @@ function resetCommunityState(): void {
   resetMnemosPlace();
   resetHomeAway();
   resetHarnessOpen();
+  resetWaitingOnYouStore();
 }
 
 type CommunityInitResult =

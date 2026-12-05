@@ -5,6 +5,7 @@ import {
   PlaceAskRow,
   PlaceQuietButton,
 } from "@/app/shell/placeRails/PlaceAskRow";
+import { AskedAtNote } from "@/features/capabilities/ui/WaitingWords";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 import { cn } from "@/shared/lib/cn";
 import { Button } from "@/shared/ui/button";
@@ -58,7 +59,7 @@ type QuestionCommon = {
   "data-testid": string;
   /** Who asks, on a page\'s plate (WP-33, Decided 6). */
   face?: React.ReactNode;
-  note?: string;
+  note?: React.ReactNode;
   onOpen?: () => void;
   openTestId?: string;
 } & { [attribute: `data-${string}`]: string };
@@ -153,7 +154,14 @@ export function QuestionAsk({
           />
         ) : null
       }
-      summary={summary}
+      summary={
+        <>
+          {summary}
+          {/* In its own conversation the card says when it was asked; in a
+              list, the note says how long it has waited (WP-82). */}
+          {common.onOpen ? null : <AskedAtNote askedAtMs={pending.askedAtMs} />}
+        </>
+      }
       title={pending.request.message}
     />
   );

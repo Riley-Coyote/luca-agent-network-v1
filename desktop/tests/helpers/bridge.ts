@@ -352,6 +352,8 @@ type MockBridgeOptions = {
    *  permissions`); `resolve_managed_permission` removes one. */
   managedPermissions?: Array<{
     pendingId: string;
+    /** When the desktop raised the card (unix ms), as the host stamps it. */
+    askedAtMs?: number;
     request: {
       protocol: "luca.managed.permission.v1";
       resident_pubkey: string;
@@ -369,6 +371,8 @@ type MockBridgeOptions = {
   managedInputs?: Array<{
     pendingId: string;
     channelName?: string;
+    /** When the desktop raised the card (unix ms), as the host stamps it. */
+    askedAtMs?: number;
     request: {
       conversation_id?: string;
       resident_pubkey: string;

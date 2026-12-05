@@ -1,6 +1,7 @@
 //! Pure full-reference/current exclusion checks; no actor or source I/O.
 use super::*;
 use crate::luca::companion_awareness::{AwarenessProfileChildBindingV1, AwarenessProfileChildV1};
+use crate::luca::managed_dispatch_store::{LeaseRowWindow, LeaseWindows};
 use luca_protocol::{SafeU53, Sha256Ref, AWARENESS_PROTOCOL};
 fn id(s: &str) -> OpaqueId {
     OpaqueId::parse(s).unwrap()
@@ -195,6 +196,7 @@ fn leased_profile() -> (
             &[binding],
             seconds("2026-10-08T10:30:00Z"),
             &admitted,
+            &LeaseWindows::default(),
         )
         .unwrap();
     let facts = RetainedSourceFactsV1 {
@@ -241,10 +243,11 @@ fn mixed_raw_and_retained_overlap_still_requires_fresh_raw_admission() {
             &[reference.clone()],
             expires,
             &now,
+            &LeaseWindows::default(),
         )
         .unwrap();
     assert!(lease.retains(&reference));
-    assert!(lease.allows(&reference, &now));
+    assert!(lease.allows(&reference, &now, LeaseRowWindow::NONE));
     book.records.clear();
     assert!(book
         .reserve_mixed_note_reply_lease(
@@ -254,7 +257,8 @@ fn mixed_raw_and_retained_overlap_still_requires_fresh_raw_admission() {
             &[reference.clone()],
             &[reference],
             expires,
-            &now
+            &now,
+            &LeaseWindows::default()
         )
         .is_err());
 }
@@ -274,19 +278,20 @@ fn retained_note_reply_lease_does_not_revive_raw_bytes_and_is_cancelled_by_corre
             &[node.clone()],
             seconds("2026-10-08T10:30:00Z"),
             &facts.raw.now,
+            &LeaseWindows::default(),
         )
         .unwrap();
     assert!(lease.is_retained_notes());
     assert!(!raw_lease.is_retained_notes());
     assert_eq!(
         facts
-            .resolve_admitted_reply(&reference, true, &raw_lease)
+            .resolve_admitted_reply(&reference, true, &raw_lease, LeaseRowWindow::NONE)
             .material_state,
         AwarenessMaterialStateV1::Unavailable
     );
     assert_eq!(
         facts
-            .resolve_admitted_reply(&reference, true, &lease)
+            .resolve_admitted_reply(&reference, true, &lease, LeaseRowWindow::NONE)
             .material_state,
         AwarenessMaterialStateV1::Available
     );
@@ -298,7 +303,7 @@ fn retained_note_reply_lease_does_not_revive_raw_bytes_and_is_cancelled_by_corre
     );
     assert_eq!(
         facts
-            .resolve_admitted_reply(&reference, true, &lease)
+            .resolve_admitted_reply(&reference, true, &lease, LeaseRowWindow::NONE)
             .material_state,
         AwarenessMaterialStateV1::Unavailable
     );
@@ -315,6 +320,7 @@ fn retained_note_retention_disable_cancels_only_the_exact_principal() {
             &[node],
             seconds("2026-10-08T10:30:00Z"),
             &facts.raw.now,
+            &LeaseWindows::default(),
         )
         .unwrap();
     book.invalidate_all_retained_note_leases(
@@ -348,13 +354,13 @@ fn admitted_reply_survives_capture_expiry_supersession_and_bounded_book_eviction
     assert!(!facts.resolve(&reference, false).source_fresh);
     assert!(
         facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
     facts.raw.now = CanonicalTimestamp::parse("2026-10-08T10:30:00Z").unwrap();
     assert!(
         !facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
 }
@@ -371,13 +377,25 @@ fn reply_lease_supports_one_long_work_turn_without_renewing_raw_access() {
         + luca_protocol::EXCHANGE_TASK_WORK_TTL_SECS
         + luca_protocol::EXCHANGE_TASK_RETURN_GRACE_SECS;
     let lease = book
-        .reserve_reply_lease(&receipt, &[binding.clone()], expiry, &admitted)
+        .reserve_reply_lease(
+            &receipt,
+            std::slice::from_ref(&binding),
+            expiry,
+            &admitted,
+            &LeaseWindows::default(),
+        )
         .unwrap();
     assert!(lease.current(&CanonicalTimestamp::parse("2026-10-08T10:45:31Z").unwrap()));
     assert!(!lease.current_unix_secs(expiry));
     assert_eq!(reference.expires_at.as_str(), "2026-10-08T10:00:32Z");
     assert!(book
-        .reserve_reply_lease(&receipt, &[binding], expiry + 1, &admitted)
+        .reserve_reply_lease(
+            &receipt,
+            &[binding],
+            expiry + 1,
+            &admitted,
+            &LeaseWindows::default()
+        )
         .is_err());
     book.invalidate_all_reply_leases();
     assert!(!lease.current(&CanonicalTimestamp::parse("2026-10-08T10:45:31Z").unwrap()));
@@ -393,11 +411,12 @@ fn reply_lease_preserves_full_reference_scope_model_and_clock_binding() {
         &receipt.scope.binding_ref,
         &[receipt.context_node.clone()],
         &[reference.clone()],
-        &facts.raw.now
+        &facts.raw.now,
+        LeaseRowWindow::NONE
     ));
     assert!(
         !facts
-            .resolve_admitted_reply(&reference, true, &lease)
+            .resolve_admitted_reply(&reference, true, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
     for field in 0..7 {
@@ -413,7 +432,7 @@ fn reply_lease_preserves_full_reference_scope_model_and_clock_binding() {
         }
         assert!(
             !facts
-                .resolve_admitted_reply(&changed, false, &lease)
+                .resolve_admitted_reply(&changed, false, &lease, LeaseRowWindow::NONE)
                 .source_fresh
         );
     }
@@ -423,7 +442,8 @@ fn reply_lease_preserves_full_reference_scope_model_and_clock_binding() {
         &sha("dd"),
         &[receipt.context_node.clone()],
         &[reference.clone()],
-        &facts.raw.now
+        &facts.raw.now,
+        LeaseRowWindow::NONE
     ));
     assert!(!lease.matches_admission(
         &reference.owner_pubkey,
@@ -431,7 +451,8 @@ fn reply_lease_preserves_full_reference_scope_model_and_clock_binding() {
         &receipt.scope.binding_ref,
         &[id("different-context")],
         &[reference.clone()],
-        &facts.raw.now
+        &facts.raw.now,
+        LeaseRowWindow::NONE
     ));
     assert!(!lease.current(&CanonicalTimestamp::parse("2026-10-08T10:00:30Z").unwrap()));
 }
@@ -448,7 +469,7 @@ fn reply_lease_keeps_current_exclusion_child_liveness_and_preload_deadlines() {
         }
         assert!(
             !facts
-                .resolve_admitted_reply(&reference, false, &lease)
+                .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
                 .source_fresh,
             "condition {condition}"
         );
@@ -486,7 +507,7 @@ fn stop_pause_resume_new_capture_and_unavailable_cannot_revive_a_reply_lease() {
         facts.raw.records = book.records.iter().cloned().collect();
         assert!(
             !facts
-                .resolve_admitted_reply(&reference, false, &lease)
+                .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
                 .source_fresh,
             "condition {condition}"
         );
@@ -503,34 +524,67 @@ fn reply_reservation_requires_fresh_exact_native_records_and_has_bounded_capacit
     let now = CanonicalTimestamp::parse("2026-10-08T10:00:31Z").unwrap();
     let expires = seconds("2026-10-08T10:30:00Z");
     assert!(book
-        .reserve_reply_lease(&receipt, &[binding.clone()], expires, &reference.expires_at)
+        .reserve_reply_lease(
+            &receipt,
+            std::slice::from_ref(&binding),
+            expires,
+            &reference.expires_at,
+            &LeaseWindows::default()
+        )
         .is_err());
     let mut wrong = binding.clone();
     wrong.scope = SourceMaterialScopeV1::ProfileChild(id("other-child"));
     assert!(book
-        .reserve_reply_lease(&receipt, &[wrong], expires, &now)
+        .reserve_reply_lease(&receipt, &[wrong], expires, &now, &LeaseWindows::default())
         .is_err());
     let mut leases = vec![first];
     for _ in 1..64 {
         leases.push(
-            book.reserve_reply_lease(&receipt, &[binding.clone()], expires, &now)
-                .unwrap(),
+            book.reserve_reply_lease(
+                &receipt,
+                std::slice::from_ref(&binding),
+                expires,
+                &now,
+                &LeaseWindows::default(),
+            )
+            .unwrap(),
         );
     }
     assert!(matches!(
-        book.reserve_reply_lease(&receipt, &[binding.clone()], expires, &now),
+        book.reserve_reply_lease(
+            &receipt,
+            std::slice::from_ref(&binding),
+            expires,
+            &now,
+            &LeaseWindows::default()
+        ),
         Err(AwarenessStoreError::Capacity)
     ));
     leases.pop();
     assert!(book
-        .reserve_reply_lease(&receipt, &[binding.clone()], expires, &now)
+        .reserve_reply_lease(
+            &receipt,
+            std::slice::from_ref(&binding),
+            expires,
+            &now,
+            &LeaseWindows::default()
+        )
         .is_ok());
-    book.sweep_reply_leases(&CanonicalTimestamp::parse("2026-10-08T10:30:00Z").unwrap());
+    book.sweep_reply_leases(
+        &CanonicalTimestamp::parse("2026-10-08T10:30:00Z").unwrap(),
+        &LeaseWindows::default(),
+    );
     assert!(book.reply_leases.is_empty());
     assert!(leases.iter().all(|lease| !lease.current(&now)));
     book.active.clear();
     assert!(book
-        .reserve_reply_lease(&receipt, &[binding], expires, &now)
+        .reserve_reply_lease(
+            &receipt,
+            &[binding],
+            expires,
+            &now,
+            &LeaseWindows::default()
+        )
         .is_err());
 }
 #[test]
@@ -540,18 +594,18 @@ fn earlier_snapshot_sweep_preserves_later_reservation_without_admitting_earlier_
     let admitted = CanonicalTimestamp::parse("2026-10-08T10:00:31Z").unwrap();
     // Deterministic interleaving: a preload captured T, another thread reserved
     // at T+1, then the original preload acquired the shared material lock.
-    book.sweep_reply_leases(&earlier);
+    book.sweep_reply_leases(&earlier, &LeaseWindows::default());
     assert_eq!(book.reply_leases.len(), 1);
     assert_eq!(
-        lease.diagnostic_state_unix_secs(seconds(earlier.as_str())),
+        lease.diagnostic_state_unix_secs(seconds(earlier.as_str()), LeaseRowWindow::NONE),
         "not_yet_valid"
     );
     assert!(!lease.current(&earlier));
-    assert!(!lease.allows(&reference, &earlier));
+    assert!(!lease.allows(&reference, &earlier, LeaseRowWindow::NONE));
     facts.raw.now = earlier.clone();
     assert!(
         !facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
 
@@ -559,36 +613,36 @@ fn earlier_snapshot_sweep_preserves_later_reservation_without_admitting_earlier_
     facts.raw.now = admitted.clone();
     assert!(
         facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
     assert_eq!(
-        lease.diagnostic_state_unix_secs(seconds(admitted.as_str())),
+        lease.diagnostic_state_unix_secs(seconds(admitted.as_str()), LeaseRowWindow::NONE),
         "current"
     );
 
     // Explicit withdrawal still wins even when the sweeping clock is older.
     lease.cancel();
-    book.sweep_reply_leases(&earlier);
+    book.sweep_reply_leases(&earlier, &LeaseWindows::default());
     assert!(book.reply_leases.is_empty());
     assert!(!lease.current(&admitted));
     assert!(
         !facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
     assert_eq!(
-        lease.diagnostic_state_unix_secs(seconds(admitted.as_str())),
+        lease.diagnostic_state_unix_secs(seconds(admitted.as_str()), LeaseRowWindow::NONE),
         "cancelled"
     );
 
     let (mut book, _, _, expired) = leased_profile();
     let deadline = CanonicalTimestamp::parse("2026-10-08T10:30:00Z").unwrap();
     assert_eq!(
-        expired.diagnostic_state_unix_secs(seconds(deadline.as_str())),
+        expired.diagnostic_state_unix_secs(seconds(deadline.as_str()), LeaseRowWindow::NONE),
         "expired"
     );
-    book.sweep_reply_leases(&deadline);
+    book.sweep_reply_leases(&deadline, &LeaseWindows::default());
     assert!(book.reply_leases.is_empty());
     assert!(!expired.current(&deadline));
     assert!(!expired.current(&admitted));
@@ -608,6 +662,7 @@ fn reply_lease_never_extends_non_native_material_or_raw_selection() {
             &[binding],
             seconds("2026-10-08T10:30:00Z"),
             &CanonicalTimestamp::parse("2026-10-08T10:00:31Z").unwrap(),
+            &LeaseWindows::default(),
         )
         .unwrap();
     facts.raw.records = book.records.iter().cloned().collect();
@@ -621,7 +676,7 @@ fn reply_lease_never_extends_non_native_material_or_raw_selection() {
     assert!(lease.binding(&reference).is_none());
     assert!(
         !facts
-            .resolve_admitted_reply(&reference, false, &lease)
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
             .source_fresh
     );
     assert!(!facts.resolve(&reference, false).source_fresh);
@@ -643,6 +698,7 @@ fn final_source_reset_cancels_a_reservation_created_during_worker_join() {
             &[binding],
             seconds("2026-10-08T10:30:00Z"),
             &CanonicalTimestamp::parse("2026-10-08T10:00:31Z").unwrap(),
+            &LeaseWindows::default(),
         )
         .unwrap();
     assert!(raced.current_unix_secs(seconds("2026-10-08T10:00:31Z")));
@@ -650,4 +706,42 @@ fn final_source_reset_cancels_a_reservation_created_during_worker_join() {
     assert!(!raced.current_unix_secs(seconds("2026-10-08T10:00:31Z")));
     assert!(book.owner.is_none());
     assert!(book.reply_leases.is_empty());
+}
+
+/// Reading the admitted material follows the same one answer: the lease's
+/// own expiry, or its row's window in force when the store found one
+/// (WP-82). Inside the extended window it reads; at its end it does not.
+#[test]
+fn reading_material_follows_the_row_window() {
+    let (_, mut facts, reference, lease) = leased_profile();
+    let original = seconds("2026-10-08T10:30:00Z");
+    facts.raw.now = CanonicalTimestamp::parse("2026-10-08T10:30:00Z").unwrap();
+    assert!(
+        !facts
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::NONE)
+            .source_fresh,
+        "the old rule alone: over at its own expiry"
+    );
+    let extended = LeaseRowWindow::for_test(original + 60);
+    assert!(
+        facts
+            .resolve_admitted_reply(&reference, false, &lease, extended)
+            .source_fresh,
+        "inside the row's extended window"
+    );
+    facts.raw.now = CanonicalTimestamp::parse("2026-10-08T10:31:00Z").unwrap();
+    assert!(
+        !facts
+            .resolve_admitted_reply(&reference, false, &lease, extended)
+            .source_fresh,
+        "over at the end of the extended window"
+    );
+    // A row can only add time: a window before the lease's own expiry
+    // changes nothing.
+    facts.raw.now = CanonicalTimestamp::parse("2026-10-08T10:03:00Z").unwrap();
+    assert!(
+        facts
+            .resolve_admitted_reply(&reference, false, &lease, LeaseRowWindow::for_test(1))
+            .source_fresh
+    );
 }

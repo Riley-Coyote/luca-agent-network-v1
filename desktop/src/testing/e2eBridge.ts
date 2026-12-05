@@ -263,6 +263,8 @@ type MockProjectProposalSeed = {
 type MockManagedInputSeed = {
   pendingId: string;
   channelName?: string;
+  /** When the desktop raised the card (unix ms), as the host stamps it. */
+  askedAtMs?: number;
   request: {
     conversation_id?: string;
     resident_pubkey: string;
@@ -371,6 +373,8 @@ type E2eConfig = {
     }>;
     managedPermissions?: Array<{
       pendingId: string;
+      /** When the desktop raised the card (unix ms), as the host stamps it. */
+      askedAtMs?: number;
       request: {
         protocol: "luca.managed.permission.v1";
         resident_pubkey: string;
@@ -1232,6 +1236,11 @@ declare global {
     __BUZZ_E2E_PUSH_PROJECT_PROPOSAL__?: (
       seed: MockProjectProposalSeed,
     ) => void;
+    /** Raise one question card live, as the host does (WP-82). */
+    __BUZZ_E2E_PUSH_MANAGED_INPUT__?: (seed: MockManagedInputSeed) => void;
+    /** Take one question card down without an answer: its asking side let it
+     *  go (WP-82, R4). */
+    __BUZZ_E2E_WITHDRAW_MANAGED_INPUT__?: (pendingId: string) => void;
     /** The owner's answers handed back to residents, in order (WP-44). */
     __BUZZ_E2E_PROJECT_ANSWERS__?: Array<{
       requestId: string;
@@ -10801,6 +10810,27 @@ export function maybeInstallE2eTauriMocks() {
       ),
     );
   };
+  window.__BUZZ_E2E_PUSH_MANAGED_INPUT__ = (seed) => {
+    mockManagedInputs = [
+      ...mockManagedInputs.filter(
+        (candidate) => candidate.pendingId !== seed.pendingId,
+      ),
+      seed,
+    ];
+    // The host's pending event carries no question words the list lacks.
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("managed-input-pending", {
+      pendingId: seed.pendingId,
+    });
+  };
+  window.__BUZZ_E2E_WITHDRAW_MANAGED_INPUT__ = (pendingId) => {
+    mockManagedInputs = mockManagedInputs.filter(
+      (candidate) => candidate.pendingId !== pendingId,
+    );
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("managed-input-resolved", {
+      action: "cancelled",
+      pendingId,
+    });
+  };
   window.__BUZZ_E2E_SETTLE_RESIDENT_WAKE__ = ({ pubkey, error }) => {
     const resident = mockManagedAgents.find(
       (agent) => agent.pubkey.toLowerCase() === pubkey.toLowerCase(),
@@ -14132,6 +14162,9 @@ export function maybeInstallE2eTauriMocks() {
       case "list_pending_managed_inputs":
         return mockManagedInputs.map((seed) => ({
           pendingId: seed.pendingId,
+          ...(seed.askedAtMs === undefined
+            ? {}
+            : { askedAtMs: seed.askedAtMs }),
           request: {
             ...seed.request,
             conversation_id:

@@ -95,6 +95,7 @@ type RawPendingManagedPermission = {
   pendingId: string;
   request: RawManagedPermissionRequest;
   offer?: RawPermissionOffer | null;
+  askedAtMs?: number | null;
 };
 
 /** Convert the local broker wire shape into the desktop permission model. */
@@ -176,6 +177,9 @@ export function normalizePending(
     pendingId: pending.pendingId,
     request: normalizeManagedPermissionRequest(pending.request),
     offer: normalizeOffer(pending.offer),
+    ...(typeof pending.askedAtMs === "number"
+      ? { askedAtMs: pending.askedAtMs }
+      : {}),
   };
 }
 

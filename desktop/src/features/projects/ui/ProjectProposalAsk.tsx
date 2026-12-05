@@ -46,7 +46,7 @@ const HAND_BACK_RETRY_MS = 1_000;
 type ProjectAskCommon = {
   "data-testid"?: string;
   face?: React.ReactNode;
-  note?: string;
+  note?: React.ReactNode;
   onOpen?: () => void;
   openTestId?: string;
 } & { [attribute: `data-${string}`]: string };

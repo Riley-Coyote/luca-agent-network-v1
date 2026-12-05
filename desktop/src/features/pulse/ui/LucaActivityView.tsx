@@ -45,6 +45,8 @@ import {
   useMindState,
 } from "@/features/agents/lib/useMindState";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
+import { useOpenCards } from "@/features/capabilities/waitingOnYouStore";
+import { cardFor, waitingLine } from "@/shared/lib/waitingOnYou";
 
 type ActivityResident = {
   managed: ManagedAgent | null;
@@ -226,28 +228,38 @@ function ResidentActivityCard({
   });
   const lastItem = latestActivityItem(transcript);
   const published = summarizeActivity(lastItem);
-  const activity = working.working
+  // A card open for you means the turn is waiting on you, not working: it
+  // says so in the words every place uses (WP-82), wherever the card is.
+  const openCards = useOpenCards();
+  const waiting = cardFor(openCards, resident.pubkey, null).elsewhere;
+  const workingDetail =
+    task && !agentWorking.working
+      ? `Working with ${runtimeAppLabel(task.runtimeFamily)} · ${task.summary}`
+      : working.channels.length === 1
+        ? "Working in one conversation"
+        : `Working in ${working.channels.length} conversations`;
+  const activity = waiting
     ? {
-        detail:
-          task && !agentWorking.working
-            ? `Working with ${runtimeAppLabel(task.runtimeFamily)} · ${task.summary}`
-            : working.channels.length === 1
-              ? "Working in one conversation"
-              : `Working in ${working.channels.length} conversations`,
-        label: "Working now",
+        // Its one line is the waiting words; where it works, when known.
+        detail: working.working ? workingDetail : waitingLine(waiting.kind),
+        label: waitingLine(waiting.kind),
         timestamp: lastItem?.timestamp ?? task?.updatedAt ?? null,
         tone: "working" as const,
       }
-    : published;
+    : working.working
+      ? {
+          detail: workingDetail,
+          label: "Working now",
+          timestamp: lastItem?.timestamp ?? task?.updatedAt ?? null,
+          tone: "working" as const,
+        }
+      : published;
   const canOpen = canOpenAgentActivity(resident.pubkey);
   const runtimeError =
     resident.managed?.lastError !== null &&
     resident.managed?.lastError !== undefined;
-  const activityGroup = working.working
-    ? "active"
-    : activity
-      ? "recent"
-      : "idle";
+  const activityGroup =
+    waiting || working.working ? "active" : activity ? "recent" : "idle";
 
   // Listed once (WP-18, Decided 4): a live side conversation names them
   // already, as the one asking or the one asked.
@@ -284,7 +296,9 @@ function ResidentActivityCard({
           activity
             ? runtimeError
               ? "Runtime needs attention"
-              : activity.detail
+              : waiting
+                ? waitingLine(waiting.kind)
+                : activity.detail
             : // A stopped mind says it's off, as the Agents rail, its
               // head and its profile card do (WP-25, Decided 3).
               state === "off"
@@ -364,8 +378,14 @@ function ResidentActivityCard({
             <h2 className="truncate text-sm font-medium text-foreground">
               {resident.name}
             </h2>
-            <Badge variant={working.working ? "default" : "secondary"}>
-              {working.working ? "Working" : runtimeLabel(resident)}
+            <Badge
+              variant={waiting || working.working ? "default" : "secondary"}
+            >
+              {waiting
+                ? waitingLine(waiting.kind)
+                : working.working
+                  ? "Working"
+                  : runtimeLabel(resident)}
             </Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">

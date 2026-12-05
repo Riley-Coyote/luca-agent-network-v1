@@ -4,8 +4,8 @@
 mod awareness;
 use crate::data_dir::BuzzPathExt;
 pub(crate) use awareness::{
-    ordinary_turn_awareness_consumers_ready, ManagedAwarenessTaintedScopeV1,
-    ManagedTurnAwarenessBindingV1, ManagedTurnAwarenessLookupV1,
+    gather_lease_windows, ordinary_turn_awareness_consumers_ready, LeaseRowWindow, LeaseWindows,
+    ManagedAwarenessTaintedScopeV1, ManagedTurnAwarenessBindingV1, ManagedTurnAwarenessLookupV1,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -47,6 +47,9 @@ const LEGACY_DISPATCH_TTL_SECONDS: u64 = 30 * 60;
 const DISPATCH_TTL_SECONDS: u64 =
     luca_protocol::EXCHANGE_TASK_WORK_TTL_SECS + luca_protocol::EXCHANGE_TASK_RETURN_GRACE_SECS;
 const CONTINUITY_DISPATCH_DOMAIN: &str = "luca.continuity.dispatch-set.v1";
+/// The furthest any dispatch's authority may ever reach, counted from its
+/// creation, however long its turn waited on the owner (WP-82).
+pub(crate) const MAX_DISPATCH_AUTHORITY_SECONDS: u64 = 24 * 60 * 60;
 
 static GLOBAL_STORE: OnceLock<Arc<Mutex<ManagedDispatchStore>>> = OnceLock::new();
 
@@ -163,6 +166,115 @@ pub(crate) struct ActiveDispatch {
     #[serde(skip)]
     pub(crate) awareness_reply_lease:
         Option<super::companion_awareness::source_runtime::NativeReplyLeaseV1>,
+    /// How far this dispatch's window was moved forward for time its turn
+    /// spent waiting on the owner's answer (WP-82). Absent until the first
+    /// such answer. How long and when only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) person_wait: Option<PersonWaitExtensionV1>,
+}
+
+impl ActiveDispatch {
+    /// The end of this dispatch's authority window in force: its original
+    /// `expires_at` plus what the owner's answers added (WP-82), never past
+    /// [`MAX_DISPATCH_AUTHORITY_SECONDS`] after its creation.
+    ///
+    /// `expires_at` itself never changes. An older build that loads this row
+    /// ignores the extension field and sees exactly the window it issued,
+    /// which its own load check accepts (fails closed: the extension is lost,
+    /// nothing is gained). And anything bound to the row's expiry when it was
+    /// issued, such as an awareness reply lease, stays bound to that exact
+    /// number.
+    pub(crate) fn effective_expires_at(&self) -> u64 {
+        let ceiling = self
+            .created_at
+            .saturating_add(MAX_DISPATCH_AUTHORITY_SECONDS);
+        self.expires_at
+            .saturating_add(self.person_wait.map_or(0, |extension| extension.seconds))
+            .min(ceiling)
+            .max(self.expires_at)
+    }
+}
+
+/// The record of a dispatch's window being moved forward because the owner
+/// answered a card its turn was stopped on. Body-free: seconds and a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersonWaitExtensionV1 {
+    /// Total seconds added after the original `expires_at`, across every
+    /// answered card. The original is never rewritten.
+    pub(crate) seconds: u64,
+    /// When the latest extension was made (unix seconds, desktop clock).
+    pub(crate) last_extended_at: u64,
+}
+
+/// The dispatch a card's turn belongs to, found only through coordinates the
+/// desktop and the harness set: the private socket's resident and session
+/// epoch, and the managed turn's id and conversation (resolved to a dispatch
+/// by the communication turn registry, which only authenticated presentation
+/// frames populate). Nothing the model or the runtime chooses appears here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PersonWaitLink {
+    pub(crate) dispatch_receipt_id: String,
+    pub(crate) resident_pubkey: String,
+    pub(crate) conversation_id: String,
+    pub(crate) session_epoch: u64,
+    /// The furthest the dispatch's window can ever reach (unix seconds): a
+    /// day after it was created. Fixed for the row's life.
+    pub(crate) ceiling_unix_secs: u64,
+}
+
+impl PersonWaitLink {
+    /// Resolve the link when a card is raised. `None` when no active turn, or
+    /// more than one, has exactly these coordinates, or its dispatch is not
+    /// in the store: such a card extends nothing. Takes the dispatch store's
+    /// lock briefly; callers must not hold it.
+    pub(crate) fn for_card(
+        resident_pubkey: &str,
+        session_epoch: u64,
+        conversation_id: &str,
+        turn_id: &str,
+    ) -> Option<Self> {
+        let dispatch = super::communication_turn_registry::dispatch_for_turn(
+            resident_pubkey,
+            session_epoch,
+            conversation_id,
+            turn_id,
+        )?;
+        let dispatch_receipt_id = dispatch.as_str().to_ascii_lowercase();
+        let resident_pubkey = resident_pubkey.to_ascii_lowercase();
+        let shared = initialized_dispatch_store()?;
+        let created_at = {
+            let store = shared.lock().ok()?;
+            let key = (dispatch_receipt_id.clone(), resident_pubkey.clone());
+            store.dispatches.get(&key).map(|row| row.created_at)
+        }?;
+        let ceiling_unix_secs = created_at.saturating_add(MAX_DISPATCH_AUTHORITY_SECONDS);
+        Some(Self {
+            dispatch_receipt_id,
+            resident_pubkey,
+            conversation_id: conversation_id.to_owned(),
+            session_epoch,
+            ceiling_unix_secs,
+        })
+    }
+}
+
+/// Apply the owner's answer to a card to the process-global store. Called
+/// only once that answer has been written to the waiting turn and was not
+/// withdrawn (see `managed_input::OwnerCredit`). Failure leaves the window as
+/// it was (the turn's reply may then be refused as before) and logs no body.
+pub(crate) fn extend_for_owner_answer_global(credit: &super::managed_input::OwnerCredit) {
+    let Some(store) = initialized_dispatch_store() else {
+        return;
+    };
+    let Ok(mut store) = store.lock() else {
+        return;
+    };
+    if let Err(error) = store.extend_for_owner_credit(credit) {
+        luca_log!(
+            warn,
+            "luca-dispatch: a waited card did not extend its dispatch: {error}"
+        );
+    }
 }
 
 /// Body-free receipt for the exact context packet delivered to local managed
@@ -819,7 +931,7 @@ impl ManagedDispatchStore {
                     DispatchAuthorizationError::Unknown
                 }
             })?;
-        if now_unix_secs > row.expires_at {
+        if now_unix_secs > row.effective_expires_at() {
             return Err(DispatchAuthorizationError::Expired);
         }
         match row.state {
@@ -962,7 +1074,7 @@ impl ManagedDispatchStore {
                     DispatchAuthorizationError::Unknown
                 }
             })?;
-            if now_unix_secs > dispatch.expires_at {
+            if now_unix_secs > dispatch.effective_expires_at() {
                 return Err(DispatchAuthorizationError::Expired);
             }
             if dispatch.conversation_id != conversation_id {
@@ -1024,7 +1136,7 @@ impl ManagedDispatchStore {
                 normalized_resident.clone(),
             ))
             .ok_or(DispatchAuthorizationError::Unknown)?;
-        if now_unix_secs > dispatch.expires_at {
+        if now_unix_secs > dispatch.effective_expires_at() {
             return Err(DispatchAuthorizationError::Expired);
         }
         if dispatch.conversation_id != conversation_id {
@@ -1336,6 +1448,7 @@ impl ManagedDispatchStore {
                 turn_context_receipt: None,
                 awareness_context_binding: None,
                 awareness_reply_lease: None,
+                person_wait: None,
             };
             if let Some(existing) = self.dispatches.get(&key) {
                 if existing.trigger_event_id != candidate.trigger_event_id
@@ -1587,6 +1700,7 @@ impl ManagedDispatchStore {
             turn_context_receipt: None,
             awareness_context_binding: None,
             awareness_reply_lease: None,
+            person_wait: None,
         };
         let previous = self.dispatches.clone();
         self.dispatches.insert(key.clone(), candidate);
@@ -1776,6 +1890,105 @@ impl ManagedDispatchStore {
                 .then_with(|| left.dispatch_receipt_id.cmp(&right.dispatch_receipt_id))
         });
         bindings
+    }
+
+    /// Move one dispatch's authority window forward by the time a card its
+    /// turn raised waited on the owner, because the OWNER answered or
+    /// dismissed that card. Returns the window's end afterwards.
+    ///
+    /// Why this is sound (please do not "simplify" it away): the window bounds
+    /// how long a resident may act on one owner message without the owner.
+    /// While its turn was stopped on a card it could not act at all, and the
+    /// owner ending that wait with their own answer is an owner action, the
+    /// same kind of renewal a new owner message is. Every condition below
+    /// keeps it that and nothing more:
+    /// - only an owner's click that reached the waiting turn calls this (the
+    ///   answer was written to it and not withdrawn); never expiry, cancel, a
+    ///   stopped turn, a session end or a withdrawal;
+    /// - both times are the desktop's own (its stamp when the card was raised,
+    ///   its clock when the owner answered); no number from the harness,
+    ///   runtime or model;
+    /// - the amount is measured on the wall clock on purpose: a Mac that
+    ///   sleeps with the card open stops a steady clock, but the person's wait
+    ///   (and the window it holds open) went on. A clock that jumped backwards
+    ///   gives nothing; whole seconds only, rounded down;
+    /// - `expires_at` is never rewritten: the extension lives only in
+    ///   `person_wait` (see [`ActiveDispatch::effective_expires_at`]);
+    /// - the dispatch comes from a [`PersonWaitLink`] and must still be the
+    ///   `Active` dispatch of exactly that resident, live session epoch and
+    ///   conversation;
+    /// - the card must have been raised while the window was still open;
+    /// - no window ever reaches past [`MAX_DISPATCH_AUTHORITY_SECONDS`] after
+    ///   the dispatch's creation, the only bound on the amount. A card's own
+    ///   deadline runs on the steady clock, which stops while the Mac sleeps,
+    ///   so it is no bound on the wall-clock wait; instead no answer counts
+    ///   once that day has passed (`managed_input::answer_may_count`).
+    pub(crate) fn extend_for_owner_answer(
+        &mut self,
+        link: &PersonWaitLink,
+        asked_at_unix_ms: u64,
+        answered_at_unix_ms: u64,
+    ) -> Result<u64, DispatchAuthorizationError> {
+        let key = (
+            link.dispatch_receipt_id.to_ascii_lowercase(),
+            link.resident_pubkey.to_ascii_lowercase(),
+        );
+        if self.active_sessions.get(&key.1).copied() != Some(link.session_epoch) {
+            return Err(DispatchAuthorizationError::WrongSession);
+        }
+        let previous = self.dispatches.clone();
+        let dispatch = self
+            .dispatches
+            .get_mut(&key)
+            .ok_or(DispatchAuthorizationError::Unknown)?;
+        if dispatch.conversation_id != link.conversation_id {
+            return Err(DispatchAuthorizationError::WrongConversation);
+        }
+        match dispatch.state {
+            ManagedDispatchState::Active => {}
+            ManagedDispatchState::Cancelled => return Err(DispatchAuthorizationError::Cancelled),
+            _ => return Err(DispatchAuthorizationError::Terminal),
+        }
+        if dispatch.session_epoch != Some(link.session_epoch) {
+            return Err(DispatchAuthorizationError::WrongSession);
+        }
+        let in_force = dispatch.effective_expires_at();
+        if asked_at_unix_ms / 1000 > in_force {
+            return Err(DispatchAuthorizationError::Expired);
+        }
+        let waited = person_wait_seconds(asked_at_unix_ms, answered_at_unix_ms);
+        let ceiling = dispatch
+            .created_at
+            .saturating_add(MAX_DISPATCH_AUTHORITY_SECONDS);
+        let extended_to = in_force.saturating_add(waited).min(ceiling).max(in_force);
+        let added = extended_to - in_force;
+        if added == 0 {
+            return Ok(in_force);
+        }
+        let record = dispatch.person_wait.get_or_insert(PersonWaitExtensionV1 {
+            seconds: 0,
+            last_extended_at: 0,
+        });
+        record.seconds = record.seconds.saturating_add(added);
+        record.last_extended_at = answered_at_unix_ms / 1000;
+        if self.persist().is_err() {
+            self.dispatches = previous;
+            return Err(DispatchAuthorizationError::Persistence);
+        }
+        Ok(extended_to)
+    }
+
+    /// Apply the credit an owner's answer carried once it reached its turn:
+    /// the one way the question and the approval paths extend a dispatch.
+    pub(crate) fn extend_for_owner_credit(
+        &mut self,
+        credit: &super::managed_input::OwnerCredit,
+    ) -> Result<u64, DispatchAuthorizationError> {
+        self.extend_for_owner_answer(
+            &credit.link,
+            credit.asked_at_unix_ms,
+            credit.answered_at_unix_ms,
+        )
     }
 
     /// Persist cancellation of exactly one claimed resident turn before the
@@ -1990,7 +2203,7 @@ impl ManagedDispatchStore {
                 .dispatches
                 .get_mut(&key)
                 .ok_or(DispatchAuthorizationError::Unknown)?;
-            if now_unix_secs > dispatch.expires_at {
+            if now_unix_secs > dispatch.effective_expires_at() {
                 return Err(DispatchAuthorizationError::Expired);
             }
             match dispatch.state {
@@ -2104,7 +2317,7 @@ impl ManagedDispatchStore {
             .dispatches
             .get_mut(&key)
             .ok_or(DispatchAuthorizationError::Unknown)?;
-        if now_unix_secs > dispatch.expires_at {
+        if now_unix_secs > dispatch.effective_expires_at() {
             return Err(DispatchAuthorizationError::Expired);
         }
         match dispatch.state {
@@ -2626,7 +2839,17 @@ impl ManagedDispatchStore {
 
     fn prune(&mut self, now_unix_secs: u64) {
         for row in self.dispatches.values_mut() {
-            if now_unix_secs >= row.expires_at {
+            // While its row is Active, the lease it holds is not cancelled on
+            // time alone (WP-82): its turn may be waiting on the owner, whose
+            // answer can still extend the row, and use is judged at each use.
+            // A day after it was reserved it goes whatever the row says. On a
+            // row no longer Active, the old rule: over with the row's window.
+            let over = row.awareness_reply_lease.as_ref().is_some_and(|lease| {
+                now_unix_secs >= lease.kept_until_unix_secs()
+                    || (row.state != ManagedDispatchState::Active
+                        && now_unix_secs >= row.effective_expires_at())
+            });
+            if over {
                 if let Some(lease) = row.awareness_reply_lease.take() {
                     lease.cancel();
                 }
@@ -2668,9 +2891,15 @@ impl ManagedDispatchStore {
                     || (row.state == ManagedDispatchState::Pending
                         && row.session_epoch.is_none()
                         && row.submitted_event_id.is_none()
-                        && row.expires_at <= now_unix_secs)
+                        && row.effective_expires_at() <= now_unix_secs)
             })
-            .map(|(key, row)| (key.clone(), row.created_at, row.expires_at <= now_unix_secs))
+            .map(|(key, row)| {
+                (
+                    key.clone(),
+                    row.created_at,
+                    row.effective_expires_at() <= now_unix_secs,
+                )
+            })
             .collect();
         rows.sort_by_key(|(_, created_at, expired)| (!*expired, *created_at));
         for (key, _, _) in rows
@@ -2721,6 +2950,13 @@ impl ManagedDispatchStore {
     }
 }
 
+/// How long one card waited, as an extension may count it: whole seconds of
+/// the desktop's wall clock, rounded down; nothing if the clock went
+/// backwards. The dispatch's day-long ceiling is the only bound (WP-82).
+fn person_wait_seconds(asked_at_unix_ms: u64, answered_at_unix_ms: u64) -> u64 {
+    answered_at_unix_ms.saturating_sub(asked_at_unix_ms) / 1000
+}
+
 fn validate_dispatch(dispatch: &ActiveDispatch) -> Result<(), String> {
     EventId::from_hex(&dispatch.trigger_event_id)
         .map_err(|_| "managed dispatch trigger ID is invalid".to_string())?;
@@ -2758,11 +2994,21 @@ fn validate_dispatch(dispatch: &ActiveDispatch) -> Result<(), String> {
             .resolved_p_tags
             .iter()
             .all(|tag| Hex64::parse(tag.clone()).is_ok());
+    // `expires_at` is checked exactly as every earlier build checks it. A
+    // window moved forward for the owner's answers (WP-82) carries the move
+    // in `person_wait` alone, and never reaches past the ceiling.
+    let extended = dispatch
+        .person_wait
+        .map_or(0, |extension| extension.seconds);
     if dispatch.owner_pubkey == dispatch.resident_pubkey
         || uuid::Uuid::parse_str(&dispatch.conversation_id).is_err()
         || dispatch.created_at > dispatch.expires_at
         || ![LEGACY_DISPATCH_TTL_SECONDS, DISPATCH_TTL_SECONDS]
             .contains(&dispatch.expires_at.saturating_sub(dispatch.created_at))
+        || dispatch.expires_at.saturating_add(extended)
+            > dispatch
+                .created_at
+                .saturating_add(MAX_DISPATCH_AUTHORITY_SECONDS)
         || !causal_coordinates_are_valid
     {
         return Err("managed dispatch identity, timestamp, or recipient tuple is invalid".into());
@@ -5358,5 +5604,411 @@ mod tests {
                 .is_err());
             assert_eq!(std::fs::read(path).expect("unchanged authority"), before);
         }
+    }
+
+    // ── WP-82: the owner's answer to a waiting card moves the window ──────
+
+    const HOUR_MS: u64 = 60 * 60 * 1000;
+
+    struct WaitFixture {
+        _temp: tempfile::TempDir,
+        path: std::path::PathBuf,
+        store: ManagedDispatchStore,
+        owner: Keys,
+        resident: Keys,
+        trigger: Event,
+        link: PersonWaitLink,
+    }
+
+    /// One owner message to one resident, staged at t=100 s and bound to a
+    /// live turn at t=101 s in session epoch 7.
+    fn wait_fixture(content: &str) -> WaitFixture {
+        let owner = Keys::parse(&"61".repeat(32)).expect("owner");
+        let resident = Keys::parse(&"62".repeat(32)).expect("resident");
+        let trigger = event(&owner, &resident, CHANNEL_ONE, content);
+        let temp = tempfile::tempdir().expect("temp");
+        let path = temp.path().join("dispatches.json");
+        let mut store = ManagedDispatchStore::load(path.clone()).expect("store");
+        store
+            .stage_owner_event(&trigger, &[resident.public_key().to_hex()], 100)
+            .expect("stage");
+        store
+            .activate_session(&resident.public_key().to_hex(), 7)
+            .expect("session");
+        store
+            .bind_communication_turn_start(
+                &trigger.id.to_hex(),
+                &resident.public_key().to_hex(),
+                CHANNEL_ONE,
+                7,
+                101,
+            )
+            .expect("bind turn");
+        let link = PersonWaitLink {
+            dispatch_receipt_id: trigger.id.to_hex(),
+            resident_pubkey: resident.public_key().to_hex(),
+            conversation_id: CHANNEL_ONE.into(),
+            session_epoch: 7,
+            ceiling_unix_secs: 100 + MAX_DISPATCH_AUTHORITY_SECONDS,
+        };
+        WaitFixture {
+            _temp: temp,
+            path,
+            store,
+            owner,
+            resident,
+            trigger,
+            link,
+        }
+    }
+
+    fn row(fixture: &WaitFixture) -> &ActiveDispatch {
+        &fixture.store.dispatches[&(
+            fixture.trigger.id.to_hex(),
+            fixture.resident.public_key().to_hex(),
+        )]
+    }
+
+    /// The window in force.
+    fn expires(fixture: &WaitFixture) -> u64 {
+        row(fixture).effective_expires_at()
+    }
+
+    #[test]
+    fn an_answered_three_hour_wait_moves_the_window_by_exactly_the_wait() {
+        let mut fixture = wait_fixture("ask me something");
+        let before = expires(&fixture);
+        assert_eq!(before, 100 + DISPATCH_TTL_SECONDS);
+        let asked = 200 * 1000;
+        let extended_to = fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, asked, asked + 3 * HOUR_MS)
+            .expect("owner answer extends");
+        assert_eq!(extended_to, before + 3 * 60 * 60);
+        assert_eq!(expires(&fixture), before + 3 * 60 * 60);
+        assert_eq!(row(&fixture).expires_at, before, "the original never moves");
+        // Written into the dispatch's own record, and it reloads.
+        let wire = std::fs::read_to_string(&fixture.path).expect("persisted");
+        assert!(wire.contains("\"person_wait\":{\"seconds\":10800"));
+        let reloaded = ManagedDispatchStore::load(fixture.path.clone()).expect("reload");
+        let reloaded_row = &reloaded.dispatches[&(
+            fixture.trigger.id.to_hex(),
+            fixture.resident.public_key().to_hex(),
+        )];
+        assert_eq!(reloaded_row.effective_expires_at(), before + 3 * 60 * 60);
+        assert_eq!(reloaded_row.expires_at, before);
+    }
+
+    /// Both the question and the approval paths extend through one door: the
+    /// credit their owner's answer carried, from the card's link.
+    #[test]
+    fn an_owner_credit_from_a_linked_card_extends_through_the_store() {
+        let mut fixture = wait_fixture("credit");
+        let before = expires(&fixture);
+        let credit = super::super::managed_input::OwnerCredit::for_answer(
+            Some(&fixture.link),
+            200 * 1000,
+            Some(200 * 1000 + HOUR_MS),
+        )
+        .expect("a linked owner answer carries a credit");
+        assert_eq!(
+            fixture.store.extend_for_owner_credit(&credit),
+            Ok(before + 60 * 60)
+        );
+        assert_eq!(expires(&fixture), before + 60 * 60);
+    }
+
+    /// What an older build does with an extended row (read from its load
+    /// path at 4cb1fea1c): it ignores the unknown `person_wait` field and
+    /// checks `expires_at - created_at` against its two TTLs. Both hold here,
+    /// so it loads the row with exactly the window it issued.
+    #[test]
+    fn an_older_build_loads_an_extended_row_with_the_window_it_issued() {
+        let mut fixture = wait_fixture("older build");
+        let original = expires(&fixture);
+        fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, 200 * 1000, 200 * 1000 + 3 * HOUR_MS)
+            .expect("extend");
+        let mut wire: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture.path).expect("persisted"))
+                .expect("json");
+        let rows = wire["dispatches"].as_array_mut().expect("rows");
+        for row in rows.iter() {
+            let created = row["created_at"].as_u64().expect("created");
+            let expires_at = row["expires_at"].as_u64().expect("expires");
+            assert!([LEGACY_DISPATCH_TTL_SECONDS, DISPATCH_TTL_SECONDS]
+                .contains(&(expires_at - created)));
+        }
+        // An older build drops the field it does not know.
+        for row in rows.iter_mut() {
+            row.as_object_mut().expect("row").remove("person_wait");
+        }
+        std::fs::write(&fixture.path, serde_json::to_vec(&wire).expect("encode")).expect("write");
+        let older = ManagedDispatchStore::load(fixture.path.clone()).expect("loads");
+        let older_row = &older.dispatches[&(
+            fixture.trigger.id.to_hex(),
+            fixture.resident.public_key().to_hex(),
+        )];
+        assert_eq!(older_row.effective_expires_at(), original, "fails closed");
+    }
+
+    /// The amount is the desktop's wall clock between its own two stamps,
+    /// whole seconds rounded down. A Mac asleep with the card open stops the
+    /// steady clock the card's deadline runs on, not the person's wait: seven
+    /// hours on the wall count seven hours, and no card is capped at its own
+    /// twelve-hour limit (the dispatch's day is the only bound).
+    #[test]
+    fn the_wait_counts_wall_clock_seconds_rounded_down_and_nothing_backwards() {
+        let mut fixture = wait_fixture("wall clock");
+        let before = expires(&fixture);
+        let asked = 200 * 1000;
+        // The wall clock went backwards: nothing, and nothing recorded.
+        assert_eq!(
+            fixture
+                .store
+                .extend_for_owner_answer(&fixture.link, asked, asked - 5_000),
+            Ok(before)
+        );
+        assert!(row(&fixture).person_wait.is_none());
+        // 1.999 s counts one second.
+        assert_eq!(
+            fixture
+                .store
+                .extend_for_owner_answer(&fixture.link, asked, asked + 1_999),
+            Ok(before + 1)
+        );
+        // Seven hours on the wall (the steady clock saw one): seven hours.
+        assert_eq!(
+            fixture
+                .store
+                .extend_for_owner_answer(&fixture.link, asked, asked + 7 * HOUR_MS),
+            Ok(before + 1 + 7 * 60 * 60)
+        );
+        // No per-card cap: thirty hours on the wall count thirty.
+        assert_eq!(
+            person_wait_seconds(asked, asked + 30 * HOUR_MS),
+            30 * 60 * 60
+        );
+    }
+
+    /// Asked at 9 pm, the Mac asleep eight hours, answered at noon: fifteen
+    /// hours on the wall, more than a card's twelve. The whole wait counts,
+    /// so the reply after the answer is inside its window. The card's side
+    /// (still answerable; refused and ran out after the day) is
+    /// `managed_input::a_card_answered_after_the_mac_slept_counts_the_whole_wall_clock_wait`.
+    #[test]
+    fn a_card_answered_fifteen_wall_hours_later_keeps_the_reply_in_its_window() {
+        let mut fixture = wait_fixture("slept");
+        let asked = 200 * 1000;
+        let answered = asked + 15 * HOUR_MS;
+        let end = fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, asked, answered)
+            .expect("the answer extends");
+        assert!(end > answered / 1000 + 60);
+        let reply = request(
+            &fixture.owner,
+            &fixture.resident,
+            &fixture.trigger,
+            CHANNEL_ONE,
+            7,
+        );
+        assert!(fixture
+            .store
+            .authorize_publication(&reply, answered / 1000 + 60)
+            .is_ok());
+    }
+
+    /// F-1 for a turn with no lease, in the order it happens: the turn asks
+    /// and waits past its original window with the card open; meanwhile an
+    /// owner message to another resident runs the store's clean-up. The row
+    /// is still Active, so the answer can extend it, and the reply publishes.
+    #[test]
+    fn a_turn_without_a_lease_waits_through_the_clean_up_and_publishes_after_the_answer() {
+        let mut fixture = wait_fixture("row only");
+        let waiting = expires(&fixture) + 60;
+        let reply = request(
+            &fixture.owner,
+            &fixture.resident,
+            &fixture.trigger,
+            CHANNEL_ONE,
+            7,
+        );
+        let other = Keys::parse(&"63".repeat(32)).expect("other resident");
+        let meanwhile = event(&fixture.owner, &other, CHANNEL_TWO, "meanwhile");
+        fixture
+            .store
+            .stage_owner_event(&meanwhile, &[other.public_key().to_hex()], waiting)
+            .expect("stage runs the clean-up");
+        assert_eq!(row(&fixture).state, ManagedDispatchState::Active);
+        assert_eq!(
+            fixture.store.authorize_publication(&reply, waiting),
+            Err(DispatchAuthorizationError::Expired)
+        );
+        let end = fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, 200 * 1000, waiting * 1000)
+            .expect("the answer extends the row it left alone");
+        assert!(end > waiting + 60);
+        assert!(fixture
+            .store
+            .authorize_publication(&reply, waiting + 60)
+            .is_ok());
+    }
+
+    #[test]
+    fn a_reply_refused_at_three_hours_is_accepted_after_an_answered_three_hour_wait() {
+        let three_hours_in = 100 + 3 * 60 * 60;
+        // Without a wait: refused, as today.
+        let mut silent = wait_fixture("never asked");
+        let silent_reply = request(
+            &silent.owner,
+            &silent.resident,
+            &silent.trigger,
+            CHANNEL_ONE,
+            7,
+        );
+        assert_eq!(
+            silent
+                .store
+                .authorize_publication(&silent_reply, 100 + DISPATCH_TTL_SECONDS + 1),
+            Err(DispatchAuthorizationError::Expired)
+        );
+        assert_eq!(
+            silent
+                .store
+                .authorize_publication(&silent_reply, three_hours_in),
+            Err(DispatchAuthorizationError::Expired)
+        );
+        // With a card the owner answered after three hours: accepted.
+        let mut waited = wait_fixture("asked once");
+        let waited_reply = request(
+            &waited.owner,
+            &waited.resident,
+            &waited.trigger,
+            CHANNEL_ONE,
+            7,
+        );
+        waited
+            .store
+            .extend_for_owner_answer(&waited.link, 150 * 1000, 150 * 1000 + 3 * HOUR_MS)
+            .expect("extend");
+        assert!(waited
+            .store
+            .authorize_publication(&waited_reply, three_hours_in)
+            .is_ok());
+    }
+
+    #[test]
+    fn no_window_reaches_past_a_day_after_the_dispatch_was_made() {
+        let mut fixture = wait_fixture("ask twice");
+        let twelve_hours = 12 * HOUR_MS;
+        fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, 200 * 1000, 200 * 1000 + twelve_hours)
+            .expect("first card");
+        let second_asked = (expires(&fixture) - 10) * 1000;
+        let end = fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, second_asked, second_asked + twelve_hours)
+            .expect("second card");
+        assert_eq!(end, 100 + MAX_DISPATCH_AUTHORITY_SECONDS);
+        // At the ceiling a further answer adds nothing.
+        let at_ceiling = fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, second_asked, second_asked + twelve_hours)
+            .expect("no-op at ceiling");
+        assert_eq!(at_ceiling, 100 + MAX_DISPATCH_AUTHORITY_SECONDS);
+        assert!(ManagedDispatchStore::load(fixture.path.clone()).is_ok());
+    }
+
+    #[test]
+    fn a_card_of_another_turn_resident_session_or_conversation_extends_nothing() {
+        let mut fixture = wait_fixture("only mine");
+        let before = expires(&fixture);
+        let wait = |link: &PersonWaitLink, store: &mut ManagedDispatchStore| {
+            store.extend_for_owner_answer(link, 200 * 1000, 200 * 1000 + HOUR_MS)
+        };
+        let mut other_resident = fixture.link.clone();
+        other_resident.resident_pubkey = "63".repeat(32);
+        assert!(wait(&other_resident, &mut fixture.store).is_err());
+        let mut other_dispatch = fixture.link.clone();
+        other_dispatch.dispatch_receipt_id = "ab".repeat(32);
+        assert_eq!(
+            wait(&other_dispatch, &mut fixture.store),
+            Err(DispatchAuthorizationError::Unknown)
+        );
+        let mut other_epoch = fixture.link.clone();
+        other_epoch.session_epoch = 8;
+        assert_eq!(
+            wait(&other_epoch, &mut fixture.store),
+            Err(DispatchAuthorizationError::WrongSession)
+        );
+        let mut other_conversation = fixture.link.clone();
+        other_conversation.conversation_id = CHANNEL_TWO.into();
+        assert_eq!(
+            wait(&other_conversation, &mut fixture.store),
+            Err(DispatchAuthorizationError::WrongConversation)
+        );
+        assert_eq!(expires(&fixture), before);
+    }
+
+    #[test]
+    fn a_cancelled_dispatch_or_a_card_raised_after_the_window_extends_nothing() {
+        let mut late = wait_fixture("too late");
+        let closed_ms = (expires(&late) + 1) * 1000;
+        assert_eq!(
+            late.store
+                .extend_for_owner_answer(&late.link, closed_ms, closed_ms + HOUR_MS),
+            Err(DispatchAuthorizationError::Expired)
+        );
+        let mut cancelled = wait_fixture("stopped");
+        let before = expires(&cancelled);
+        cancelled
+            .store
+            .cancel_exact(
+                &cancelled.owner.public_key().to_hex(),
+                CHANNEL_ONE,
+                &cancelled.resident.public_key().to_hex(),
+                &cancelled.trigger.id.to_hex(),
+                7,
+            )
+            .expect("cancel");
+        assert_eq!(
+            cancelled.store.extend_for_owner_answer(
+                &cancelled.link,
+                200 * 1000,
+                200 * 1000 + HOUR_MS
+            ),
+            Err(DispatchAuthorizationError::Cancelled)
+        );
+        assert_eq!(expires(&cancelled), before);
+    }
+
+    #[test]
+    fn an_extension_record_past_the_ceiling_or_a_moved_original_is_refused_on_load() {
+        let mut fixture = wait_fixture("tamper");
+        fixture
+            .store
+            .extend_for_owner_answer(&fixture.link, 200 * 1000, 200 * 1000 + HOUR_MS)
+            .expect("extend");
+        let wire = std::fs::read_to_string(&fixture.path).expect("persisted");
+        let past_ceiling = wire.replace(
+            "\"seconds\":3600",
+            &format!("\"seconds\":{}", MAX_DISPATCH_AUTHORITY_SECONDS),
+        );
+        assert_ne!(wire, past_ceiling);
+        std::fs::write(&fixture.path, past_ceiling).expect("write");
+        assert!(ManagedDispatchStore::load(fixture.path.clone()).is_err());
+        // The original window is checked as every earlier build checks it.
+        let original = row(&fixture).expires_at;
+        let moved = wire.replace(
+            &format!("\"expires_at\":{original}"),
+            &format!("\"expires_at\":{}", original + 3600),
+        );
+        assert_ne!(wire, moved);
+        std::fs::write(&fixture.path, moved).expect("write");
+        assert!(ManagedDispatchStore::load(fixture.path.clone()).is_err());
     }
 }

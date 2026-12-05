@@ -118,7 +118,7 @@ test("permission wait requires the exact conversation and resident", () => {
     residentDrawerPresentation(
       input({ managed: managed("working"), permissions: [permission()] }),
     ),
-    { label: "Waiting for permission", mark: "idle", replying: true },
+    { label: "Waiting for your OK", mark: "idle", replying: true },
   );
   for (const wrong of [
     permission({ conversationId: "room-b" }),
@@ -152,7 +152,7 @@ test("permission wait requires the exact conversation and resident", () => {
         traces: [trace("working")],
       }),
     ).label,
-    "Waiting for permission",
+    "Waiting for your OK",
   );
 });
 
@@ -292,4 +292,31 @@ test("a concurrent resident stays independent and terminal failure outranks lagg
     ).label,
     "Needs attention",
   );
+});
+
+test("a question open here reads as waiting for your answer (WP-82)", () => {
+  const question = {
+    conversationId,
+    kind: "question",
+    pendingId: "question-a",
+    residentPubkey: residentPubkey.toLowerCase(),
+  };
+  assert.deepEqual(
+    residentDrawerPresentation(
+      input({ managed: managed("working"), openCards: [question] }),
+    ),
+    { label: "Waiting for your answer", mark: "idle", replying: true },
+  );
+  for (const wrong of [
+    { ...question, conversationId: "room-b" },
+    { ...question, residentPubkey: "other" },
+    { ...question, kind: "permission" },
+  ]) {
+    assert.equal(
+      residentDrawerPresentation(
+        input({ managed: managed("working"), openCards: [wrong] }),
+      ).label,
+      "Working",
+    );
+  }
 });

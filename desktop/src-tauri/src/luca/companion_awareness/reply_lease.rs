@@ -5,7 +5,9 @@ use super::*;
 use crate::luca::companion_awareness::turn_context::{
     AwarenessTurnReceiptV1, AwarenessTurnScopeV1,
 };
-use crate::luca::managed_dispatch_store::ManagedTurnAwarenessBindingV1;
+use crate::luca::managed_dispatch_store::{
+    LeaseRowWindow, LeaseWindows, ManagedTurnAwarenessBindingV1, MAX_DISPATCH_AUTHORITY_SECONDS,
+};
 use luca_protocol::Sha256Ref;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -28,7 +30,6 @@ pub(crate) struct ReplyLeaseInner {
     retained_observations: Vec<AwarenessObservationRefV1>,
     raw_observations: Vec<AwarenessObservationRefV1>,
     reserved_at: CanonicalTimestamp,
-    expires_at: CanonicalTimestamp,
     expires_unix_secs: u64,
     valid: AtomicBool,
 }
@@ -66,48 +67,73 @@ impl NativeReplyLeaseV1 {
         self.0.valid.store(false, Ordering::Release);
     }
     /// Existing dispatch expiry, never a fresh duration measured from publication.
+    /// The binding value: never rewritten (WP-82).
     pub(crate) fn expires_unix_secs(&self) -> u64 {
         self.0.expires_unix_secs
     }
-    /// Check the real clock without altering capture timestamps or raw expiry.
-    pub(crate) fn current(&self, now: &CanonicalTimestamp) -> bool {
+    /// The exact turn this lease was reserved for, so the dispatch store can
+    /// find its row.
+    pub(crate) fn scope(&self) -> &AwarenessTurnScopeV1 {
+        &self.0.scope
+    }
+    /// THE answer to "until when is this lease good", in Unix seconds, and
+    /// the only place a lease's time is decided (WP-82): its own stored
+    /// expiry, unless the dispatch store found its row Active and strictly
+    /// bound to it, then that row's window in force. A row only ever adds
+    /// time, and only through the owner's recorded wait; it can never take
+    /// any away.
+    pub(crate) fn good_until(&self, row: LeaseRowWindow) -> u64 {
+        row.in_force().map_or(self.0.expires_unix_secs, |end| {
+            end.max(self.0.expires_unix_secs)
+        })
+    }
+    /// The latest any clean-up pass keeps this lease, in Unix seconds: a day
+    /// after it was reserved, the same day a dispatch's own window can never
+    /// pass (WP-82). Past it the lease is cancelled whatever its row says, so
+    /// a slot is never held for good. Not an answer about use: that is
+    /// [`Self::good_until`]. An unreadable reservation time keeps nothing.
+    pub(crate) fn kept_until_unix_secs(&self) -> u64 {
+        unix_secs(&self.0.reserved_at).map_or(0, |reserved| {
+            reserved.saturating_add(MAX_DISPATCH_AUTHORITY_SECONDS)
+        })
+    }
+    /// Whether this lease is good at `now`: not cancelled, already reserved,
+    /// and before [`Self::good_until`]. Never alters capture timestamps or
+    /// raw expiry.
+    pub(crate) fn good_at(&self, now: &CanonicalTimestamp, row: LeaseRowWindow) -> bool {
         self.0.valid.load(Ordering::Acquire)
             && &self.0.reserved_at <= now
-            && now < &self.0.expires_at
+            && unix_secs(now).is_some_and(|secs| secs < self.good_until(row))
+    }
+    /// [`Self::good_at`] for the dispatch store's Unix-second clock.
+    pub(crate) fn good_at_unix_secs(&self, now: u64, row: LeaseRowWindow) -> bool {
+        canonical_unix_secs(now).is_some_and(|value| self.good_at(&value, row))
+    }
+    /// The lease on its own expiry alone (no row), for tests.
+    #[cfg(test)]
+    pub(crate) fn current(&self, now: &CanonicalTimestamp) -> bool {
+        self.good_at(now, LeaseRowWindow::NONE)
     }
     /// Complete receipt membership, including non-native references without a TTL exception.
     pub(crate) fn contains(&self, reference: &AwarenessObservationRefV1) -> bool {
         self.0.observations.contains(reference)
     }
-    /// Clock adapter for the existing dispatch authority's Unix-second API.
+    /// The lease on its own expiry alone (no row), in Unix seconds, for tests.
+    #[cfg(test)]
     pub(crate) fn current_unix_secs(&self, now: u64) -> bool {
-        i64::try_from(now)
-            .ok()
-            .and_then(|value| chrono::DateTime::from_timestamp(value, 0))
-            .and_then(|value| {
-                CanonicalTimestamp::parse(value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                    .ok()
-            })
-            .is_some_and(|value| self.current(&value))
+        self.good_at_unix_secs(now, LeaseRowWindow::NONE)
     }
     /// Body-free diagnostic only; this label never makes an admission decision.
-    pub(crate) fn diagnostic_state_unix_secs(&self, now: u64) -> &'static str {
+    pub(crate) fn diagnostic_state_unix_secs(&self, now: u64, row: LeaseRowWindow) -> &'static str {
         if !self.0.valid.load(Ordering::Acquire) {
             return "cancelled";
         }
-        let Some(now) = i64::try_from(now)
-            .ok()
-            .and_then(|value| chrono::DateTime::from_timestamp(value, 0))
-            .and_then(|value| {
-                CanonicalTimestamp::parse(value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                    .ok()
-            })
-        else {
+        let Some(stamp) = canonical_unix_secs(now) else {
             return "invalid_clock";
         };
-        if now < self.0.reserved_at {
+        if stamp < self.0.reserved_at {
             "not_yet_valid"
-        } else if now >= self.0.expires_at {
+        } else if now >= self.good_until(row) {
             "expired"
         } else {
             "current"
@@ -128,8 +154,9 @@ impl NativeReplyLeaseV1 {
         &self,
         reference: &AwarenessObservationRefV1,
         now: &CanonicalTimestamp,
+        row: LeaseRowWindow,
     ) -> bool {
-        self.current(now)
+        self.good_at(now, row)
             && self.0.raw_observations.contains(reference)
             && self.binding(reference).is_some()
             && reference.captured_at <= *now
@@ -158,6 +185,7 @@ impl NativeReplyLeaseV1 {
             && self.0.expires_unix_secs == expires
     }
     /// Bind the awareness store's final dependency check to these exact coordinates.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn matches_admission(
         &self,
         owner: &Hex64,
@@ -166,14 +194,32 @@ impl NativeReplyLeaseV1 {
         nodes: &[OpaqueId],
         references: &[AwarenessObservationRefV1],
         now: &CanonicalTimestamp,
+        row: LeaseRowWindow,
     ) -> bool {
-        self.current(now)
+        self.good_at(now, row)
             && &self.0.scope.authority.owner_pubkey == owner
             && &self.0.scope.authority.resident_pubkey == resident
             && &self.0.scope.binding_ref == binding
             && nodes == [self.0.node.clone()]
             && references == self.0.observations
     }
+}
+
+/// A canonical timestamp as Unix seconds.
+fn unix_secs(now: &CanonicalTimestamp) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(now.as_str())
+        .ok()
+        .and_then(|value| u64::try_from(value.timestamp()).ok())
+}
+
+/// A Unix second as the canonical timestamp the lease stores.
+fn canonical_unix_secs(now: u64) -> Option<CanonicalTimestamp> {
+    i64::try_from(now)
+        .ok()
+        .and_then(|value| chrono::DateTime::from_timestamp(value, 0))
+        .and_then(|value| {
+            CanonicalTimestamp::parse(value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).ok()
+        })
 }
 
 impl SourceMaterialScopeV1 {
@@ -199,6 +245,7 @@ impl MaterialBook {
         bindings: &[SourceMaterialBindingV1],
         expires_unix_secs: u64,
         now: &CanonicalTimestamp,
+        windows: &LeaseWindows,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
         self.reserve_reply_lease_inner(
             receipt,
@@ -208,6 +255,7 @@ impl MaterialBook {
             &receipt.observations,
             expires_unix_secs,
             now,
+            windows,
         )
     }
 
@@ -221,6 +269,7 @@ impl MaterialBook {
         nodes: &[OpaqueId],
         expires: u64,
         now: &CanonicalTimestamp,
+        windows: &LeaseWindows,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
         if nodes.is_empty()
             || nodes.len() > 3
@@ -238,8 +287,11 @@ impl MaterialBook {
             &[],
             expires,
             now,
+            windows,
         )
     }
+    // The rows' windows travel as one snapshot argument (WP-82).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reserve_mixed_note_reply_lease(
         &mut self,
         receipt: &AwarenessTurnReceiptV1,
@@ -249,6 +301,7 @@ impl MaterialBook {
         raw: &[AwarenessObservationRefV1],
         expires: u64,
         now: &CanonicalTimestamp,
+        windows: &LeaseWindows,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
         if nodes.is_empty()
             || nodes.len() > 3
@@ -267,9 +320,13 @@ impl MaterialBook {
         {
             return Err(AwarenessStoreError::Invalid);
         }
-        self.reserve_reply_lease_inner(receipt, bindings, nodes, retained, raw, expires, now)
+        self.reserve_reply_lease_inner(
+            receipt, bindings, nodes, retained, raw, expires, now, windows,
+        )
     }
 
+    // The rows' windows travel as one snapshot argument (WP-82).
+    #[allow(clippy::too_many_arguments)]
     fn reserve_reply_lease_inner(
         &mut self,
         receipt: &AwarenessTurnReceiptV1,
@@ -279,6 +336,7 @@ impl MaterialBook {
         raw_observations: &[AwarenessObservationRefV1],
         expires_unix_secs: u64,
         now: &CanonicalTimestamp,
+        windows: &LeaseWindows,
     ) -> Result<NativeReplyLeaseV1, AwarenessStoreError> {
         let current_secs = chrono::DateTime::parse_from_rfc3339(now.as_str())
             .map_err(|_| AwarenessStoreError::Invalid)?
@@ -332,16 +390,12 @@ impl MaterialBook {
             }
             native.push(binding.clone());
         }
-        self.sweep_reply_leases(now);
+        self.sweep_reply_leases(now, windows);
         if self.reply_leases.len() >= MAX_REPLY_LEASES {
             return Err(AwarenessStoreError::Capacity);
         }
-        let expires_at = chrono::DateTime::from_timestamp(
-            i64::try_from(expires_unix_secs).map_err(|_| AwarenessStoreError::Invalid)?,
-            0,
-        )
-        .ok_or(AwarenessStoreError::Invalid)?
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        // The stored expiry must be a real instant, as it always had to be.
+        canonical_unix_secs(expires_unix_secs).ok_or(AwarenessStoreError::Invalid)?;
         let lease = NativeReplyLeaseV1(Arc::new(ReplyLeaseInner {
             scope: receipt.scope.clone(),
             node: receipt.context_node.clone(),
@@ -351,8 +405,6 @@ impl MaterialBook {
             retained_observations: retained_observations.to_vec(),
             raw_observations: raw_observations.to_vec(),
             reserved_at: now.clone(),
-            expires_at: CanonicalTimestamp::parse(expires_at)
-                .map_err(|_| AwarenessStoreError::Invalid)?,
             expires_unix_secs,
             valid: AtomicBool::new(true),
         }));
@@ -360,7 +412,15 @@ impl MaterialBook {
         Ok(lease)
     }
     /// Reclaim dead/expired weak registrations without evicting active turns.
-    pub(crate) fn sweep_reply_leases(&mut self, now: &CanonicalTimestamp) {
+    /// `windows` is a snapshot gathered (and the dispatch store let go)
+    /// before this book was locked (WP-82). A lease an Active row holds is
+    /// never cancelled here on time alone: its turn may be waiting on the
+    /// owner, whose answer can still extend the row, and its use is judged at
+    /// each use by [`NativeReplyLeaseV1::good_until`]. Any other lease is over
+    /// when `good_until` says so. Every lease is over a day after it was
+    /// reserved ([`NativeReplyLeaseV1::kept_until_unix_secs`]).
+    pub(crate) fn sweep_reply_leases(&mut self, now: &CanonicalTimestamp, windows: &LeaseWindows) {
+        let now_secs = unix_secs(now);
         self.reply_leases.retain(|weak| {
             let Some(inner) = weak.upgrade() else {
                 return false;
@@ -369,7 +429,12 @@ impl MaterialBook {
             // A caller may have captured its clock before another thread
             // reserved this lease. That older snapshot cannot withdraw the
             // newer turn; admission still rejects a pre-reservation clock.
-            if !lease.0.valid.load(Ordering::Acquire) || now >= &lease.0.expires_at {
+            let over = now_secs.is_some_and(|secs| {
+                secs >= lease.kept_until_unix_secs()
+                    || (!windows.held(&lease)
+                        && secs >= lease.good_until(windows.for_lease(&lease)))
+            });
+            if !lease.0.valid.load(Ordering::Acquire) || over {
                 lease.cancel();
                 return false;
             }
@@ -442,6 +507,24 @@ pub(crate) fn synthetic_reply_lease(
         book.active.push(observation_key(&binding.reference));
         book.remember(binding.reference.clone(), binding.scope.clone());
     }
-    book.reserve_reply_lease(receipt, bindings, expires, now)
+    book.reserve_reply_lease(receipt, bindings, expires, now, &LeaseWindows::default())
         .unwrap()
+}
+
+#[cfg(test)]
+/// Run the clean-up pass over these leases alone, with this snapshot of
+/// their rows' windows, as a book that holds them would.
+pub(crate) fn synthetic_sweep(
+    leases: &[&NativeReplyLeaseV1],
+    now: &CanonicalTimestamp,
+    windows: &LeaseWindows,
+) {
+    let mut book = MaterialBook {
+        reply_leases: leases
+            .iter()
+            .map(|lease| Arc::downgrade(&lease.0))
+            .collect(),
+        ..Default::default()
+    };
+    book.sweep_reply_leases(now, windows);
 }

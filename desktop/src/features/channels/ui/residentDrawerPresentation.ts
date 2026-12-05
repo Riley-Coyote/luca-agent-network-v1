@@ -6,6 +6,7 @@ import type {
   PendingManagedPermission,
 } from "@/shared/api/types";
 import { normalizePubkey } from "@/shared/lib/pubkey";
+import { type OpenCard, waitingLine } from "@/shared/lib/waitingOnYou";
 import type { AgentVisualState } from "@/shared/ui/AgentIdentitySpecimen";
 
 export type ResidentDrawerPresentation = {
@@ -32,6 +33,8 @@ export type ResidentDrawerPresentationInput = {
     pubkeys: readonly string[];
   } | null;
   permissions: readonly PendingManagedPermission[];
+  /** Every open question and approval (WP-82); questions are read here. */
+  openCards?: readonly OpenCard[];
   traces: readonly ActivityTrace[];
 };
 
@@ -53,6 +56,7 @@ export function residentDrawerPresentation({
   observer,
   working,
   permissions,
+  openCards = [],
   traces,
 }: ResidentDrawerPresentationInput): ResidentDrawerPresentation {
   const pubkey = normalizePubkey(residentPubkey);
@@ -122,7 +126,16 @@ export function residentDrawerPresentation({
       ),
   );
   if (waitingForPermission) {
-    return result("Waiting for permission", "idle", true);
+    return result(waitingLine("permission"), "idle", true);
+  }
+  const waitingForAnswer = openCards.some(
+    (card) =>
+      card.kind === "question" &&
+      card.conversationId === conversationId &&
+      card.residentPubkey === pubkey,
+  );
+  if (waitingForAnswer) {
+    return result(waitingLine("question"), "idle", true);
   }
 
   switch (managedTurn?.phase) {

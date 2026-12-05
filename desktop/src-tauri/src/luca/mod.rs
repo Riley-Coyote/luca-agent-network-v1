@@ -69,6 +69,8 @@ mod managed_message_outbox_io;
 pub(crate) mod managed_message_publisher;
 pub(crate) mod managed_permission;
 pub(crate) mod managed_presentation;
+#[cfg(unix)]
+mod managed_request_channel;
 pub(crate) mod mcp_registry;
 pub(crate) mod native_provisioning;
 pub(crate) mod operator_forge;

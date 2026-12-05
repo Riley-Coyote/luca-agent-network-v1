@@ -370,14 +370,22 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[reference.clone()],
             Some(&reply_lease),
             resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE,
         )
     };
     assert!(reply().is_ok());
     let shared_reply = || {
         let lease = live.lease().unwrap();
         runtime.admit_native_history_reply_with_sharing(
-            &lease, &facts, &binding, &[operation("chat-context")],
-            &[reference.clone()], Some(&reply_lease), true, resolve,
+            &lease,
+            &facts,
+            &binding,
+            &[operation("chat-context")],
+            std::slice::from_ref(&reference),
+            Some(&reply_lease),
+            true,
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE,
         )
     };
     assert!(shared_reply().is_err());
@@ -404,7 +412,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[operation("chat-context")],
             &[reference.clone()],
             Some(&reply_lease),
-            resolve
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_ok());
     assert!(runtime
@@ -418,7 +427,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[operation("chat-context")],
             &[reference.clone()],
             None,
-            resolve
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_err());
     drop(lease);
@@ -433,7 +443,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[operation("chat-context")],
             &[reference.clone()],
             Some(&reply_lease),
-            resolve
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_err());
     let other = principal('c');
@@ -455,7 +466,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
                 &[operation("chat-context")],
                 &[reference.clone()],
                 Some(&reply_lease),
-                resolve
+                resolve,
+                crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
             )
             .is_err());
     }
@@ -467,7 +479,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[operation("unrelated-context")],
             &[reference.clone()],
             Some(&reply_lease),
-            resolve
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_err());
     assert!(runtime
@@ -481,7 +494,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             |_, _| AwarenessMaterialFactsV1 {
                 source_fresh: true,
                 material_state: AwarenessMaterialStateV1::Excluded,
-            }
+            },
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_err());
     drop(lease);
@@ -541,7 +555,8 @@ fn conversation_sink_requires_separate_consent_and_does_not_enable_raw_archives(
             &[operation("chat-context")],
             &[reference.clone()],
             None,
-            resolve
+            resolve,
+            crate::luca::managed_dispatch_store::LeaseRowWindow::NONE
         )
         .is_err());
     drop(lease);

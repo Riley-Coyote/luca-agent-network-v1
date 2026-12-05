@@ -342,6 +342,45 @@ test("only a mounted live dispatch gets the terminal settle", () => {
   assert.doesNotMatch(render(), /data-activity-settling="true"/);
 });
 
+// WP-82: a question or approval nobody answered in time was not declined.
+test("a card that ran out reads No answer in time and nothing more", () => {
+  const ranOut = {
+    ...entry(
+      "permission-ran-out",
+      5,
+      "permission",
+      "No answer in time",
+      "No answer in time",
+    ),
+    status: "failed",
+  };
+  const refused = {
+    ...entry(
+      "permission-refused",
+      6,
+      "permission",
+      "You said no: git push",
+      "Declined a command",
+    ),
+    status: "failed",
+  };
+  for (const privateConversation of [true, false]) {
+    const html = render(
+      { entries: [firstActivity, ranOut, refused] },
+      { privateConversation },
+    );
+    assert.match(html, /No answer in time<\/li>/);
+    assert.doesNotMatch(html, /No answer in time ·/);
+    // Every other refused line keeps its words.
+    assert.match(
+      html,
+      privateConversation
+        ? /You said no: git push · declined/
+        : /Declined a command · declined/,
+    );
+  }
+});
+
 test("a permission decision joins the record with its own mark and never becomes the phrase", () => {
   const allowed = entry(
     "permission-1",

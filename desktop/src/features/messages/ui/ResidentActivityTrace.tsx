@@ -12,6 +12,7 @@ import { TurnContextReceipt } from "./TurnContextReceipt";
 
 import "./ResidentActivityTrace.css";
 import { WorkPlan } from "@/shared/ui/WorkPlan";
+import { type WaitingKind, waitingLine } from "@/shared/lib/waitingOnYou";
 import { companionControlReceiptText } from "../activity/activityTraceProjection";
 import {
   readableActivityLabel,
@@ -44,6 +45,11 @@ export type ResidentActivityTraceProps = {
    * statement per row. It comes back when the wait clears.
    */
   modelUnreachableLabel?: string | null;
+  /**
+   * A card is open for the owner in this conversation (WP-82): the live
+   * phrase is the waiting line every place says, and the mark rests.
+   */
+  waitingOnYou?: WaitingKind | null;
 };
 
 /** One replacement, in place: out for half of it, in for the other half. */
@@ -79,6 +85,13 @@ function summaryLabel(
       return `${residentName} worked${duration ? ` for ${duration}` : ""} · ${steps}`;
   }
 }
+
+/**
+ * The host's line for a question or approval nobody answered in time
+ * (`NO_ANSWER_IN_TIME` in managed_permission.rs, owner and room alike). Nobody
+ * declined it, so the trail says it and nothing more (WP-82).
+ */
+const NO_ANSWER_IN_TIME = "No answer in time";
 
 function entryText(
   entry: ActivityTraceEntry,
@@ -173,6 +186,7 @@ export function ResidentActivityTrace({
   identityNode,
   waitingOnModel = false,
   modelUnreachableLabel = null,
+  waitingOnYou = null,
 }: ResidentActivityTraceProps) {
   const live = trace.status === "working";
   const {
@@ -180,8 +194,10 @@ export function ResidentActivityTrace({
     elementRef,
     now,
   } = useVisibleActivityClock(live);
-  // Nothing is arriving while the model can't be reached: no shimmer, no pour.
-  const waiting = live && waitingOnModel;
+  // Nothing is arriving while the model can't be reached, or while the turn
+  // waits on the owner: no shimmer, no pour.
+  const onYou = live ? waitingOnYou : null;
+  const waiting = live && (waitingOnModel || onYou !== null);
   const animate = clockAnimate && !waiting;
   const {
     conversationId,
@@ -239,6 +255,7 @@ export function ResidentActivityTrace({
   // Riley, 2026-09-15: one plain phrase, and it changes as the step changes.
   // Not the runtime's thought header, not its narration, not its arguments.
   const phrase =
+    (onYou ? waitingLine(onYou) : null) ??
     (waiting ? (modelUnreachableLabel ?? "") : null) ??
     namedTool ??
     activityPhrase({
@@ -289,7 +306,7 @@ export function ResidentActivityTrace({
       data-activity-trace={trace.dispatchReceiptId}
       data-activity-state={trace.status}
       data-activity-animating={animate ? "true" : "false"}
-      data-activity-waiting={waiting ? "model" : undefined}
+      data-activity-waiting={onYou ? "you" : waiting ? "model" : undefined}
       data-activity-settling={
         !live && settlingReceipt === trace.dispatchReceiptId
           ? "true"
@@ -392,6 +409,7 @@ export function ResidentActivityTrace({
                 if (!text) return null;
                 const permission = entry.kind === "permission";
                 const declined = entry.status === "failed";
+                const ranOut = permission && text === NO_ANSWER_IN_TIME;
                 const Mark = declined ? ShieldX : ShieldCheck;
                 return (
                   <li
@@ -406,7 +424,7 @@ export function ResidentActivityTrace({
                       />
                     ) : null}
                     {text}
-                    {declined
+                    {declined && !ranOut
                       ? permission
                         ? " · declined"
                         : " · failed"

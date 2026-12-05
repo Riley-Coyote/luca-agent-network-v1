@@ -944,3 +944,139 @@ test("a Stop that ends the turn resumes nothing", async ({ page }) => {
   expect(await timesShown(page, "reach")).toBe(0);
   expect(errors.filter((line) => line.startsWith("pageerror"))).toEqual([]);
 });
+
+// ── WP-82 · a live row whose resident waits on the owner says only that ────
+
+const WP82_STILLS = process.env.WP82_STILLS;
+const WAITING_ANSWER = "Waiting for your answer";
+const WAITING_OK = "Waiting for your OK";
+
+/** Raise one card for the owner from Claude Code in this conversation, as the
+ *  host does: a question, or an approval. Made-up words. */
+async function raiseCard(page: Page, kind: "question" | "approval") {
+  await page.evaluate(
+    ({ kind, conversationId, residentPubkey }) => {
+      const askedAtMs = Date.now();
+      if (kind === "question") {
+        window.__BUZZ_E2E_PUSH_MANAGED_INPUT__?.({
+          askedAtMs,
+          pendingId: "wp82-live-question",
+          request: {
+            conversation_id: conversationId,
+            fields: [
+              {
+                description: null,
+                key: "answer",
+                kind: "text",
+                label: "Your answer",
+                options: [],
+                required: true,
+              },
+            ],
+            message: "Which beds get the tomatoes?",
+            resident_pubkey: residentPubkey,
+          },
+        });
+        return;
+      }
+      const approvals = [
+        {
+          askedAtMs,
+          offer: {
+            alwaysHere: false,
+            deny: true,
+            once: true,
+            projectLabel: null,
+          },
+          pendingId: "wp82-live-approval",
+          request: {
+            acp_request_id: "acp-wp82-live-approval",
+            action_preview: null,
+            conversation_id: conversationId,
+            options: [
+              { kind: "allow_once", name: "Allow once", option_id: "allow" },
+              { kind: "reject_once", name: "Reject", option_id: "reject" },
+            ],
+            protocol: "luca.managed.permission.v1",
+            resident_pubkey: residentPubkey,
+            session_epoch: 7,
+            title: "Water the tomatoes",
+            turn_id: "wp73-turn",
+          },
+        },
+      ];
+      (
+        window as Window & {
+          __BUZZ_E2E_SET_MANAGED_PERMISSIONS__?: (
+            permissions: unknown[],
+          ) => void;
+        }
+      ).__BUZZ_E2E_SET_MANAGED_PERMISSIONS__?.(approvals);
+      window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("managed-permission-pending", {
+        pendingId: "wp82-live-approval",
+      });
+    },
+    { kind, conversationId: CHANNEL_ID, residentPubkey: CLAUDE },
+  );
+  await settle(page);
+}
+
+async function wp82Still(page: Page, name: string) {
+  if (!WP82_STILLS) return;
+  mkdirSync(WP82_STILLS, { recursive: true });
+  await page.setViewportSize({ width: 1311, height: 995 });
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: `${WP82_STILLS}/${name}-1311.png`,
+    caret: "hide",
+  });
+}
+
+for (const kind of ["question", "approval"] as const) {
+  const words = kind === "question" ? WAITING_ANSWER : WAITING_OK;
+  test(`a live reply row with ${kind === "question" ? "a question" : "an approval"} open says “${words}”, its mark rests, and never says it can't reach the model`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await open(page, errors);
+    // The model is out of reach the whole time: without the card, 20 s of
+    // silence would say so on this row.
+    await setCheck(page, "unreachable");
+    const turn = await startTurn(page, "Plan the garden rota.");
+    await raiseCard(page, kind);
+    await expect(rowWord(page)).toHaveText(words);
+    await silence(turn, 25_000);
+    await expect(rowWord(page)).toHaveText(words);
+    await expect(statusLine(page)).toHaveCount(0);
+    expect(await timesShown(page, "reach")).toBe(0);
+    await expect(
+      responseRow(page).locator('[data-activity-waiting="you"]'),
+    ).toHaveCount(1);
+    expect(await markMoving(page)).toBe(false);
+    await wp82Still(page, `live-row-${kind}`);
+    expect(errors.filter((line) => line.startsWith("pageerror"))).toEqual([]);
+  });
+}
+
+test("without a native trace: the header word says it waits on you and its cells rest", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  await open(page, errors);
+  await setCheck(page, "unreachable");
+  const turn = await startTurn(page, "Answer without a trace.", {
+    trace: false,
+  });
+  await raiseCard(page, "question");
+  await expect(rowWord(page)).toHaveText(WAITING_ANSWER);
+  await silence(turn, 25_000);
+  await expect(rowWord(page)).toHaveText(WAITING_ANSWER);
+  await expect(statusLine(page)).toHaveCount(0);
+  expect(await timesShown(page, "reach")).toBe(0);
+  await expect(responseRow(page).getByTestId("thinking-cells")).toHaveAttribute(
+    "data-resting",
+    "true",
+  );
+  expect(await cellAnimations(page)).toEqual(["none", "none", "none"]);
+  expect(errors.filter((line) => line.startsWith("pageerror"))).toEqual([]);
+});

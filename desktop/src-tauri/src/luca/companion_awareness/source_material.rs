@@ -7,6 +7,7 @@ use crate::luca::companion_awareness::{
     catalog::{SelectedSourceClassV1, SelectedSourceSelectionV1},
     AwarenessGrantKeyV1, AwarenessMaterialFactsV1, AwarenessSourceKeyV1, AwarenessStoreError,
 };
+use crate::luca::managed_dispatch_store::LeaseRowWindow;
 use luca_protocol::{
     AwarenessMaterialStateV1, AwarenessObservationRefV1, CanonicalTimestamp, Hex64, OpaqueId,
 };
@@ -21,6 +22,8 @@ use std::{
 mod reply_lease;
 #[cfg(test)]
 pub(crate) use reply_lease::synthetic_reply_lease;
+#[cfg(test)]
+pub(crate) use reply_lease::synthetic_sweep;
 pub(crate) use reply_lease::NativeReplyLeaseV1;
 use reply_lease::ReplyLeaseInner;
 
@@ -399,14 +402,17 @@ impl RetainedSourceFactsV1 {
     /// The exact live dispatch may finish its admitted native snapshot after
     /// capture expiry/book eviction. Current exclusions and irreversible source
     /// invalidation still deny; non-native and retained semantics are unchanged.
+    /// The lease's time is `row`'s answer, read fresh for this admission
+    /// (WP-82).
     pub(crate) fn resolve_admitted_reply(
         &self,
         reference: &AwarenessObservationRefV1,
         retained: bool,
         lease: &NativeReplyLeaseV1,
+        row: LeaseRowWindow,
     ) -> AwarenessMaterialFactsV1 {
         if retained {
-            return if lease.retains(reference) && lease.current(&self.raw.now) {
+            return if lease.retains(reference) && lease.good_at(&self.raw.now, row) {
                 self.resolve(reference, true)
             } else {
                 unavailable()
@@ -414,14 +420,14 @@ impl RetainedSourceFactsV1 {
         }
         if !lease.contains(reference)
             || Instant::now() >= self.deadline
-            || !lease.current(&self.raw.now)
+            || !lease.good_at(&self.raw.now, row)
         {
             return unavailable();
         }
         let Some(binding) = lease.binding(reference) else {
             return self.resolve(reference, false);
         };
-        if !lease.allows(reference, &self.raw.now)
+        if !lease.allows(reference, &self.raw.now, row)
             || !self.raw.collecting.contains(&observation_key(reference))
         {
             return unavailable();

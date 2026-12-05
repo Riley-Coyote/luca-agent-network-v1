@@ -14,8 +14,25 @@ use crate::{
 
 /// Stable wire identifier for the managed local permission protocol.
 pub const MANAGED_PERMISSION_PROTOCOL: &str = "luca.managed.permission.v1";
-/// Hard desktop decision deadline. Expiry resolves to the ACP cancelled path.
-pub const MANAGED_PERMISSION_TIMEOUT_SECS: u64 = 120;
+/// Hard desktop decision deadline for one question or approval card: twelve
+/// hours. Long on purpose: the person may be away (asleep, out, the Mac
+/// closed) when a card is raised, and the card should still be there when
+/// they come back. The turn's own clocks are stopped while it waits (buzz-acp
+/// `person_wait`). Expiry resolves to the ACP cancelled path. It is one number
+/// for both sides, the desktop and the asking side, so they can never
+/// disagree; the asking side only adds
+/// [`MANAGED_PERMISSION_CLIENT_GRACE_SECS`] so the desktop's cancellation
+/// always arrives first.
+pub const MANAGED_PERMISSION_TIMEOUT_SECS: u64 = 12 * 60 * 60;
+/// How much longer the asking side waits than the desktop's deadline.
+pub const MANAGED_PERMISSION_CLIENT_GRACE_SECS: u64 = 5;
+/// Wire discriminator for the asking side withdrawing one of its own open
+/// requests on the private permission channel.
+pub const MANAGED_WITHDRAWAL_PROTOCOL: &str = "luca.managed.withdrawal.v1";
+/// The longest ACP request id a permission request may carry, and so the
+/// longest a withdrawal must accept: one bound for both, so every request the
+/// channel admits can be withdrawn.
+pub const MAX_ACP_REQUEST_ID_BYTES: usize = 512;
 
 /// Maximum bytes in an MCP server or tool identifier on a permission request.
 ///
@@ -212,7 +229,7 @@ impl ManagedPermissionRequestV1 {
     pub fn validate(&self) -> Result<(), ManagedPermissionError> {
         if self.protocol != MANAGED_PERMISSION_PROTOCOL
             || self.acp_request_id.is_empty()
-            || self.acp_request_id.len() > 512
+            || self.acp_request_id.len() > MAX_ACP_REQUEST_ID_BYTES
             || self.title.len() > 512
             || self
                 .tool_call_id
@@ -390,11 +407,107 @@ impl ManagedPermissionDecisionV1 {
     }
 }
 
+/// The asking side stopped waiting for one of its own open requests (a
+/// question or an approval) for a reason other than the person's answer: its
+/// turn ended, was replaced, or gave up. It names that request by the pair
+/// the request itself carried (turn id and ACP request id) and nothing else:
+/// no text, no reason, no time. The desktop honours it only for the request
+/// currently open on the same connection it arrived on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedRequestWithdrawalV1 {
+    /// Must equal [`MANAGED_WITHDRAWAL_PROTOCOL`].
+    pub protocol: String,
+    /// Turn id of the withdrawn request, exactly as the request carried it.
+    pub turn_id: OpaqueId,
+    /// Canonical ACP request id of the withdrawn request, exactly as the
+    /// request carried it.
+    pub acp_request_id: String,
+}
+
+impl ManagedRequestWithdrawalV1 {
+    /// Withdraw the request with these exact ids.
+    pub fn new(turn_id: OpaqueId, acp_request_id: String) -> Self {
+        Self {
+            protocol: MANAGED_WITHDRAWAL_PROTOCOL.into(),
+            turn_id,
+            acp_request_id,
+        }
+    }
+
+    /// Reject a frame that is not a bounded withdrawal.
+    pub fn validate(&self) -> Result<(), ManagedPermissionError> {
+        if self.protocol != MANAGED_WITHDRAWAL_PROTOCOL
+            || self.acp_request_id.is_empty()
+            || self.acp_request_id.len() > MAX_ACP_REQUEST_ID_BYTES
+            || self.acp_request_id.chars().any(char::is_control)
+        {
+            return Err(ManagedPermissionError::Protocol);
+        }
+        Ok(())
+    }
+
+    /// Whether this withdraws the request carrying exactly these ids.
+    pub fn withdraws(&self, turn_id: &OpaqueId, acp_request_id: &str) -> bool {
+        self.validate().is_ok() && self.turn_id == *turn_id && self.acp_request_id == acp_request_id
+    }
+}
+
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+
+    #[test]
+    fn withdrawal_names_only_one_exact_request() {
+        let turn = OpaqueId::parse("turn-1").unwrap();
+        let withdrawal = ManagedRequestWithdrawalV1::new(turn.clone(), "7".into());
+        assert!(withdrawal.withdraws(&turn, "7"));
+        assert!(!withdrawal.withdraws(&turn, "8"));
+        assert!(!withdrawal.withdraws(&OpaqueId::parse("turn-2").unwrap(), "7"));
+        let wire = serde_json::to_value(&withdrawal).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"protocol":MANAGED_WITHDRAWAL_PROTOCOL,"turn_id":"turn-1","acp_request_id":"7"})
+        );
+    }
+
+    #[test]
+    fn withdrawal_with_anything_more_or_malformed_is_refused() {
+        assert!(serde_json::from_value::<ManagedRequestWithdrawalV1>(serde_json::json!({
+            "protocol":MANAGED_WITHDRAWAL_PROTOCOL,"turn_id":"turn-1","acp_request_id":"7","reason":"x"
+        }))
+        .is_err());
+        let turn = OpaqueId::parse("turn-1").unwrap();
+        let mut wrong = ManagedRequestWithdrawalV1::new(turn.clone(), "7".into());
+        wrong.protocol = MANAGED_PERMISSION_PROTOCOL.into();
+        assert!(!wrong.withdraws(&turn, "7"));
+        let control = ManagedRequestWithdrawalV1::new(turn.clone(), "7\n".into());
+        assert!(!control.withdraws(&turn, "7\n"));
+    }
+
+    #[test]
+    fn every_request_id_a_request_may_carry_can_be_withdrawn_and_no_longer() {
+        let turn = OpaqueId::parse("turn-1").unwrap();
+        let longest = "7".repeat(MAX_ACP_REQUEST_ID_BYTES);
+        let mut request = super::tests::request();
+        request.acp_request_id = longest.clone();
+        assert!(request.validate().is_ok());
+        let withdrawal = ManagedRequestWithdrawalV1::new(turn.clone(), longest.clone());
+        assert!(withdrawal.withdraws(&turn, &longest));
+
+        let over = format!("{longest}7");
+        request.acp_request_id = over.clone();
+        assert!(request.validate().is_err());
+        let withdrawal = ManagedRequestWithdrawalV1::new(turn.clone(), over.clone());
+        assert!(!withdrawal.withdraws(&turn, &over));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn request() -> ManagedPermissionRequestV1 {
+    pub(super) fn request() -> ManagedPermissionRequestV1 {
         ManagedPermissionRequestV1 {
             protocol: MANAGED_PERMISSION_PROTOCOL.into(),
             resident_pubkey: Hex64::parse("11".repeat(32)).unwrap(),

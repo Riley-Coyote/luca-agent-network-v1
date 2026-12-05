@@ -580,18 +580,36 @@ impl ManagedMessagePublisher {
             )),
             ManagedTurnAwarenessLookupV1::Bound(receipt) => {
                 let guests = self.awareness_exchange_guests(request, now_unix_secs)?;
+                let reply_lease = reply_lease.ok_or_else(|| {
+                    publication_failure(
+                        request,
+                        "awareness_lease_missing",
+                        ManagedPublicationAuthorityError::Denied,
+                    )
+                })?;
+                // The lease's row window, read fresh for this admission: lock
+                // the dispatch store, read, let go, and only then admit, so
+                // the two stores are never held together (WP-82).
+                let row = {
+                    let store = self.dispatch_store.lock().map_err(|_| {
+                        publication_failure(
+                            request,
+                            "awareness_store_lock",
+                            ManagedPublicationAuthorityError::Unavailable,
+                        )
+                    })?;
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(now_unix_secs, |since| since.as_secs());
+                    store.lease_row_window(&reply_lease, now)
+                };
                 super::companion_awareness::conversation::admit_reply(
                     &scheduler.app.state::<crate::app_state::AppState>(),
                     &receipt,
                     &scheduler.binding_ref,
-                    &reply_lease.ok_or_else(|| {
-                        publication_failure(
-                            request,
-                            "awareness_lease_missing",
-                            ManagedPublicationAuthorityError::Denied,
-                        )
-                    })?,
+                    &reply_lease,
                     &guests,
+                    row,
                 )
                 .map_err(|error| {
                     publication_failure(request, "awareness_admission", match error {
