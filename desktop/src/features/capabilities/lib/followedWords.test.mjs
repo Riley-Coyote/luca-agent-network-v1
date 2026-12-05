@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  needsYouCount,
   NEEDS_YOU_TAGS,
   followedMessageWords,
   followedRank,
@@ -99,18 +100,24 @@ describe("followedMessageWords: a proven step beats the send", () => {
     ["permission", "Needs your OK"],
     ["other", "Needs you"],
   ])
-    it(`needs you, ${kind}, says ${tag} and asks`, () => {
+    it(`needs you, ${kind}, says ${tag}, where, and asks`, () => {
       const words = followedMessageWords(
         step("needs_you", { needsYouKind: kind }),
         NOW,
       );
-      assert.equal(words.tag, tag);
+      // Answering means going to the session's own app: the tag says where.
+      assert.equal(words.tag, `${tag} in Claude Code`);
+      assert.equal(words.shortTag, tag);
+      assert.equal(words.short, "Needs you");
       assert.equal(words.tone, "asks");
       assert.equal(words.needsYouKind, kind);
     });
 
   it("needs you with no kind says Needs you", () => {
-    assert.equal(followedMessageWords(step("needs_you"), NOW).tag, "Needs you");
+    assert.equal(
+      followedMessageWords(step("needs_you"), NOW).tag,
+      "Needs you in Claude Code",
+    );
   });
 
   it("the step wins even when the send itself failed", () => {
@@ -162,6 +169,27 @@ describe("followedMessageWords: a follow that ended", () => {
     assert.equal(words.tone, "calm");
   });
 
+  it("never re-words a send not sure to have arrived as Delivered", () => {
+    const unsure = followedMessageWords(
+      sent({
+        state: "interrupted",
+        nativeFollowEnded: "could_never_be_followed",
+      }),
+      NOW,
+    );
+    assert.equal(unsure.tag, "Not sure it arrived");
+    assert.equal(unsure.tone, "unsure");
+  });
+
+  it("never re-words a send that failed as Delivered", () => {
+    const failed = followedMessageWords(
+      sent({ state: "failed", nativeFollowEnded: "could_never_be_followed" }),
+      NOW,
+    );
+    assert.equal(failed.tag, "Not delivered");
+    assert.equal(failed.tone, "failed");
+  });
+
   it("stopped after a day keeps the last tag and is unsure", () => {
     const words = followedMessageWords(
       sent({
@@ -174,7 +202,8 @@ describe("followedMessageWords: a follow that ended", () => {
       }),
       NOW,
     );
-    assert.equal(words.tag, "Needs your OK · no news for a day");
+    assert.equal(words.tag, "Needs your OK in Claude Code · no news for a day");
+    assert.equal(words.short, "No news");
     assert.equal(words.tone, "unsure");
     assert.equal(words.alive, false);
   });
@@ -271,6 +300,14 @@ describe("sessionActivityWords", () => {
   });
 });
 
+describe("needsYouCount", () => {
+  it("one needs you; two or more need you", () => {
+    assert.equal(needsYouCount(1), "1 needs you");
+    assert.equal(needsYouCount(2), "2 need you");
+    assert.equal(needsYouCount(3), "3 need you");
+  });
+});
+
 describe("followedRank", () => {
   it("puts what wants the person first, then work, then the rest", () => {
     assert.equal(followedRank({ tone: "asks", alive: false }), 0);
@@ -312,7 +349,7 @@ describe("the forms under the app's own name", () => {
       NOW,
     );
     assert.equal(failed.tag, "Hit an error in Claude Code");
-    assert.equal(failed.short, "Hit an error");
+    assert.equal(failed.short, "Error");
     assert.equal(failed.shortTag, "Hit an error");
     const stopped = followedMessageWords(
       sent({ nativeProgress: { step: "interrupted", at: AT } }),
@@ -325,11 +362,66 @@ describe("the forms under the app's own name", () => {
     );
     assert.equal(finished.short, "Finished");
     assert.equal(finished.shortTag, "Finished · 2:14 pm");
+    assert.equal(finished.time, "2:14 pm");
     const own = runtimeTaskWords(
       sent({ state: "failed", controlOwner: "polyphonic" }),
       { now: NOW },
     );
-    assert.equal(own.short, "Hit an error");
+    assert.equal(own.short, "Error");
+    assert.equal(own.shortTag, "Hit an error");
+    // Work Polyphonic runs has its card right there: no "in {app}".
+    const asking = runtimeTaskWords(
+      sent({ controlOwner: "polyphonic", state: "active" }),
+      {
+        needsYou: "permission",
+        now: NOW,
+      },
+    );
+    assert.equal(asking.tag, "Needs your OK");
+    assert.equal(asking.short, "Needs you");
+  });
+
+  it("every short word is nine characters or fewer", () => {
+    const step = (name, extra = {}) =>
+      sent({ nativeProgress: { step: name, at: AT }, ...extra });
+    const steps = [
+      "picked_up",
+      "working",
+      "needs_you",
+      "finished",
+      "interrupted",
+      "failed",
+      "not_delivered",
+    ];
+    const all = [
+      ...steps.map((each) => followedMessageWords(step(each), NOW)),
+      ...["queued", "awaiting_native", "interrupted", "failed"].map((state) =>
+        followedMessageWords(sent({ state }), NOW),
+      ),
+      followedMessageWords(
+        sent({ nativeFollowEnded: "could_never_be_followed" }),
+        NOW,
+      ),
+      followedMessageWords(
+        step("working", { nativeFollowEnded: "stopped_after_a_day" }),
+        NOW,
+      ),
+      ...[
+        "queued",
+        "active",
+        "stopping",
+        "succeeded",
+        "stopped",
+        "interrupted",
+        "failed",
+      ].map((state) =>
+        runtimeTaskWords(sent({ state, controlOwner: "polyphonic" }), {
+          now: NOW,
+        }),
+      ),
+    ];
+    for (const words of all)
+      assert.ok(words.short.length <= 9, `${words.stage}: ${words.short}`);
   });
 });
 
@@ -385,6 +477,22 @@ describe("saysWordAtRest: the rail's rule", () => {
       );
     assert.equal(saysWordAtRest(finished(day(0)), NOW), true);
     assert.equal(saysWordAtRest(finished(day(-1)), NOW), false);
-    assert.equal(saysWordAtRest(followedMessageWords(sent(), NOW), NOW), false);
+    // A message still on its way is live news: Delivered says its word.
+    assert.equal(saysWordAtRest(followedMessageWords(sent(), NOW), NOW), true);
+    // A run that stopped yesterday rests on its time.
+    assert.equal(
+      saysWordAtRest(
+        runtimeTaskWords(
+          sent({
+            controlOwner: "polyphonic",
+            state: "stopped",
+            completedAt: new Date(day(-1)).toISOString(),
+          }),
+          { now: NOW },
+        ),
+        NOW,
+      ),
+      false,
+    );
   });
 });

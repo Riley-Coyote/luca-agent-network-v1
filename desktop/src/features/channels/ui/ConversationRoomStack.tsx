@@ -1,5 +1,6 @@
 import * as React from "react";
 import "@/shared/styles/globals/temporary-surfaces.css";
+import "./workColumns.css";
 
 import {
   ROOM_STACK_EDGE_FADE,
@@ -12,6 +13,8 @@ import {
   roomStackTooSmall,
   roomStackWhole,
 } from "./conversationAgentActivityShelf";
+import { useWorkColumns } from "./useWorkColumns";
+import { needsYouCount } from "@/features/capabilities/lib/followedWords";
 
 /** A form an ask opens under its row: a question's fields, a proposal's
  *  details (PlaceAskRow's panel). A permission's Details is not a form. */
@@ -157,6 +160,7 @@ export function ConversationRoomStack({
   const [workCount, setWorkCount] = React.useState(0);
   // Work rows whose session needs the person: they count with the asks.
   const [rowsNeeding, setRowsNeeding] = React.useState(0);
+  useWorkColumns(bodyRef, true);
   const [formOpen, setFormOpen] = React.useState(false);
 
   const tooSmall = reach
@@ -243,8 +247,12 @@ export function ConversationRoomStack({
       );
       setFormOpen(answering);
       if (body && body.offsetParent !== null) setWorkCount(workCountIn(body));
+      // A session in another app that needs the person. Luca's own task
+      // asks only through an OK or a question already counted above.
       setRowsNeeding(
-        body?.querySelectorAll('[data-handoff-tone="asks"]').length ?? 0,
+        body?.querySelectorAll(
+          '[data-handoff-tone="asks"]:not(.luca-runtime-task-item)',
+        ).length ?? 0,
       );
       edges();
     };
@@ -409,7 +417,7 @@ export function ConversationRoomStack({
               {firstTitle || "Needs you"}
             </span>
             <span className="luca-room-stack__fold-show">
-              {askCount + rowsNeeding} needs you
+              {needsYouCount(askCount + rowsNeeding)}
             </span>
           </button>
         ) : (

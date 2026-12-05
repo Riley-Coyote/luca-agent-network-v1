@@ -57,7 +57,12 @@ export function HarnessWorkLine({
       data-testid="harness-work-line"
       role="status"
     >
-      {words ? <FollowedTag form="shortTag" words={words} /> : null}
+      {/* A session in its own app says where answering it means going
+       * ("Needs your OK in Claude Code"); work Polyphonic runs has its card
+       * right here. */}
+      {words ? (
+        <FollowedTag form={native ? "tag" : "shortTag"} words={words} />
+      ) : null}
       {!native && canStopHarnessTask(task) ? (
         <button type="button" onClick={onStop} disabled={sending}>
           <Square size={10} aria-hidden />

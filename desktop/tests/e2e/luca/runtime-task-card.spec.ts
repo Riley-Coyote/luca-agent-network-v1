@@ -691,7 +691,7 @@ test("a new issue is visible once and a refresh cannot revive its dismissed revi
   await expect(row).toContainText("Not sure it arrived");
   await expect(notice).toHaveCount(0);
   await expect(
-    row.getByRole("button", { name: "Open in Codex" }),
+    row.getByRole("button", { name: /^Open\b.*\bin Codex$/ }),
   ).toBeVisible();
   await expect(row.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await row.getByRole("button", { name: "Dismiss Codex" }).click();
@@ -1270,10 +1270,13 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
     await expect(receipt).toBeVisible();
-    await expect(receipt).toContainText(
+    // The one mapping's words (WP-80), as every place says them.
+    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
       state === "awaiting_native"
-        ? "Queued in Codex — work is not complete"
-        : "Delivery uncertain in Codex",
+        ? "Delivered"
+        : state === "interrupted"
+          ? "Not sure it arrived"
+          : "Not delivered",
     );
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
@@ -1342,18 +1345,18 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     });
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
+    // The one mapping's words (WP-80); the engineering sentence is gone
+    // (decision 11).
     const label =
       state === "awaiting_native"
-        ? "Queued in Claude Code — work is not complete"
-        : "Delivery uncertain in Claude Code";
+        ? "Delivered"
+        : state === "interrupted"
+          ? "Not sure it arrived"
+          : "Not delivered";
     await expect(receipt).toBeVisible();
-    await expect(receipt).toContainText(label);
-    await expect(receipt).toContainText(
-      "Handle approvals and stopping in Claude Code.",
-    );
-    if (state !== "awaiting_native") {
-      await expect(receipt).toContainText("no automatic retry will run");
-    }
+    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(label);
+    await expect(receipt).not.toContainText("Handle approvals");
+    await expect(receipt).not.toContainText("not observing");
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
     await expect(receipt).not.toContainText("Resident summary");
@@ -1370,9 +1373,12 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     ]) {
       await expect(receipt.getByRole("button", { name })).toHaveCount(0);
     }
-    // The summary button is inert on a handoff: clicking it cannot fetch a
-    // result or dispatch manual synthesis under the initiating resident.
-    await receipt.getByText(native.summary, { exact: true }).click();
+    // The title button is inert on a handoff: clicking it cannot fetch a
+    // result or dispatch manual synthesis under the initiating resident. A
+    // hand-off's title is its session's name (WP-80, as its row's is).
+    await receipt
+      .getByText(native.targetLabel ?? native.summary, { exact: true })
+      .click();
     await expect(receipt).toContainText(label);
     await expect(receipt.locator("pre")).toHaveCount(0);
     const calls = await page.evaluate(
@@ -1715,7 +1721,7 @@ test("an accepted Stop merges its exact receipt even when the native event is mi
   const item = page.locator(".luca-runtime-task-item");
   await item.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(item).toHaveAttribute("data-activity-state", "stopping");
-  await expect(item).toContainText("Stopping task");
+  await expect(item.locator(".luca-followed-tag")).toHaveText("Stopping");
   const stoppedIds = await page.evaluate(() =>
     window.__RUNTIME_TASK_CARD_TEST__?.calls
       .filter((call) => call.command === "cancel_runtime_task")
@@ -1886,12 +1892,16 @@ test("a subscribed event survives an older list backfill and a stale update", as
     window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("luca://runtime-task", task);
   }, acknowledged);
   const receipt = page.getByTestId("runtime-task-result-receipt");
-  await expect(receipt).toContainText("Queued in Codex — work is not complete");
+  await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    "Delivered",
+  );
   await releaseLists(page);
   await page.evaluate((task) => {
     window.__BUZZ_E2E_EMIT_TAURI_EVENT__?.("luca://runtime-task", task);
   }, older);
-  await expect(receipt).toContainText("Queued in Codex — work is not complete");
+  await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    "Delivered",
+  );
 });
 
 test("a resolved proposal is not resurrected by an in-flight list", async ({

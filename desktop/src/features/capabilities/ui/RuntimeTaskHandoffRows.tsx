@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { RotateCcw, X } from "lucide-react";
 
 import { useCommunities } from "@/features/communities/useCommunities";
@@ -233,6 +234,7 @@ export function RuntimeTaskHandoffLine({
   row: HandoffRow;
 }) {
   const [opening, setOpening] = React.useState(false);
+  const navigate = useNavigate();
   return (
     <div className="luca-activity-shelf__handoff">
       <div
@@ -252,9 +254,26 @@ export function RuntimeTaskHandoffLine({
         <span className="luca-activity-item__state">
           {/* The mark names the app to the eye; a screen reader hears it. */}
           <span className="sr-only">{row.app}: </span>
-          <span className="luca-activity-item__label" title={row.label}>
+          {/* The name is the way in: the app's page here with this session
+           * open, by the address Home already uses (?task=). */}
+          <button
+            aria-label={`Go to ${name}`}
+            className="luca-activity-item__label luca-handoff-item__name"
+            data-testid={`handoff-name-${row.taskId}`}
+            onClick={() =>
+              void navigate({
+                to: "/apps/$appId",
+                params: {
+                  appId: row.runtimeFamily === "codex" ? "codex" : "claude",
+                },
+                search: { task: row.taskId },
+              })
+            }
+            title={row.label}
+            type="button"
+          >
             {row.shown}
-          </span>
+          </button>
           <FollowedTag
             className="luca-activity-item__label luca-handoff-item__word"
             words={row.words}

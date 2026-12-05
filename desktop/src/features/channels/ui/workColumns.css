@@ -1,0 +1,90 @@
+/* The stack's work rows as one grid (WP-80): Luca's own task and every
+ * hand-off share the columns name | elapsed | mark | tag | buttons. The rows
+ * live in different parts of the panel, so the shared widths are measured
+ * (useWorkColumns.ts) and written on the stack's body; until they are, each
+ * row lays itself out. Every tag's words start on one left edge, its mark
+ * (the dot) in its own narrow column before them, and every row's buttons
+ * end on the one right edge. */
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-handoff-item
+  > .luca-activity-item__state {
+  align-items: center;
+  column-gap: 10px;
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns:
+    minmax(0, 1fr) var(--work-elapsed, auto)
+    var(--work-tag, auto);
+  min-width: 0;
+  /* Each part clips its own words, so the name's focus ring shows whole. */
+  overflow: visible;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-handoff-item
+  > .luca-activity-item__state
+  > .luca-activity-item__label:not(.luca-handoff-item__word) {
+  grid-column: 1;
+  justify-self: start;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-handoff-item
+  > .luca-activity-item__state
+  > .luca-activity-item__elapsed {
+  grid-column: 2;
+  justify-self: end;
+  margin: 0;
+  padding: 0;
+}
+
+/* The tag: its mark in a 6px column, its words after it, on the edge every
+ * row's words share. */
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-handoff-item
+  > .luca-activity-item__state
+  > .luca-handoff-item__word {
+  column-gap: 6px;
+  display: grid;
+  grid-column: 3;
+  grid-template-columns: 6px auto;
+  justify-self: start;
+  margin: 0;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-handoff-item__word
+  > .luca-followed-tag__text {
+  grid-column: 2;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-handoff-item__actions {
+  width: var(--work-actions, auto);
+}
+
+/* The name of a session in another app: the way to its page here. */
+:root[data-luca-frame] .luca-room-stack .luca-handoff-item__name {
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-handoff-item__name:hover {
+  color: hsl(var(--mn-ink));
+}
+
+:root[data-luca-frame] .luca-room-stack .luca-handoff-item__name:focus-visible {
+  box-shadow: 0 0 0 1px hsl(var(--mn-focus));
+  outline: none;
+}

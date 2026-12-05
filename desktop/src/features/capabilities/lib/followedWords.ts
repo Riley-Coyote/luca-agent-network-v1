@@ -2,7 +2,8 @@ import type {
   RuntimeTaskProjection,
   RuntimeTaskState,
 } from "@/shared/api/tauriRuntimeTasks";
-import { harnessTimeLabel } from "@/features/harness-dashboard/model";
+import { runtimeTaskNativeHandoff } from "@/features/capabilities/lib/runtimeTaskPresentation";
+import { harnessTimeLabel } from "@/shared/lib/rowTimeLabel";
 
 /**
  * The words for where a session's work stands (WP-80): one mapping, read by
@@ -40,7 +41,10 @@ export type FollowedStage =
 
 export type FollowedWords = {
   stage: FollowedStage;
-  /** The whole tag: "Finished · 2:14 PM", "Needs your OK". */
+  /** The whole tag, for a place away from the session's own app (Luca's
+   *  conversation, the classic card): "Finished · 2:14 PM", and, for a
+   *  session in its own app, where answering it means going: "Needs your OK
+   *  in Claude Code". */
   tag: string;
   /** The tag without its time, for a place that already says when. */
   word: string;
@@ -50,13 +54,18 @@ export type FollowedWords = {
   alive: boolean;
   /** Set only on `needs_you`. */
   needsYouKind: NeedsYouKind | null;
-  /** The word for a place under the app's own name (the rail's rows under
-   *  an app, the app's page): no time, and no "in {app}", which the heading
-   *  already says. */
+  /** The one short word, nine characters or fewer, for a narrow place under
+   *  the app's own name (the rail's rows, the app page's list): no time, no
+   *  "in {app}", and every needs-you kind as "Needs you" (the page says
+   *  which). */
   short: string;
-  /** `short` with the ending's time, for a line under the app's name that
-   *  says when ("Finished · 2:14 pm", "Hit an error"). */
+  /** The tag without "in {app}", for a line under the app's name about work
+   *  Polyphonic runs there ("Finished · 2:14 pm", "Needs your OK", "Hit an
+   *  error"). */
   shortTag: string;
+  /** The ending's time as the tag says it ("2:14 pm"), else "": drawn in the
+   *  quieter ink after its word. */
+  time: string;
   /** When an ending happened (ms), else null. */
   endedAt: number | null;
 };
@@ -91,7 +100,13 @@ function words(
   extra: Partial<
     Pick<
       FollowedWords,
-      "alive" | "endedAt" | "needsYouKind" | "short" | "shortTag" | "tag"
+      | "alive"
+      | "endedAt"
+      | "needsYouKind"
+      | "short"
+      | "shortTag"
+      | "tag"
+      | "time"
     >
   > = {},
 ): FollowedWords {
@@ -103,7 +118,8 @@ function words(
     alive: extra.alive ?? false,
     needsYouKind: extra.needsYouKind ?? null,
     short: extra.short ?? word,
-    shortTag: extra.shortTag ?? extra.short ?? extra.tag ?? word,
+    shortTag: extra.shortTag ?? extra.tag ?? word,
+    time: extra.time ?? "",
     endedAt: extra.endedAt ?? null,
   };
 }
@@ -111,11 +127,21 @@ function words(
 /** An ending's time (ms), or null when it is not known. */
 const endedAtOf = (at: number) => (Number.isFinite(at) && at > 0 ? at : null);
 
-/** A session waiting on the person, by what it waits on. */
-export function needsYouWords(kind: NeedsYouKind | null | undefined) {
+/**
+ * A session waiting on the person, by what it waits on. `app` is where
+ * answering it means going (a session in its own app): the whole tag says
+ * so. Work Polyphonic runs has its card right there, and passes none.
+ */
+export function needsYouWords(
+  kind: NeedsYouKind | null | undefined,
+  app: string | null = null,
+) {
   const known: NeedsYouKind = kind ?? "other";
-  return words("needs_you", NEEDS_YOU_TAGS[known], "asks", {
+  const said = NEEDS_YOU_TAGS[known];
+  return words("needs_you", app ? `${said} in ${app}` : said, "asks", {
     needsYouKind: known,
+    short: "Needs you",
+    shortTag: said,
   });
 }
 
@@ -129,6 +155,7 @@ export function finishedWords(at: number, now = new Date()): FollowedWords {
   const time = followedTimeLabel(at, now);
   return words("finished", "Finished", "done", {
     tag: time ? `Finished · ${time}` : "Finished",
+    time,
     endedAt: endedAtOf(at),
   });
 }
@@ -139,14 +166,27 @@ const DELIVERY_BY_STATE: Partial<
 > = {
   queued: () => words("sending", "Sending…", "calm"),
   awaiting_native: () => words("delivered", "Delivered", "calm"),
-  interrupted: () => words("not_confirmed", "Not sure it arrived", "unsure"),
-  failed: () => words("not_delivered", "Not delivered", "failed"),
+  interrupted: () =>
+    words("not_confirmed", "Not sure it arrived", "unsure", {
+      short: "Not sure",
+    }),
+  failed: () =>
+    words("not_delivered", "Not delivered", "failed", { short: "Not sent" }),
 };
 
 type FollowedTask = Pick<
   RuntimeTaskProjection,
   "state" | "runtimeFamily" | "nativeProgress" | "nativeFollowEnded"
 >;
+
+/** The session's app hit an error. */
+function errorWords(app: string, endedAt: number | null): FollowedWords {
+  return words("failed", `Hit an error in ${app}`, "failed", {
+    short: "Error",
+    shortTag: "Hit an error",
+    endedAt,
+  });
+}
 
 /** The step a session's own app proved, in words. */
 function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
@@ -159,21 +199,20 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
     case "working":
       return workingWords();
     case "needs_you":
-      return needsYouWords(progress.needsYouKind);
+      return needsYouWords(progress.needsYouKind, app);
     case "finished":
       return finishedWords(progress.at, now);
     case "interrupted":
       return words("interrupted", `Stopped in ${app}`, "unsure", {
         short: "Stopped",
+        shortTag: "Stopped",
         endedAt: endedAtOf(progress.at),
       });
     case "failed":
-      return words("failed", `Hit an error in ${app}`, "failed", {
-        short: "Hit an error",
-        endedAt: endedAtOf(progress.at),
-      });
+      return errorWords(app, endedAtOf(progress.at));
     case "not_delivered":
       return words("not_delivered", "Not delivered", "failed", {
+        short: "Not sent",
         endedAt: endedAtOf(progress.at),
       });
   }
@@ -201,31 +240,52 @@ export function followedMessageWords(
   const step = stepWords(task, now);
   const base = step ?? DELIVERY_BY_STATE[task.state]?.() ?? null;
   if (!base) return null;
-  if (!step && task.nativeFollowEnded === "could_never_be_followed")
+  // Only a send proven delivered is re-worded: an unsure or failed send
+  // keeps its own words whatever the follower says after.
+  if (
+    !step &&
+    base.stage === "delivered" &&
+    task.nativeFollowEnded === "could_never_be_followed"
+  )
     return words("delivered", "Delivered", "calm", {
       tag: "Delivered · can't follow it from here",
-      short: "Delivered · can't follow it from here",
     });
   if (task.nativeFollowEnded === "stopped_after_a_day" && !isEnding(base.stage))
     return {
       ...base,
       tag: `${base.tag} · no news for a day`,
       word: `${base.word} · no news for a day`,
-      short: `${base.short} · no news for a day`,
-      shortTag: `${base.short} · no news for a day`,
+      short: "No news",
+      shortTag: `${base.shortTag} · no news for a day`,
       tone: "unsure",
       alive: false,
     };
   return base;
 }
 
-/** A message handed to another app's session, as opposed to Polyphonic's own
- *  run. The same test the rest of the app uses (`runtimeTaskNativeHandoff`). */
-export function isFollowedMessage(
-  task: Pick<RuntimeTaskProjection, "state" | "controlOwner">,
-): boolean {
-  return task.controlOwner === "native_app" || task.state === "awaiting_native";
+/** A followed message's stages while it is still under way. */
+const FOLLOWED_UNDER_WAY: ReadonlySet<FollowedStage> = new Set([
+  "sending",
+  "delivered",
+  "picked_up",
+  "working",
+  "needs_you",
+]);
+
+/**
+ * A followed message still under way: from the moment it is sent until it
+ * ends or stops being followed (Sending…, Delivered, Picked up, Working,
+ * Needs you). The rail keeps it under its app for exactly that long.
+ */
+export function followedUnderWay(task: FollowedTask): boolean {
+  if (task.nativeFollowEnded) return false;
+  const words = followedMessageWords(task);
+  return Boolean(words && FOLLOWED_UNDER_WAY.has(words.stage));
 }
+
+/** A message handed to another app's session, as opposed to Polyphonic's own
+ *  run: the one test the rest of the app uses, under this file's name. */
+export const isFollowedMessage = runtimeTaskNativeHandoff;
 
 /**
  * Any runtime task in words, wherever it shows. A followed message reads
@@ -260,13 +320,11 @@ export function runtimeTaskWords(
       return words("stopped", "Stopped", "unsure", { endedAt: ended });
     case "interrupted":
       return words("interrupted", "Stopped when the app closed", "unsure", {
+        short: "Stopped",
         endedAt: ended,
       });
     case "failed":
-      return words("failed", `Hit an error in ${app}`, "failed", {
-        short: "Hit an error",
-        endedAt: ended,
-      });
+      return errorWords(app, ended);
     case "awaiting_native":
       return null;
   }
@@ -286,17 +344,24 @@ export function sessionActivityWords(
   return null;
 }
 
+/** A message on its way that has not ended: its word is live news. */
+const UNDER_WAY: ReadonlySet<FollowedStage> = new Set([
+  "sending",
+  "delivered",
+  "picked_up",
+]);
+
 /**
  * Whether a row that rests on its time (the rail's rows under an app) says
- * its word instead: a live state always does (Starting…, Sending…, Working,
- * a needs-you tag); an ending only on the day it happened; anything else
- * rests on its time.
+ * its word instead: a live state always does (Starting…, Sending…,
+ * Delivered, Picked up, Working, a needs-you tag); an ending only on the day
+ * it happened; anything else rests on its time.
  */
 export function saysWordAtRest(
   words: Pick<FollowedWords, "alive" | "endedAt" | "stage" | "tone">,
   now = new Date(),
 ): boolean {
-  if (words.alive || words.tone === "asks" || words.stage === "sending")
+  if (words.alive || words.tone === "asks" || UNDER_WAY.has(words.stage))
     return true;
   if (words.endedAt === null) return false;
   const day = new Date(words.endedAt);
@@ -305,6 +370,12 @@ export function saysWordAtRest(
     day.getMonth() === now.getMonth() &&
     day.getDate() === now.getDate()
   );
+}
+
+/** How many things need the person, as one line says it: "1 needs you",
+ *  "3 need you". The one place that sentence is built. */
+export function needsYouCount(count: number): string {
+  return count === 1 ? "1 needs you" : `${count} need you`;
 }
 
 /** The order a stack sorts its rows in: what wants the person, then what is

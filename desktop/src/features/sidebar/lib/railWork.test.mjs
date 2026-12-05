@@ -42,12 +42,63 @@ test("runtime rail settles only acknowledged returns or native sends, not worker
       true,
     );
   }
-  for (const state of ["awaiting_native", "succeeded"]) {
-    assert.equal(
-      runtimeTaskRailVisible({ state, controlOwner: "native_app" }, false),
+  // A message delivered into another app's session stays under the app
+  // while it is followed (WP-80); a finished run is not a hand-off.
+  assert.equal(
+    runtimeTaskRailVisible(
+      { state: "awaiting_native", controlOwner: "native_app" },
       false,
+    ),
+    true,
+  );
+  assert.equal(
+    runtimeTaskRailVisible(
+      { state: "succeeded", controlOwner: "native_app" },
+      false,
+    ),
+    false,
+  );
+});
+
+test("a followed message stays in the rail until it ends or stops being followed", () => {
+  const followed = (extra) => ({
+    state: "awaiting_native",
+    controlOwner: "native_app",
+    ...extra,
+  });
+  for (const step of ["picked_up", "working", "needs_you"])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({ nativeProgress: { step, at: 1 } }),
+        false,
+      ),
+      true,
+      step,
     );
-  }
+  for (const step of ["finished", "failed", "interrupted", "not_delivered"])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({ nativeProgress: { step, at: 1 } }),
+        false,
+      ),
+      false,
+      step,
+    );
+  for (const nativeFollowEnded of [
+    "stopped_after_a_day",
+    "could_never_be_followed",
+  ])
+    assert.equal(
+      runtimeTaskRailVisible(
+        followed({
+          nativeFollowEnded,
+          nativeProgress: { step: "working", at: 1 },
+        }),
+        false,
+      ),
+      false,
+      nativeFollowEnded,
+    );
 });
 
 test("runtime rail follows the exact current issue, not a perpetual failure badge", () => {

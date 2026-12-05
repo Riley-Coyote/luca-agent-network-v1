@@ -345,6 +345,64 @@ function railTag(page: Page, taskId: string) {
   return page.getByTestId(`rail-side-tag-task:${taskId}`);
 }
 
+/** Where each work row's parts sit in the stack: the tag's words, its mark,
+ *  the buttons' right edge. One grid means one x for each. */
+async function stackEdges(page: Page) {
+  return page
+    .locator('[data-testid^="handoff-row-"], [data-testid^="own-task-row-"]')
+    .evaluateAll((rows) =>
+      rows.map((row) => {
+        const tag = row.querySelector(".luca-handoff-item__word");
+        const text = tag?.querySelector(".luca-followed-tag__text");
+        const actions = row.querySelector(".luca-handoff-item__actions");
+        const mark = tag ? getComputedStyle(tag, "::before").content : "none";
+        return {
+          id: row.getAttribute("data-testid"),
+          tag: tag
+            ? Math.round(tag.getBoundingClientRect().left * 10) / 10
+            : null,
+          text: text
+            ? Math.round(text.getBoundingClientRect().left * 10) / 10
+            : null,
+          marked: mark !== "none" && mark !== "normal",
+          actionsRight: actions
+            ? Math.round(actions.getBoundingClientRect().right * 10) / 10
+            : null,
+        };
+      }),
+    );
+}
+
+/** Every work row's name and tag size, against the root size: the name at
+ *  text-base, the tag at text-xs, in each place a row is drawn. */
+async function rowType(page: Page) {
+  return page
+    .locator('[data-testid^="handoff-row-"], [data-testid^="own-task-row-"]')
+    .evaluateAll((rows) => {
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const size = (element: Element | null) =>
+        element
+          ? Number.parseFloat(getComputedStyle(element).fontSize) / rem
+          : null;
+      return rows.map((row) => ({
+        id: row.getAttribute("data-testid"),
+        name: size(
+          row.querySelector(
+            ".luca-activity-item__label:not(.luca-followed-tag)",
+          ),
+        ),
+        tag: size(row.querySelector(".luca-followed-tag")),
+      }));
+    });
+}
+
+const spread = (values: (number | null)[]) => {
+  const known = values.filter((value): value is number => value !== null);
+  return Math.max(...known) - Math.min(...known);
+};
+
 async function shot(page: Page, name: string) {
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement)
@@ -382,13 +440,33 @@ for (const scheme of ["dark", "light"] as const) {
     const workspace = await openApp(page);
     await listRow(page, "Release notes").click();
     const line = workspace.getByTestId("harness-work-line");
-    await expect(line).toHaveText("Needs your OK");
-    await expect(railTag(page, ASK)).toHaveText("Needs your OK");
+    // Answering means going to Claude Code: the foot line says where.
+    await expect(line).toHaveText("Needs your OK in Claude Code");
+    // The rail's one short word.
+    await expect(railTag(page, ASK)).toHaveText("Needs you");
+    const railRoom: Record<string, unknown> = {};
     for (const [size, label] of [
       [WIDE, "1311"],
       [NARROW, "900"],
     ] as const) {
       await page.setViewportSize(size);
+      // The name keeps at least half its row.
+      const room = await page
+        .getByTestId(`rail-side-task:${ASK}`)
+        .evaluate((row) => {
+          const title = row.querySelector(".luca-rail-session-title");
+          const style = getComputedStyle(row);
+          const inner =
+            row.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight);
+          return {
+            title: title?.getBoundingClientRect().width ?? 0,
+            inner,
+          };
+        });
+      railRoom[label] = room;
+      expect(room.title).toBeGreaterThanOrEqual(room.inner / 2 - 0.5);
       shots[`app-${label}`] = await shot(
         page,
         `P1-app-page-needs-ok-${label}-${scheme}`,
@@ -411,17 +489,67 @@ for (const scheme of ["dark", "light"] as const) {
       `handoff-row-${DONE}`,
       `handoff-row-${CODEX}`,
     ]);
+    const edges: Record<string, unknown> = {};
     for (const [size, label] of [
       [WIDE, "1311"],
       [NARROW, "900"],
     ] as const) {
       await page.setViewportSize(size);
+      // One grid: every tag's words on one left edge, the marks in their
+      // own column, the buttons ending on one right edge.
+      await expect
+        .poll(async () => spread((await stackEdges(page)).map((e) => e.text)))
+        .toBeLessThanOrEqual(1);
+      const each = await stackEdges(page);
+      edges[label] = each;
+      expect(spread(each.map((e) => e.tag))).toBeLessThanOrEqual(1);
+      expect(spread(each.map((e) => e.actionsRight))).toBeLessThanOrEqual(1);
+      for (const row of await rowType(page))
+        expect(row, String(row.id)).toMatchObject({ name: 1, tag: 0.75 });
       shots[`chat-${label}`] = await shot(
         page,
         `P2-luca-sorted-stack-${label}-${scheme}`,
       );
     }
-    record(`first-pictures-${scheme}`, { order, shots });
+    // Needs-you says where answering means going.
+    await expect(
+      page.getByTestId(`handoff-row-${ASK}`).locator(".luca-followed-tag"),
+    ).toHaveText("Needs your OK in Claude Code");
+    // Tones: only an ask is at weight 500; an ending is regular, its time
+    // in the quieter ink.
+    const tones = await page.evaluate(
+      ([ask, done]) => {
+        const tag = (id: string) =>
+          document.querySelector(
+            `[data-testid="handoff-row-${id}"] .luca-followed-tag`,
+          );
+        const askTag = tag(ask);
+        const doneTag = tag(done);
+        const time = doneTag?.querySelector(".luca-followed-tag__time");
+        return {
+          askWeight: askTag ? getComputedStyle(askTag).fontWeight : null,
+          doneWeight: doneTag ? getComputedStyle(doneTag).fontWeight : null,
+          doneColor: doneTag ? getComputedStyle(doneTag).color : null,
+          timeColor: time ? getComputedStyle(time).color : null,
+        };
+      },
+      [ASK, DONE],
+    );
+    expect(tones.askWeight).toBe("500");
+    expect(tones.doneWeight).toBe("400");
+    expect(tones.timeColor).not.toBeNull();
+    expect(tones.timeColor).not.toBe(tones.doneColor);
+    // Never the bare app name beside the app's mark.
+    const codexName = page.getByTestId(`handoff-name-${CODEX}`);
+    await expect(codexName).not.toHaveText("Codex");
+    record(`first-pictures-${scheme}`, {
+      order,
+      shots,
+      edges,
+      railRoom,
+      tones,
+      codexName: await codexName.innerText(),
+    });
   });
 }
 
@@ -433,7 +561,7 @@ test("every row state says the mapping's tag, with its tone", async ({
   const tag = (taskId: string) =>
     page.getByTestId(`handoff-row-${taskId}`).locator(".luca-followed-tag");
   const seen: Record<string, { text: string; tone: string | null }> = {};
-  const states: [string, Partial<Task>, string, string][] = [
+  const states: [string, Partial<Task>, string | RegExp, string][] = [
     [
       "sending",
       { state: "queued", nativeProgress: undefined },
@@ -467,7 +595,7 @@ test("every row state says the mapping's tag, with its tone", async ({
           at: Date.now(),
         },
       },
-      "Has a question",
+      "Has a question in Claude Code",
       "asks",
     ],
     [
@@ -479,7 +607,7 @@ test("every row state says the mapping's tag, with its tone", async ({
           at: Date.now(),
         },
       },
-      "Needs your OK",
+      "Needs your OK in Claude Code",
       "asks",
     ],
     [
@@ -491,7 +619,7 @@ test("every row state says the mapping's tag, with its tone", async ({
           at: Date.now(),
         },
       },
-      "Needs you",
+      "Needs you in Claude Code",
       "asks",
     ],
     [
@@ -505,6 +633,12 @@ test("every row state says the mapping's tag, with its tone", async ({
       { nativeProgress: { step: "failed", at: Date.now() } },
       "Hit an error in Claude Code",
       "failed",
+    ],
+    [
+      "finished",
+      { nativeProgress: { step: "finished", at: Date.now() } },
+      /^Finished · \d{1,2}:\d{2} (am|pm)$/,
+      "done",
     ],
     [
       "no-news",
@@ -551,17 +685,6 @@ test("every row state says the mapping's tag, with its tone", async ({
     };
     await shot(page, `R-row-${name}`);
   }
-  await change(page, WORKING, {
-    state: "awaiting_native",
-    nativeFollowEnded: undefined,
-    nativeProgress: { step: "finished", at: Date.now() },
-  });
-  await expect(tag(WORKING)).toHaveText(/^Finished · \d{1,2}:\d{2} (am|pm)$/);
-  await expect(tag(WORKING)).toHaveAttribute("data-tone", "done");
-  seen.finished = {
-    text: (await tag(WORKING).innerText()).trim(),
-    tone: "done",
-  };
   // Claude Code has no proven way to bring a session forward: no Open.
   await expect(
     page.getByTestId(`handoff-row-${ASK}`).getByRole("button", {
@@ -571,7 +694,7 @@ test("every row state says the mapping's tag, with its tone", async ({
   await expect(
     page
       .getByTestId(`handoff-row-${CODEX}`)
-      .getByRole("button", { name: /^Open in Codex/ }),
+      .getByRole("button", { name: /^Open\b.*\bin Codex$/ }),
   ).toHaveCount(1);
   record("row-states", seen);
 });
@@ -594,7 +717,7 @@ test("agreement: needs you, in the same words everywhere at once; needs-you wins
   // every place with room for one word (the N2 picture's fault).
   await expect(railTag(page, OWN)).toHaveText("Working");
   await approvals(page, [chat]);
-  await expect(railTag(page, OWN)).toHaveText("Needs your OK");
+  await expect(railTag(page, OWN)).toHaveText("Needs you");
   const ownRow = listRow(page, OWN_TITLE);
   await ownRow.click();
   await expect(foot).toHaveText(/^Needs your OK/);
@@ -615,22 +738,46 @@ test("agreement: needs you, in the same words everywhere at once; needs-you wins
       .locator(".luca-followed-tag")
       .innerText(),
   };
+  // Every place says the same state in the same tone; each in the form its
+  // place takes (the mapping's): the rail and the list the one short word,
+  // the foot line and the stack where answering means going.
+  const stages = await page
+    .locator(
+      `[data-testid="handoff-row-${ASK}"] .luca-followed-tag, [data-testid="own-task-row-${OWN}"] .luca-followed-tag`,
+    )
+    .evaluateAll((tags) =>
+      tags.map((tag) => [
+        tag.getAttribute("data-followed-stage"),
+        tag.getAttribute("data-tone"),
+      ]),
+    );
   const chatOld = await oldWordsShown(page);
-  record("agreement-needs-you", { said, own, conversation, appOld, chatOld });
+  record("agreement-needs-you", {
+    said,
+    own,
+    conversation,
+    stages,
+    appOld,
+    chatOld,
+  });
   expect(said).toEqual({
-    rail: "Needs your OK",
-    list: "Needs your OK",
-    foot: "Needs your OK",
+    rail: "Needs you",
+    list: "Needs you",
+    foot: "Needs your OK in Claude Code",
   });
   expect(own).toEqual({
-    rail: "Needs your OK",
-    list: "Needs your OK",
+    rail: "Needs you",
+    list: "Needs you",
     foot: "Needs your OK",
   });
   expect(conversation).toEqual({
-    followed: "Needs your OK",
+    followed: "Needs your OK in Claude Code",
     own: "Needs your OK",
   });
+  expect(stages).toEqual([
+    ["needs_you", "asks"],
+    ["needs_you", "asks"],
+  ]);
   expect(appOld).toEqual([]);
   expect(chatOld).toEqual([]);
 });
@@ -722,17 +869,29 @@ test("one notification when a followed session starts needing you, and its click
   await change(page, WORKING, {});
   await page.waitForTimeout(1_000);
   expect(await shown()).toHaveLength(1);
-  // A need that is over before the window saw it never notifies.
-  await change(page, DONE, {
-    nativeProgress: {
-      step: "needs_you",
-      needsYouKind: "question",
-      at: Date.now(),
-    },
-  });
-  await change(page, DONE, {
-    nativeProgress: { step: "finished", at: Date.now() },
-  });
+  // A need that is over before the window drew it never notifies: both
+  // reports arrive in one turn, so the window never sees it needing you.
+  await page.evaluate((taskId) => {
+    const fixture = window.__BUZZ_E2E_HARNESS_DASHBOARD__;
+    const task = fixture?.tasks.find((each) => each.taskId === taskId);
+    if (!task) throw new Error(`No task ${taskId}.`);
+    const emit = (
+      window as unknown as {
+        __BUZZ_E2E_EMIT_TAURI_EVENT__?: (n: string, p: unknown) => void;
+      }
+    ).__BUZZ_E2E_EMIT_TAURI_EVENT__;
+    const at = Date.now();
+    emit?.("luca://runtime-task", {
+      ...task,
+      nativeProgress: { step: "needs_you", needsYouKind: "question", at },
+      updatedAt: new Date(at).toISOString(),
+    });
+    Object.assign(task, {
+      nativeProgress: { step: "finished", at: at + 1 },
+      updatedAt: new Date(at + 1).toISOString(),
+    });
+    emit?.("luca://runtime-task", { ...task });
+  }, DONE);
   await page.waitForTimeout(1_500);
   const final = await shown();
   // Its click opens Luca's chat with the row in view.
@@ -752,16 +911,42 @@ test("one notification when a followed session starts needing you, and its click
   expect(final).toHaveLength(1);
 });
 
+test("a row's name opens its session's page here, by keyboard", async ({
+  page,
+}) => {
+  const chat = await boot(page, "dark");
+  await openChat(page, chat);
+  const name = page.getByTestId(`handoff-name-${ASK}`);
+  await expect(name).toHaveText("Release notes");
+  await name.focus();
+  await page.keyboard.press("Enter");
+  // The Claude Code page, with that session open (the page may then write
+  // its own selection into the address).
+  await expect(page).toHaveURL(/#\/apps\/claude\?/);
+  const workspace = page.getByTestId("harness-workspace");
+  await expect(workspace).toBeVisible();
+  await expect(
+    workspace.getByTestId("harness-work-line").locator(".luca-followed-tag"),
+  ).toHaveText("Needs your OK in Claude Code");
+  record("name-opens-page", { url: page.url() });
+  await shot(page, "N-name-opens-session-page-1311-dark");
+});
+
 test("the folded stack counts what needs you", async ({ page }) => {
   const chat = await boot(page, "dark");
   await approvals(page, [chat]);
   await openChat(page, chat);
   await expect(page.getByTestId("room-stack-hide")).toBeVisible();
+  // Luca's own task asks through that same OK: one thing, counted once.
+  await expect(page.getByTestId(`own-task-row-${OWN}`)).toHaveAttribute(
+    "data-handoff-tone",
+    "asks",
+  );
   await page.getByTestId("room-stack-hide").click();
   const fold = page.getByTestId("pending-held");
   // The OK waiting in the chat and the session that needs an OK.
   await expect(fold.locator(".luca-room-stack__fold-show")).toHaveText(
-    "2 needs you",
+    "2 need you",
   );
   record("folded", { text: await fold.innerText() });
   await shot(page, "F-folded-count-1311-dark");
@@ -779,6 +964,10 @@ test("the classic layout: the same words, no engineering sentence", async ({
   await expect(card).not.toContainText("Handle approvals");
   const own = page.getByTestId(`own-task-row-${OWN}`);
   await expect(own.locator(".luca-followed-tag")).toHaveText("Working");
+  // The classic row keeps the same type: the name at text-base, the tag at
+  // text-xs.
+  for (const row of await rowType(page))
+    expect(row, String(row.id)).toMatchObject({ name: 1, tag: 0.75 });
   record("classic", {
     card: await card.innerText(),
     own: await own.innerText(),

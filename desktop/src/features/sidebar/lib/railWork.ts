@@ -13,7 +13,7 @@ import type { RailSideRow } from "./railHomes";
 import type { AgentInboxPage } from "@/shared/api/agentInbox";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { runtimeTaskNativeHandoff } from "@/features/capabilities/lib/runtimeTaskPresentation";
-import { followedMessageWords } from "@/features/capabilities/lib/followedWords";
+import { followedUnderWay } from "@/features/capabilities/lib/followedWords";
 
 /** Presentation only: a saved result is not delivered until acknowledged. */
 export function runtimeTaskRailVisible(
@@ -23,12 +23,10 @@ export function runtimeTaskRailVisible(
   if (task.state === "failed" || task.state === "interrupted")
     return currentIssue;
   if (["queued", "active", "stopping"].includes(task.state)) return true;
-  // A followed message shows under its app while its session works or needs
-  // you (WP-80); the conversation's row keeps its ending.
-  if (runtimeTaskNativeHandoff(task)) {
-    const words = followedMessageWords(task);
-    return Boolean(words && (words.tone === "asks" || words.alive));
-  }
+  // A followed message stays under its app from the moment it is sent until
+  // it ends or stops being followed (WP-80): Delivered, Picked up, Working,
+  // Needs you. Then it leaves; the conversation's row keeps the ending.
+  if (runtimeTaskNativeHandoff(task)) return followedUnderWay(task);
   if (task.state !== "succeeded") return false;
   if (["published", "cancelled"].includes(task.deliveryState ?? ""))
     return false;

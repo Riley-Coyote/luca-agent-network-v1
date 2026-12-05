@@ -209,7 +209,9 @@ export function taskSide(task: RuntimeTaskProjection): TaskSide {
     id: task.taskId,
     conversationId: task.conversationId,
     at: ms(task.completedAt) || ms(task.updatedAt) || ms(task.startedAt),
-    // A followed message is live while its session works or needs you.
+    // A followed message is live only while its session is proven to work
+    // or need you; the rail keeps it reachable while under way regardless
+    // (activeRuntimeRailRows).
     live: followed
       ? Boolean(words && (words.tone === "asks" || words.alive))
       : word === "working",

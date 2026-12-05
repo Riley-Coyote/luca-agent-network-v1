@@ -441,7 +441,8 @@ for (const [width, height] of [
       // Approved temporary surfaces: the waiting lip names the actual ask,
       // instead of making the owner reopen it just to remember the question.
       expect(folded?.label).toContain(PERMISSION.request.title);
-      expect(folded?.label).toContain("Waiting · 3");
+      // WP-80 decision 2: the fold counts what needs you.
+      expect(folded?.label).toContain("3 need you");
       // Three asks: the heading carries their count.
       expect(shown?.labels.map((each) => each.toLowerCase())).toEqual([
         "needs you · 3",
@@ -537,7 +538,9 @@ test("running work and its details lie in the stack", async ({ page }) => {
   await settle(page, 1440);
   const item = page.locator(".luca-room-stack .luca-runtime-task-item");
   await expect(item).toBeVisible({ timeout: 20_000 });
-  await item.locator(".luca-activity-item__resident").click();
+  // Luca's own task is drawn as the hand-off line (WP-80): its name opens
+  // its details.
+  await item.locator(".luca-runtime-task-item__open").click();
   const tray = page.getByTestId("conversation-work-tray-expanded");
   await expect(tray).toBeVisible();
   await page.mouse.move(1430, 10);
@@ -590,7 +593,10 @@ test("work under asks ends on the asks' line, its marks on one line, its heading
   await settle(page, 1311);
   const stack = page.getByTestId("room-stack");
   await expect(stack.locator(".luca-runtime-task-item")).toHaveCount(1);
-  await expect(stack.locator(".luca-handoff-item")).toHaveCount(1);
+  // Luca's own row is drawn as a hand-off line too (WP-80); one hand-off.
+  await expect(
+    stack.locator(".luca-handoff-item:not(.luca-runtime-task-item)"),
+  ).toHaveCount(1);
   const edges = await stack.evaluate((element) => {
     const right = (el: Element | null | undefined) =>
       el ? el.getBoundingClientRect().right : null;

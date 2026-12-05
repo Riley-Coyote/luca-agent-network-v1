@@ -18,7 +18,7 @@ import {
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
 import { followedMessageWords } from "../lib/followedWords";
-import { handoffSessionName } from "../lib/runtimeTaskHandoff";
+import { handoffShownName } from "../lib/runtimeTaskHandoff";
 import { FollowedTag } from "./FollowedTag";
 import {
   runtimeTaskNativeHandoff,
@@ -126,8 +126,7 @@ export function RuntimeTaskResultReceipt({
   const nativeHandoff = runtimeTaskNativeHandoff(task);
   const followed = nativeHandoff ? followedMessageWords(task) : null;
   // A hand-off leads with the session's real name, as its row does.
-  const title =
-    (nativeHandoff && handoffSessionName(task.targetLabel)) || task.summary;
+  const title = (nativeHandoff && handoffShownName(task)) || task.summary;
   const canReview = !nativeHandoff && task.state === "succeeded";
   const deliveryLabel = runtimeTaskDeliveryLabel(task);
   const summaryRetry = runtimeTaskSummaryRetry(task);

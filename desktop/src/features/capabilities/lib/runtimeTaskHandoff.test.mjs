@@ -90,7 +90,7 @@ describe("the hand-off row table", () => {
     assert.equal(step("working")?.alive, true);
     assert.equal(
       step("needs_you", { needsYouKind: "permission" })?.word,
-      "Needs your OK",
+      "Needs your OK in Claude Code",
     );
     assert.equal(
       step("needs_you", { needsYouKind: "permission" })?.tone,
@@ -147,14 +147,14 @@ describe("the hand-off row table", () => {
     assert.equal(handoffSessionName("  "), null);
     assert.equal(handoffSessionName(null), null);
     assert.equal(handoffSessionName("Release notes"), "Release notes");
-    assert.equal(handoffRow(task())?.label, "Claude Code");
+    assert.equal(handoffRow(task())?.label, "Claude Code · exact-project");
     assert.equal(
       handoffRow(task({ targetLabel: "Release notes" }))?.label,
       "Claude Code · Release notes",
     );
     assert.equal(
       handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.label,
-      "Codex",
+      "Codex · exact-project",
     );
   });
 
@@ -183,20 +183,21 @@ describe("the hand-off row table", () => {
     }
   });
 
-  it("shows the session's name alone, and the app's name only without one", () => {
+  it("shows the session's name alone, never the bare app name beside its mark", () => {
     const named = handoffRow(task({ targetLabel: "Release notes" }));
     assert.equal(named?.shown, "Release notes");
     // The full label stays for screen readers and the buttons' names.
     assert.equal(named?.label, "Claude Code · Release notes");
-    assert.equal(handoffRow(task())?.shown, "Claude Code");
+    // Untitled: the folder's name; with no folder, what it was about.
+    assert.equal(handoffRow(task())?.shown, "exact-project");
     assert.equal(
-      handoffRow(task({ runtimeFamily: "codex", targetLabel: null }))?.shown,
-      "Codex",
+      handoffRow(task({ runtimeFamily: "codex", workingFolder: "" }))?.shown,
+      "Pass the release note along",
     );
     // Never a made-up label or a session's id where a person reads.
     assert.equal(
       handoffRow(task({ targetLabel: "Codex session 0a1b2c3d" }))?.shown,
-      "Claude Code",
+      "exact-project",
     );
   });
 
@@ -333,7 +334,7 @@ describe("which hand-off rows the conversation shows", () => {
     assert.equal(handoffAnnouncement(new Map(), [before], opened), "");
     assert.equal(
       handoffAnnouncement(new Map(), [sending], opened),
-      "Claude Code: Sending…",
+      "Claude Code · exact-project: Sending…",
     );
     assert.equal(
       handoffAnnouncement(
@@ -349,7 +350,7 @@ describe("which hand-off rows the conversation shows", () => {
         [deliveredRow],
         opened,
       ),
-      "Claude Code: Delivered",
+      "Claude Code · exact-project: Delivered",
     );
   });
 
@@ -446,16 +447,16 @@ describe("which hand-off rows the conversation shows", () => {
     ];
     const names = handoffAccessibleNames(rows);
     assert.deepEqual(Object.fromEntries(names), {
-      a: "Claude Code, Delivered, 1",
-      b: "Claude Code, Not sure it arrived",
-      c: "Claude Code, Delivered, 2",
+      a: "Claude Code · exact-project, Delivered, 1",
+      b: "Claude Code · exact-project, Not sure it arrived",
+      c: "Claude Code · exact-project, Delivered, 2",
       d: "Claude Code · Fix the composer",
       e: "Codex · Weekly report",
     });
     assert.equal(new Set(names.values()).size, rows.length);
-    // One unnamed row alone keeps the plain name.
+    // One untitled row alone keeps its plain name.
     assert.deepEqual(Object.fromEntries(handoffAccessibleNames([rows[0]])), {
-      a: "Claude Code",
+      a: "Claude Code · exact-project",
     });
   });
 });

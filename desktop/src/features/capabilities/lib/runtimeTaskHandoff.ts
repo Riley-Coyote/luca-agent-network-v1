@@ -111,6 +111,23 @@ export function sessionShownName(
   return folder || null;
 }
 
+/**
+ * The name a hand-off is drawn under, in every place: never the bare app
+ * name beside the app's own mark. Its session's real name, else its
+ * folder's, else what the message was about.
+ */
+export function handoffShownName(
+  task: Pick<
+    RuntimeTaskProjection,
+    "targetLabel" | "workingFolder" | "summary"
+  >,
+): string | null {
+  return (
+    sessionShownName(task.targetLabel, task.workingFolder) ??
+    (task.summary.trim() || null)
+  );
+}
+
 /** The row a hand-off draws, or null when it draws none. */
 export function handoffRow(
   task: RuntimeTaskProjection,
@@ -121,7 +138,7 @@ export function handoffRow(
   if (!words) return null;
   const behaviour = rowBehaviour(words, task);
   const app = task.runtimeFamily === "codex" ? "Codex" : "Claude Code";
-  const name = handoffSessionName(task.targetLabel);
+  const name = handoffShownName(task);
   const progressAt = task.nativeProgress?.at ?? Number.NaN;
   return {
     taskId: task.taskId,

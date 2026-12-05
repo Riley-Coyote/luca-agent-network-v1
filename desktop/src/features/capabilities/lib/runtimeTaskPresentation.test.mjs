@@ -356,8 +356,9 @@ describe("runtime task presentation", () => {
       });
     const madeUp = handoff("Claude Code session 95695a4c");
     assert.doesNotMatch(madeUp, /session 95695a4c/);
-    // Without a real name the card leads with the task's own words.
-    assert.match(madeUp, /title="A bounded task">A bounded task</);
+    // Without a real name the card leads with the session's folder, as its
+    // row in the new look does (one naming rule, handoffShownName).
+    assert.match(madeUp, /title="exact-project">exact-project</);
     // With one, the session's name leads, as its row's does.
     assert.match(
       handoff("Release notes"),

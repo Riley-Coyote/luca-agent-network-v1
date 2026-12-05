@@ -387,8 +387,10 @@
   width: 100%;
 }
 
+/* The name keeps at least half its row whatever word follows it: a tag is
+ * the mapping's one short word, so it never needs more. */
 :root[data-luca-shell] [data-shell-rail] .luca-rail-session-title {
-  min-width: 0;
+  min-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

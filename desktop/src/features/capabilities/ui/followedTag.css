@@ -4,9 +4,10 @@
  * so it reads its colours with the classic theme's as a fallback.
  *
  * calm   a quiet word.
- * asks   the one thing that wants the person: ink, weight 500, the signal's
- *        6px dot (the app page's own "Needs you").
- * done   an ending, said once, quietly: ink, no mark.
+ * asks   the one thing that wants the person, and the only one at weight
+ *        500: ink, the signal's 6px dot (the app page's own "Needs you").
+ * done   an ending, said once, a step quieter than an ask: ink at the
+ *        regular weight, no mark, its time in the quiet ink.
  * unsure a ring; failed a filled dot. Never by colour alone.
  * alive  work going on: a small dot that breathes, and rests under reduced
  *        motion. */
@@ -15,9 +16,20 @@
   color: hsl(var(--mn-ink-faint, var(--muted-foreground)));
   display: inline-flex;
   flex: none;
+  font-weight: 400;
   gap: 6px;
   min-width: 0;
   white-space: nowrap;
+}
+
+.luca-followed-tag__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.luca-followed-tag__time {
+  color: hsl(var(--mn-ink-faint, var(--muted-foreground)));
 }
 
 .luca-followed-tag:is(

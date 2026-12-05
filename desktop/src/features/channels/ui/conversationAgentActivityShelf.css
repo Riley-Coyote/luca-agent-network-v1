@@ -350,6 +350,14 @@
   text-align: left;
 }
 
+/* The overlay lets the pointer through to the messages; a row's name (Luca's
+ * own task opening its steps, a hand-off's way to its session) takes it
+ * back, as its buttons do. */
+:root[data-luca-shell] .luca-runtime-task-item__open,
+:root[data-luca-shell] .luca-handoff-item__name {
+  pointer-events: auto;
+}
+
 :root[data-luca-shell] .luca-runtime-task-item .luca-activity-item__resident {
   flex-basis: 0;
 }
@@ -656,9 +664,10 @@
   display: flex;
 }
 
-/* Luca's own task beside a hand-off: the heading still names them. */
+/* Luca's own task beside a hand-off: the heading still names them. Its own
+ * row draws as a hand-off line too, so a hand-off is one that is not his. */
 :root[data-luca-frame]
-  .luca-room-stack:has(.luca-handoff-item)
+  .luca-room-stack:has(.luca-handoff-item:not(.luca-runtime-task-item))
   .luca-room-stack__head[data-kind="work"] {
   display: flex;
 }

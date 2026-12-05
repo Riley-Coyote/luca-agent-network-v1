@@ -2738,9 +2738,7 @@ test.describe("WP-74: the app page is a chat", () => {
     await expect(line).toContainText("Needs your OK");
     await expect(line).not.toContainText("Working");
     await expect(line.locator(".hws-running")).toHaveCount(0);
-    await expect(taskRow.locator(".hws-session-word")).toHaveText(
-      "Needs your OK",
-    );
+    await expect(taskRow.locator(".hws-session-word")).toHaveText("Needs you");
     // What waits in Luca's own chat is said by the rail, on any page.
     await expect(page.getByTestId("rail-needs-you")).toBeVisible();
     report("needs_you", {
