@@ -42,6 +42,7 @@ pub(crate) fn shut_down_app(app: &tauri::AppHandle, shutdown_done: &std::sync::a
         .store(true, Ordering::SeqCst);
     if !shutdown_done.swap(true, Ordering::SeqCst) {
         app.state::<AppState>().companion_coordinator.shutdown();
+        app.state::<AppState>().session_activity.shutdown();
         #[cfg(unix)]
         app.state::<AppState>().companion_browser.shutdown();
         app.state::<AppState>().companion_sources.shutdown();

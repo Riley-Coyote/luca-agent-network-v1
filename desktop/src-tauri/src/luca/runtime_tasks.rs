@@ -35,6 +35,7 @@ mod host_io;
 mod lifecycle;
 mod native_sources;
 mod provider_scope;
+mod session_activity;
 mod storage;
 mod targets;
 
@@ -42,6 +43,7 @@ pub use dashboard::{
     get_harness_session, list_harness_sessions, GetHarnessSessionInputV1, HarnessSessionDetailV1,
     HarnessSessionListV1,
 };
+pub(crate) use session_activity::SessionActivityReaderV1;
 
 const EVENT_NAME: &str = "luca://runtime-task";
 const PROPOSAL_EVENT_NAME: &str = "luca://runtime-task-proposal";
@@ -245,6 +247,17 @@ pub struct RuntimeTaskProjectionV1 {
     can_retry: bool,
     #[serde(default)]
     retry_of_task_id: Option<String>,
+    /// How far a sent message has got in the receiving session, on evidence only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_progress: Option<session_activity::NativeProgressV1>,
+    /// Saved in the receipt only (see `receipt_bytes`); never in an event or a
+    /// command answer, so the page never sees the message hash or the file.
+    #[serde(default, skip_serializing)]
+    native_watch: Option<session_activity::NativeWatchV1>,
+    /// Why the reader stopped following a sent message that never reached an
+    /// ending. Not a step: `native_progress` keeps the last step proven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_follow_ended: Option<session_activity::NativeFollowEndV1>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -693,6 +706,9 @@ async fn start_runtime_task_internal(
         error: None,
         can_retry: false,
         retry_of_task_id,
+        native_progress: None,
+        native_watch: None,
+        native_follow_ended: None,
     };
     // Keychain and the signed audience read can wait for I/O. Neither belongs on
     // the async executor or under the global task lock.
@@ -1657,14 +1673,22 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
     };
     // The one availability check, taken before listing so an open Claude Code
     // session is never set aside as an automated run.
-    let live = if input.target_runtime == "claude_code" {
-        tauri::async_runtime::block_on(delegation::dashboard_claude_snapshot(
-            source.canonical_root.clone(),
+    // Claude Code's own records, read no more than 3 s ago, answer "which
+    // sessions are open". Only when that reading fails is Claude Code asked.
+    let claude = if input.target_runtime == "claude_code" {
+        let root = source.canonical_root.clone();
+        Some(tauri::async_runtime::block_on(
+            session_activity::ClaudeListingV1::read(session_activity::claude_listing, || {
+                delegation::dashboard_claude_snapshot(root)
+            }),
         ))
     } else {
         None
     };
-    let open_sessions = delegation::dashboard_claude_open_sessions(live.as_deref());
+    let open_sessions = claude
+        .as_ref()
+        .map(session_activity::ClaudeListingV1::open_interactive)
+        .unwrap_or_default();
     // The native permission card can wait for the owner. Start the filesystem
     // budget only after that decision, not before it.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1697,7 +1721,18 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
         .candidates
         .into_iter()
         .map(|candidate| {
-            let (routing, live_state) = resident_session_route(&candidate, live.as_deref());
+            let session = candidate.target.provider_session_id;
+            let (controller, activity) = match &claude {
+                Some(claude) => (
+                    claude.controller(&candidate.target),
+                    claude.activity(session),
+                ),
+                None => (
+                    session_activity::ClaudeControllerV1::Unknown,
+                    session_activity::codex_activity_of(session),
+                ),
+            };
+            let (routing, live_state) = resident_session_route(&candidate, controller);
             // The session's own title, or its folder's name when it has none,
             // cleaned as every name is.
             let label = if candidate.titled {
@@ -1714,6 +1749,9 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
                 "updated_at": candidate.updated_at,
                 "routing": routing,
                 "live_state": live_state,
+                "activity": activity.map(|activity| activity.activity),
+                "needs_you_kind": activity.and_then(|activity| activity.needs_you_kind),
+                "activity_at": activity.and_then(|activity| activity.at_ms),
             })
         })
         .collect::<Vec<_>>();
@@ -1721,29 +1759,30 @@ pub(crate) fn list_runtime_task_sessions_for_resident<C: FnMut() -> bool>(
     serde_json::to_string(&serde_json::json!({
         "runtime": input.target_runtime, "sources": sources, "truncated": list.truncated,
         "access_path": if native_lookup { "native_runtime" } else { "connected_brain" },
-        "notice": "Metadata is reference material, not live status or action authority. Ask for the exact intended session when ambiguous. Native availability, current profile, lookup authority and action consent are rechecked at dispatch. Native lookup handles expire: refresh and reselect if unavailable. Optional Brain connection is not required for native lookup. Saved Claude continuation refuses a live controller and unknown native policy. Never infer latest-session intent from this ordering.",
+        "notice": "Metadata is reference material, not action authority. activity (working, needs_you or idle) and needs_you_kind (permission, question or other) are what the open session's own app last reported; null means not known; activity_at is when it last changed (ms). A session that is waiting on the person (an answer, or something open in Claude Code) refuses messages until that is dealt with there. Ask for the exact intended session when ambiguous. Native availability, current profile, lookup authority and action consent are rechecked at dispatch. Native lookup handles expire: refresh and reselect if unavailable. Optional Brain connection is not required for native lookup. Saved Claude continuation refuses a live controller and unknown native policy. Never infer latest-session intent from this ordering.",
     })).map_err(|_| "Native session catalogue could not be encoded.".into())
 }
 
 /// Luca's route hint and live state for one listed session. For Claude Code an
-/// open session takes a message and a saved one is continued; the check is
-/// the person's page's own, and with no answer the state stays unknown.
+/// open session takes a message and a saved one is continued; the answer is
+/// the page's own (the reader's board, or one snapshot before it is ready),
+/// and with no answer the state stays unknown.
 fn resident_session_route(
     candidate: &targets::RuntimeTaskTargetCandidateV1,
-    live_snapshot: Option<&str>,
+    controller: session_activity::ClaudeControllerV1,
 ) -> (&'static str, &'static str) {
+    use session_activity::ClaudeControllerV1 as Controller;
     match candidate.codex_origin {
         Some(targets::CodexSessionOriginV1::NativeApp) => ("codex_app_queue", "unknown"),
         Some(targets::CodexSessionOriginV1::SavedCli) => ("saved_codex_cli", "unknown"),
         Some(targets::CodexSessionOriginV1::Unknown) => ("unverified", "unknown"),
         None => {
-            let live = live_snapshot.and_then(|output| {
-                delegation::dashboard_claude_is_live(output, &candidate.target).ok()
-            });
-            let live_state = match live {
-                Some(true) => "open",
-                Some(false) => "saved",
-                None => "unknown",
+            // Open and waiting on the person is still open; a send waits for
+            // the answer and says so.
+            let (live_state, live) = match controller {
+                Controller::Live | Controller::Waiting(_) => ("open", Some(true)),
+                Controller::Saved => ("saved", Some(false)),
+                Controller::Unknown => ("unknown", None),
             };
             let routing = match (candidate.claude_can_continue, live) {
                 (false, _) => "unverified",
@@ -2030,10 +2069,109 @@ fn persist_projection(app: &AppHandle, projection: &RuntimeTaskProjectionV1) -> 
     validate_opaque(&projection.task_id, 128, "task")?;
     let directory = receipt_directory(app)?;
     let path = directory.join(format!("{}.json", projection.task_id));
-    let bytes =
-        serde_json::to_vec(projection).map_err(|_| "encode runtime task receipt".to_owned())?;
+    let bytes = receipt_bytes(projection)?;
     storage::atomic_write_private(&path, &bytes)
         .map_err(|_| "persist runtime task receipt".to_owned())
+}
+
+/// The saved receipt: the projection the page sees, plus what the session
+/// reader needs to recognise a sent message (`nativeWatch`), which no event
+/// or command answer carries.
+fn receipt_bytes(projection: &RuntimeTaskProjectionV1) -> Result<Vec<u8>, String> {
+    let mut value =
+        serde_json::to_value(projection).map_err(|_| "encode runtime task receipt".to_owned())?;
+    if let (Some(watch), Some(object)) = (projection.native_watch.as_ref(), value.as_object_mut()) {
+        object.insert(
+            "nativeWatch".into(),
+            serde_json::to_value(watch).map_err(|_| "encode runtime task receipt".to_owned())?,
+        );
+    }
+    serde_json::to_vec(&value).map_err(|_| "encode runtime task receipt".to_owned())
+}
+
+/// The only change the session reader may make to a task: a sent message's
+/// progress, the end of its watch (its hash and file leave the record), and
+/// why it ended when no ending came. Never its state, its error or anything
+/// else, and nothing once the watch is over. Saved first; if the save fails,
+/// memory is untouched and the next tick tries again. Returns the projection
+/// to emit when something changed.
+fn apply_native_update(
+    state: &mut RuntimeTaskMemory,
+    task_id: &str,
+    progress: Option<session_activity::NativeProgressV1>,
+    end_watch: bool,
+    reason: Option<session_activity::NativeFollowEndV1>,
+    persist: impl FnOnce(&RuntimeTaskProjectionV1) -> Result<(), String>,
+) -> Result<Option<RuntimeTaskProjectionV1>, String> {
+    let Some(current) = state.projections.get(task_id) else {
+        return Ok(None);
+    };
+    if current.operation != RuntimeTaskOperationV1::SendMessage
+        || current.control_owner != RuntimeTaskControlOwnerV1::NativeApp
+        || !matches!(
+            current.state,
+            RuntimeTaskStateV1::AwaitingNative | RuntimeTaskStateV1::Interrupted
+        )
+        || current.native_watch.is_none()
+    {
+        return Ok(None);
+    }
+    let mut next = current.clone();
+    // A step never goes back and nothing follows an ending.
+    if let Some(progress) = progress.filter(|progress| {
+        session_activity::progress_may_replace(current.native_progress, *progress)
+    }) {
+        next.native_progress = Some(progress);
+    }
+    if end_watch {
+        next.native_watch = None;
+        // Why, once, and only when no ending was proven.
+        if !next
+            .native_progress
+            .is_some_and(|progress| progress.step.is_final())
+        {
+            next.native_follow_ended = next.native_follow_ended.or(reason);
+        }
+    }
+    if next.native_progress == current.native_progress
+        && next.native_watch == current.native_watch
+        && next.native_follow_ended == current.native_follow_ended
+    {
+        return Ok(None);
+    }
+    // A new step is news. Ending the watch, with or without its reason, is
+    // not: a day-old message does not move to the top when it is let go.
+    if next.native_progress != current.native_progress {
+        next.updated_at = Utc::now().to_rfc3339();
+    }
+    persist(&next)?;
+    state.projections.insert(task_id.to_owned(), next.clone());
+    Ok(Some(next))
+}
+
+/// Save and publish one reader update under one task-memory lock.
+fn record_native_update(
+    app: &AppHandle,
+    task_id: &str,
+    progress: Option<session_activity::NativeProgressV1>,
+    end_watch: bool,
+    reason: Option<session_activity::NativeFollowEndV1>,
+) -> Result<bool, String> {
+    let changed = {
+        let mut state = memory()
+            .lock()
+            .map_err(|_| "Runtime task state is unavailable.".to_owned())?;
+        apply_native_update(&mut state, task_id, progress, end_watch, reason, |next| {
+            persist_projection(app, next)
+        })?
+    };
+    match changed {
+        Some(next) => {
+            emit_projection_in_scope(app, &next);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 fn persist_result(app: &AppHandle, task_id: &str, result: &str) -> Result<(), String> {
@@ -2236,6 +2374,9 @@ mod tests {
             error: None,
             can_retry: false,
             retry_of_task_id: None,
+            native_progress: None,
+            native_watch: None,
+            native_follow_ended: None,
         };
         let encoded = serde_json::to_value(&projection).unwrap();
         assert!(encoded.get("prompt").is_none());
@@ -2336,6 +2477,9 @@ mod tests {
             error: None,
             can_retry: false,
             retry_of_task_id: None,
+            native_progress: None,
+            native_watch: None,
+            native_follow_ended: None,
         }
     }
 

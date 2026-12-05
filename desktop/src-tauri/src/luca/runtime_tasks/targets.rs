@@ -148,6 +148,12 @@ impl RuntimeTaskExistingTargetV1 {
         Ok(())
     }
 
+    /// The exact session file this target was resolved from. Local only: kept
+    /// in a saved receipt for the session reader, never sent to the page.
+    pub(super) fn session_file(&self) -> PathBuf {
+        self.canonical_source_root.join(&self.relative_locator)
+    }
+
     /// Claude restoration is eligible only with known original native policy.
     /// Availability must still be rechecked through `claude agents --json`.
     pub(super) fn require_saved_claude(&self) -> Result<(), String> {

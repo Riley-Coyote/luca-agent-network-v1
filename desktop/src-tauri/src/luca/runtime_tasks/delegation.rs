@@ -9,7 +9,36 @@ use super::targets::{RuntimeTaskExistingTargetV1, RuntimeTaskTargetSourceV1};
 use super::*;
 
 const CONTROL_OUTPUT_BYTES: usize = 64 * 1024;
+/// Why an open Claude Code session that waits on a question takes no message.
+pub(super) const CLAUDE_WAITING: &str =
+    "That session is waiting for an answer in Claude Code. Answer it there, then send again.";
+/// Why an open Claude Code session that waits on a permission takes no message.
+pub(super) const CLAUDE_WAITING_FOR_OK: &str =
+    "That session is waiting for your OK in Claude Code. Give it there, then send again.";
+/// Why an open Claude Code session that waits on something not proven to be a
+/// question or a permission takes no message.
+pub(super) const CLAUDE_SOMETHING_OPEN: &str =
+    "That session has something open in Claude Code. Finish it there, then send again.";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A send's rule for a Claude Code session's title: not blank, at most 160
+/// bytes, no control characters, no square brackets. The list's "can send"
+/// uses the same rule.
+pub(super) fn claude_title_is_clean(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 160
+        && !name.chars().any(char::is_control)
+        && !name.contains(['[', ']'])
+}
+
+/// A send's rule for a session and for a title: exactly one listed record
+/// carries it. The list's "can send" uses the same rule.
+pub(super) fn exactly_one_listed<T: PartialEq>(
+    listed: impl IntoIterator<Item = T>,
+    wanted: &T,
+) -> bool {
+    listed.into_iter().filter(|item| item == wanted).count() == 1
+}
 
 pub(super) fn owner(app: &AppHandle) -> Result<Hex64, String> {
     Hex64::parse(
@@ -398,14 +427,14 @@ fn claude_live_target(
         .as_array()
         .ok_or("Native Claude availability is unsupported.")?;
     let id = target.provider_session_id.to_string();
-    let matched = rows
-        .iter()
-        .filter(|row| row.get("sessionId").and_then(|v| v.as_str()) == Some(id.as_str()))
-        .collect::<Vec<_>>();
-    if matched.len() != 1 {
-        return Err("The exact Claude session has no unique live controller. Select saved-session continuation instead.".into());
+    fn session_of(row: &serde_json::Value) -> Option<&str> {
+        row.get("sessionId").and_then(|v| v.as_str())
     }
-    let row = matched[0];
+    let row = rows
+        .iter()
+        .find(|row| session_of(row) == Some(id.as_str()))
+        .filter(|_| exactly_one_listed(rows.iter().map(session_of), &Some(id.as_str())))
+        .ok_or("The exact Claude session has no unique live controller. Select saved-session continuation instead.")?;
     let pid = row
         .get("pid")
         .and_then(|v| v.as_u64())
@@ -415,31 +444,32 @@ fn claude_live_target(
     let name = row
         .get("name")
         .and_then(|v| v.as_str())
-        .filter(|name| {
-            !name.trim().is_empty()
-                && name.len() <= 160
-                && !name.chars().any(char::is_control)
-                && !name.contains(['[', ']'])
-        })
+        .filter(|name| claude_title_is_clean(name))
         .ok_or("Native Claude receiver name is unsupported.")?;
+    let status = row.get("status").and_then(|v| v.as_str());
     if row.get("kind").and_then(|v| v.as_str()) != Some("interactive")
-        || !matches!(
-            row.get("status").and_then(|v| v.as_str()),
-            Some("idle" | "busy")
-        )
+        || !matches!(status, Some("idle" | "busy" | "waiting"))
         || row
             .get("cwd")
             .and_then(|v| v.as_str())
             .and_then(|cwd| Path::new(cwd).canonicalize().ok())
             .as_deref()
             != Some(target.canonical_working_folder.as_path())
-        || rows
-            .iter()
-            .filter(|row| row.get("name").and_then(|v| v.as_str()) == Some(name))
-            .count()
-            != 1
+        || !exactly_one_listed(
+            rows.iter()
+                .map(|row| row.get("name").and_then(|v| v.as_str())),
+            &Some(name),
+        )
     {
         return Err("This Claude receiver is unavailable, renamed, ambiguous or in another working folder. Nothing was sent.".into());
+    }
+    // As strict as ever: a waiting session takes no message. It only gets its
+    // own reason, in words the page can show, from the one status mapping.
+    if let Some(reason) =
+        session_activity::claude_status(status, row.get("waitingFor").and_then(|v| v.as_str()))
+            .refuses
+    {
+        return Err(reason.into());
     }
     Ok((pid, name.into()))
 }
@@ -712,6 +742,22 @@ pub(super) async fn start_existing(
         error: None,
         can_retry: false,
         retry_of_task_id: None,
+        native_progress: None,
+        // Only what the session reader needs to recognise this message later:
+        // the courier's own form of its hash, and the session's file. Saved
+        // in the receipt only; never in an event or a command answer.
+        native_watch: (input.operation == RuntimeTaskOperationV1::SendMessage).then(|| {
+            let session_file = target.session_file();
+            session_activity::NativeWatchV1 {
+                message_sha256: session_activity::message_sha256(&input.prompt),
+                // Re-read just before delivery (below); this is the floor.
+                session_file_length: std::fs::metadata(&session_file)
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0),
+                session_file: session_file.to_string_lossy().into_owned(),
+            }
+        }),
+        native_follow_ended: None,
     };
     // Resolve and encode everything before intent. A missing host or malformed
     // input must never leave a queued receipt for work that cannot dispatch.
@@ -819,17 +865,12 @@ pub(super) async fn start_existing(
         if state.owner_pubkey.as_deref() != Some(projection.owner_pubkey.as_str()) {
             return Err("The active owner changed before dispatch. Nothing ran.".into());
         }
+        let now = Utc::now();
         if state.projections.values().any(|task| {
             task.owner_pubkey == projection.owner_pubkey
                 && task.provider_session_id == projection.provider_session_id
                 && task.runtime_family == projection.runtime_family
-                && matches!(
-                    task.state,
-                    RuntimeTaskStateV1::Queued
-                        | RuntimeTaskStateV1::Active
-                        | RuntimeTaskStateV1::Stopping
-                        | RuntimeTaskStateV1::Interrupted
-                )
+                && session_activity::blocks_new_send(task, now)
         }) {
             return Err("This exact session has active or uncertain Polyphonic work; review its receipt before another dispatch.".into());
         }
@@ -842,6 +883,14 @@ pub(super) async fn start_existing(
             return Err("The app is shutting down. Nothing ran.".into());
         }
         if input.operation == RuntimeTaskOperationV1::SendMessage {
+            // Reading starts where the file ends now, just before delivery,
+            // so a turn that began during discovery and the checks is read
+            // as before the send, never as one our message started.
+            if let Some(watch) = projection.native_watch.as_mut() {
+                if let Ok(metadata) = std::fs::metadata(&watch.session_file) {
+                    watch.session_file_length = metadata.len();
+                }
+            }
             persist_projection(&app, &projection)?;
             state
                 .projections

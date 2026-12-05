@@ -70,6 +70,24 @@ export type RuntimeTaskProjection = {
   retryOfTaskId: string | null;
   deliveryState?: RuntimeTaskDeliveryState | null;
   deliveryCanRetry?: boolean;
+  /** How far a sent message has got in the receiving session, on evidence only. */
+  nativeProgress?: {
+    step:
+      | "picked_up"
+      | "working"
+      | "needs_you"
+      | "finished"
+      | "failed"
+      | "interrupted"
+      | "not_delivered";
+    needsYouKind?: "permission" | "question" | "other";
+    at: number;
+  };
+  /**
+   * Why the app stopped following a sent message that never reached an
+   * ending. Not a step: `nativeProgress` keeps the last step proven.
+   */
+  nativeFollowEnded?: "could_never_be_followed" | "stopped_after_a_day";
 };
 
 export type RuntimeTaskResult = {

@@ -18,8 +18,8 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use super::{
-    delegation, delivery, memory, native_sources, targets, validate_identity, validate_opaque,
-    RuntimeTaskProjectionV1,
+    delegation, delivery, memory, native_sources, session_activity, targets, validate_identity,
+    validate_opaque, RuntimeTaskProjectionV1,
 };
 use crate::data_dir::BuzzPathExt;
 
@@ -52,6 +52,15 @@ pub struct HarnessSessionV1 {
     can_send: bool,
     can_continue: bool,
     reason: Option<String>,
+    /// What the open session is doing now. Absent when not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<session_activity::SessionActivityStateV1>,
+    /// What a waiting session waits on. Absent unless `activity` is `needs_you`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs_you_kind: Option<session_activity::NeedsYouKindV1>,
+    /// When the session's app last changed its activity (ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_at: Option<i64>,
 }
 
 /// Bounded current-profile metadata; no permission or observation is enabled.
@@ -326,7 +335,7 @@ fn session_view(
     candidate: &targets::RuntimeTaskTargetCandidateV1,
     selection_key: String,
     latest_task_id: Option<String>,
-    live_snapshot: Option<&str>,
+    controller: session_activity::ClaudeControllerV1,
 ) -> HarnessSessionV1 {
     let target = &candidate.target;
     let mut view = HarnessSessionV1 {
@@ -347,6 +356,9 @@ fn session_view(
         can_send: false,
         can_continue: false,
         reason: None,
+        activity: None,
+        needs_you_kind: None,
+        activity_at: None,
     };
     match target.codex_origin {
         Some(targets::CodexSessionOriginV1::NativeApp) => {
@@ -370,15 +382,29 @@ fn session_view(
             );
         }
         _ if target.runtime_family == "claude_code" => {
-            let live = live_snapshot
-                .and_then(|output| delegation::dashboard_claude_is_live(output, target).ok());
+            use session_activity::ClaudeControllerV1 as Controller;
+            let live = match controller {
+                Controller::Live => Some(true),
+                Controller::Saved => Some(false),
+                Controller::Waiting(_) | Controller::Unknown => None,
+            };
+            // Open with something waiting on the person: live, but it takes no
+            // message until the person deals with it in Claude Code.
+            let waiting = match controller {
+                Controller::Waiting(reason) => Some(reason),
+                _ => None,
+            };
             view.live_state = match live {
                 Some(true) => "live",
                 Some(false) => "saved",
+                None if waiting.is_some() => "live",
                 None => "unknown",
             };
             if !candidate.claude_can_continue {
                 view.reason = Some("The saved native permission policy is unknown. Review this session in Claude Code.".into());
+            } else if let Some(reason) = waiting {
+                view.routing = "claude_live";
+                view.reason = Some(reason.into());
             } else if live == Some(true) {
                 view.routing = "claude_live";
                 view.can_send = true;
@@ -397,6 +423,16 @@ fn session_view(
     view
 }
 
+/// Put what the session reader last saw on one listed session.
+fn with_activity(
+    view: &mut HarnessSessionV1,
+    activity: Option<session_activity::SessionActivityV1>,
+) {
+    view.activity = activity.map(|activity| activity.activity);
+    view.needs_you_kind = activity.and_then(|activity| activity.needs_you_kind);
+    view.activity_at = activity.and_then(|activity| activity.at_ms);
+}
+
 struct PreparedCatalogue {
     scope: OwnerScope,
     source: targets::RuntimeTaskTargetSourceV1,
@@ -412,13 +448,34 @@ pub async fn list_harness_sessions(
     resident: String,
 ) -> Result<HarnessSessionListV1, String> {
     let runtime = runtime_family(&runtime)?.to_owned();
-    // The one availability check, taken first so an open session is never
-    // set aside as an automated run. Same single call as before, only earlier.
-    let live = match native_sources::current_profile_root(&runtime) {
-        Ok(root) if runtime == "claude_code" => delegation::dashboard_claude_snapshot(root).await,
-        _ => None,
+    // Claude Code's own records, read no more than 3 s ago, answer "which
+    // sessions are open". Only when that reading fails is Claude Code asked,
+    // once.
+    let claude = if runtime == "claude_code" {
+        let records = tauri::async_runtime::spawn_blocking(session_activity::claude_listing)
+            .await
+            .ok()
+            .flatten();
+        let root = native_sources::current_profile_root(&runtime).ok();
+        Some(
+            session_activity::ClaudeListingV1::read(
+                || records,
+                || async move {
+                    match root {
+                        Some(root) => delegation::dashboard_claude_snapshot(root).await,
+                        None => None,
+                    }
+                },
+            )
+            .await,
+        )
+    } else {
+        None
     };
-    let open_sessions = delegation::dashboard_claude_open_sessions(live.as_deref());
+    let open_sessions = claude
+        .as_ref()
+        .map(session_activity::ClaudeListingV1::open_interactive)
+        .unwrap_or_default();
     let task_app = app.clone();
     let task_runtime = runtime.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
@@ -467,6 +524,9 @@ pub async fn list_harness_sessions(
     if native_sources::current_profile_root(&runtime)? != prepared.source.canonical_root {
         return Err(REFRESH.into());
     }
+    // A page is looking: read at the quick pace, and tell this owner and relay
+    // when something changes.
+    session_activity::note_page_request(prepared.scope.owner.as_str(), &prepared.scope.relay);
     let task_links = {
         let state = memory()
             .lock()
@@ -487,12 +547,25 @@ pub async fn list_harness_sessions(
     let mut sessions = Vec::with_capacity(prepared.list.candidates.len());
     let mut listed = HashMap::with_capacity(prepared.list.candidates.len());
     for (candidate, task_link) in prepared.list.candidates.iter().zip(task_links) {
-        sessions.push(session_view(
+        let session = candidate.target.provider_session_id;
+        let (controller, activity) = match &claude {
+            Some(claude) => (
+                claude.controller(&candidate.target),
+                claude.activity(session),
+            ),
+            None => (
+                session_activity::ClaudeControllerV1::Unknown,
+                session_activity::codex_activity_of(session),
+            ),
+        };
+        let mut view = session_view(
             candidate,
             selection_key(&prepared.scope, &prepared.source, &candidate.target)?,
             task_link,
-            live.as_deref(),
-        ));
+            controller,
+        );
+        with_activity(&mut view, activity);
+        sessions.push(view);
         listed.insert(
             candidate.session_ref.as_str().to_owned(),
             candidate.target.clone(),
