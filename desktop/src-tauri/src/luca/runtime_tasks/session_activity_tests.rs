@@ -3361,6 +3361,11 @@ fn our_message_taken_into_a_running_turn_is_joined_from_the_start() {
             vec![tool_use.clone(), interrupt("2026-12-04T10:00:04Z")],
             false,
         ),
+        (
+            "an error reply",
+            vec![tool_use.clone(), error_reply("2026-12-04T10:00:04Z", true)],
+            false,
+        ),
         ("nothing", vec![], false),
         ("a meta line", vec![meta.clone()], false),
         ("a helper's line", vec![helper.clone()], false),
@@ -3642,4 +3647,140 @@ fn our_codex_message_landing_in_a_turn_already_at_work_is_joined() {
             "{what}: no place when joined"
         );
     }
+}
+
+// --- WP-81 (d): a turn already running when the message was sent ----------
+
+fn tool_use_line(at: &str) -> Vec<u8> {
+    claude_line(serde_json::json!({"type":"assistant","timestamp":at,
+        "message":{"role":"assistant","stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}))
+}
+
+/// `before` is in the file at the send; `after` comes once it was sent. The
+/// track is built and looked at the way the reader does.
+fn claude_look(before: &[Vec<u8>], after: &[Vec<u8>]) -> Track {
+    let (_profile, _root, path) = profile_file(&format!("{SESSION}.jsonl"));
+    for line in before {
+        append_line(&path, line);
+    }
+    let task = sent_task("awaiting_native", SENT, None);
+    let mut watch = task.native_watch.clone().unwrap();
+    watch.session_file_length = std::fs::metadata(&path).unwrap().len();
+    for line in after {
+        append_line(&path, line);
+    }
+    let view = readable_view();
+    let input = LookV1 {
+        task: &task,
+        watch: &watch,
+        session: session(),
+        claude: &view,
+        codex_previous: None,
+        now_ms: sent_ms() + 60_000,
+    };
+    let mut track = Track::Claude(FileCursor::following(&watch), ClaudeTrack::default());
+    look_at(&path, &input, &mut track, &mut HashMap::new());
+    track
+}
+
+#[test]
+fn a_turn_running_when_the_message_was_sent_is_seen_by_looking_back() {
+    let ours = || {
+        vec![
+            peer_user("2026-12-04T10:00:05Z", MESSAGE),
+            tool_result("2026-12-04T10:00:06Z"),
+            assistant(ENDED, "end_turn"),
+        ]
+    };
+    let ours_only = || {
+        vec![
+            peer_user("2026-12-04T10:00:05Z", MESSAGE),
+            assistant(ENDED, "end_turn"),
+        ]
+    };
+    let earlier = "2026-12-04T09:59:00Z";
+    for (what, before, after, joined) in [
+        ("a tool call", vec![tool_use_line(earlier)], ours(), true),
+        (
+            "a tool's answer",
+            vec![tool_use_line(earlier), tool_result(earlier)],
+            ours_only(),
+            true,
+        ),
+        (
+            "an ending",
+            vec![
+                tool_use_line(earlier),
+                tool_result(earlier),
+                assistant(earlier, "end_turn"),
+            ],
+            ours_only(),
+            false,
+        ),
+        (
+            "an error reply",
+            vec![tool_use_line(earlier), error_reply(earlier, true)],
+            ours_only(),
+            false,
+        ),
+        (
+            "an ending, then only helper and meta lines",
+            vec![
+                assistant(earlier, "end_turn"),
+                meta_line(earlier),
+                stop_hook(earlier),
+            ],
+            ours_only(),
+            false,
+        ),
+        ("an empty file", vec![], ours_only(), false),
+    ] {
+        let track = claude_look(&before, &after);
+        assert_eq!(track.joined(), joined, "{what}");
+        let Track::Claude(_, claude) = &track else {
+            unreachable!()
+        };
+        assert_eq!(
+            claude_step(claude, ClaudeOpenV1::NotOpen, 1).map(|step| step.step),
+            Some(NativeProgressStepV1::Finished),
+            "{what}: the step still follows"
+        );
+    }
+}
+
+#[test]
+fn looking_back_says_running_whenever_it_cannot_tell() {
+    let (_profile, _root, path) = profile_file("look-back.jsonl");
+    // An ending, then more than the look-back of lines that say nothing.
+    append_line(&path, &assistant("2026-12-04T09:00:00Z", "end_turn"));
+    let quiet = stop_hook("2026-12-04T09:00:01Z");
+    while std::fs::metadata(&path).unwrap().len() < CLAUDE_LOOK_BACK + 64 * 1024 {
+        append_line(&path, &quiet);
+    }
+    let len = std::fs::metadata(&path).unwrap().len();
+    assert!(claude_running_at(&path, len, &expected()), "ran out");
+    // The same ending within reach says not running.
+    let (_p, _r, short) = profile_file("short.jsonl");
+    append_line(&short, &assistant("2026-12-04T09:00:00Z", "end_turn"));
+    append_line(&short, &quiet);
+    let short_len = std::fs::metadata(&short).unwrap().len();
+    assert!(!claude_running_at(&short, short_len, &expected()));
+    // Mid-line, or past the end of the file: running.
+    assert!(claude_running_at(&short, short_len - 3, &expected()));
+    assert!(claude_running_at(&short, short_len + 10, &expected()));
+    // One line longer than the look-back: running.
+    let (_p2, _r2, long) = profile_file("long.jsonl");
+    append_line(&long, &assistant("2026-12-04T09:00:00Z", "end_turn"));
+    append_line(
+        &long,
+        &claude_line(serde_json::json!({"type":"system","pad":"x".repeat(1_200_000)})),
+    );
+    let long_len = std::fs::metadata(&long).unwrap().len();
+    assert!(claude_running_at(&long, long_len, &expected()));
+    // The start of the file with nothing that says: not running.
+    let (_p3, _r3, quiet_file) = profile_file("quiet.jsonl");
+    append_line(&quiet_file, &quiet);
+    let quiet_len = std::fs::metadata(&quiet_file).unwrap().len();
+    assert!(!claude_running_at(&quiet_file, quiet_len, &expected()));
 }

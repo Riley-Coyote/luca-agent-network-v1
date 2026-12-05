@@ -76,6 +76,9 @@ const LOAD_RETRY: Duration = Duration::from_secs(60);
 /// How far back from the dispatch point a Codex file is read to learn whether
 /// a turn was already open when the message was sent.
 const CODEX_LOOK_BACK: u64 = 1024 * 1024;
+/// How far back from the send a Claude Code file is read, once, to know
+/// whether a turn was already running.
+const CLAUDE_LOOK_BACK: u64 = 1024 * 1024;
 /// Claude Code's own line for a turn the person stopped (seen 7 times on this
 /// Mac, 4 of them as a turn's last line). A fixed prefix, never the person's.
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
@@ -1566,10 +1569,14 @@ pub(super) struct ClaudeTrack {
     /// Before pick-up: the lines read since the send show a turn running
     /// (and not yet ended), so a pick-up now lands inside it.
     running_before_pick_up: bool,
+    /// The look back before the send has been made.
+    seeded: bool,
 }
 
 /// Our first proven ending after pick-up: an `end_turn`, an interrupt or an
-/// error reply. Only an `end_turn` gives a reply place.
+/// error reply. Only an `end_turn` gives a reply place: when an interrupt or
+/// an error comes first, no place is ever kept, even if the session goes on
+/// and later ends its turn (a lost reply, on the safe side).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FirstEndingV1 {
     /// It was an `end_turn`.
@@ -1643,6 +1650,75 @@ fn is_helper_line(value: &serde_json::Value) -> bool {
         .any(|field| value.get(*field) == Some(&serde_json::Value::Bool(true)))
 }
 
+/// Whether a turn is running after `value`, or `None` when the line says
+/// nothing about it (a helper's or meta line, bookkeeping, a system line).
+/// An `end_turn`, an interrupt or an error reply ends a turn; any other
+/// assistant line, any other user line and an absorbed queue line show one
+/// running.
+fn turn_running_after(value: &serde_json::Value, kind: &str, expected: &str) -> Option<bool> {
+    if is_helper_line(value) {
+        return None;
+    }
+    match kind {
+        "assistant" => {
+            // Claude Code's own error reply ends the turn, as it does after
+            // pick-up.
+            let error_reply =
+                value.get("isApiErrorMessage") == Some(&serde_json::Value::Bool(true));
+            let reason = value
+                .get("message")
+                .and_then(|message| json_text(message, "stop_reason"));
+            Some(!error_reply && reason != Some("end_turn"))
+        }
+        "user" => Some(later_user_line(value, expected) != LaterUserLineV1::Interrupt),
+        "queue-operation" if is_absorbed_mid_turn(value) => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a turn was running where a Claude Code session file stood at
+/// `offset` (the send), from the last line before it that says, reading
+/// back at most `CLAUDE_LOOK_BACK` bytes once. Lines are parsed for keys and
+/// markers only; a peer body is only hashed. No text is taken, kept or
+/// logged. When unsure it says running, so no reply is handed back: the
+/// look-back runs out (or meets a line too long to read) before a line that
+/// says, the offset falls mid-line, or the file is shorter than it. Only the
+/// start of the file with no such line before it says not running.
+fn claude_running_at(path: &Path, offset: u64, expected: &str) -> bool {
+    let start = offset.saturating_sub(CLAUDE_LOOK_BACK);
+    let Some(buffer) = File::open(path).ok().and_then(|mut file| {
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buffer = Vec::new();
+        file.take(offset - start).read_to_end(&mut buffer).ok()?;
+        Some(buffer)
+    }) else {
+        return true;
+    };
+    if (buffer.len() as u64) < offset - start || (offset > 0 && buffer.last() != Some(&b'\n')) {
+        return true;
+    }
+    let mut body = &buffer[..];
+    if start > 0 {
+        // The first line may be cut: start after it.
+        let Some(first) = body.iter().position(|byte| *byte == b'\n') else {
+            return true;
+        };
+        body = &body[first + 1..];
+    }
+    let said = body
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter_map(|value| {
+            turn_running_after(
+                &value,
+                json_text(&value, "type").unwrap_or_default(),
+                expected,
+            )
+        })
+        .next_back();
+    said.unwrap_or(start > 0)
+}
+
 /// Claude Code's line for a queued prompt taken into the running turn
 /// (`queue-operation`, `remove`, reason `absorbed_mid_turn`).
 fn is_absorbed_mid_turn(value: &serde_json::Value) -> bool {
@@ -1688,24 +1764,18 @@ impl ClaudeTrack {
     /// Before pick-up, follow whether a turn is running, from the lines
     /// read since the send. A helper's or meta line changes nothing.
     fn note_before_pick_up(&mut self, value: &serde_json::Value, kind: &str, expected: &str) {
-        if is_helper_line(value) {
-            return;
+        if let Some(running) = turn_running_after(value, kind, expected) {
+            self.running_before_pick_up = running;
         }
-        match kind {
-            "assistant" => {
-                let reason = value
-                    .get("message")
-                    .and_then(|message| json_text(message, "stop_reason"));
-                self.running_before_pick_up = reason != Some("end_turn");
-            }
-            "user" => {
-                self.running_before_pick_up =
-                    later_user_line(value, expected) != LaterUserLineV1::Interrupt;
-            }
-            "queue-operation" if is_absorbed_mid_turn(value) => {
-                self.running_before_pick_up = true;
-            }
-            _ => {}
+    }
+
+    /// Seed "a turn is running" from the lines just before the send, once,
+    /// before anything after it is read: a turn already running when the
+    /// message was sent is then known even if the pick-up is the next line.
+    pub(super) fn seed_running_before(&mut self, path: &Path, offset: u64, expected: &str) {
+        if !self.seeded {
+            self.seeded = true;
+            self.running_before_pick_up = claude_running_at(path, offset, expected);
         }
     }
 
@@ -2983,6 +3053,11 @@ fn look_at(
     let sent_ms = timestamp_ms(Some(&input.task.started_at))?;
     match track {
         Track::Claude(cursor, track) => {
+            track.seed_running_before(
+                path,
+                input.watch.session_file_length,
+                &input.watch.message_sha256,
+            );
             for (end, line) in cursor.read_new_ending(path)? {
                 track.observe_ending(end, &line, sent_ms, &input.watch.message_sha256);
             }
