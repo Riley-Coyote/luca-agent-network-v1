@@ -1655,6 +1655,15 @@ fn is_helper_line(value: &serde_json::Value) -> bool {
 /// An `end_turn`, an interrupt or an error reply ends a turn; any other
 /// assistant line, any other user line and an absorbed queue line show one
 /// running.
+///
+/// Named limits, both on the safe side or narrow:
+/// - A user line with no origin marks (for example a local slash command's
+///   own lines, which the repo's fixtures show unmarked) reads as running.
+///   If it is the last line that says before the send, the reply to that
+///   message is never handed back.
+/// - A Stop hook that blocks after an `end_turn` writes only meta feedback,
+///   so a send whose offset falls between that feedback and the next
+///   assistant line reads as not running although the turn goes on.
 fn turn_running_after(value: &serde_json::Value, kind: &str, expected: &str) -> Option<bool> {
     if is_helper_line(value) {
         return None;
