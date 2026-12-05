@@ -6,8 +6,11 @@
  * calm   a quiet word.
  * asks   the one thing that wants the person, and the only one at weight
  *        500: ink, the signal's 6px dot (the app page's own "Needs you").
- * done   an ending, said once, a step quieter than an ask: ink at the
- *        regular weight, no mark, its time in the quiet ink.
+ *        Where it is answered (" in Claude Code") is not the ask: regular
+ *        weight, in the names' grey.
+ * done   an ending, said once and quiet: the word in the names' grey at
+ *        the regular weight, no mark, its time in the faint grey. Nothing
+ *        on a finished row is brighter than its name.
  * unsure a ring; failed a filled dot. Never by colour alone.
  * alive  work going on: a small dot that breathes, and rests under reduced
  *        motion. */
@@ -34,11 +37,16 @@
 
 .luca-followed-tag:is(
   [data-tone="asks"],
-  [data-tone="done"],
   [data-tone="unsure"],
   [data-tone="failed"]
 ) {
   color: hsl(var(--mn-ink, var(--foreground)));
+}
+
+.luca-followed-tag[data-tone="done"],
+.luca-followed-tag__where {
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
+  font-weight: 400;
 }
 
 .luca-followed-tag[data-tone="asks"] {
@@ -97,6 +105,18 @@
   letter-spacing: 0.01em;
 }
 
-[data-shell-rail] .luca-followed-tag[data-tone="calm"] {
+[data-shell-rail]
+  .luca-followed-tag:is([data-tone="calm"], [data-tone="done"]) {
   color: var(--rail-faint, hsl(var(--mn-ink-faint, var(--muted-foreground))));
+}
+
+/* On Needs you, a followed session's ask is its item's third line, never
+ * louder than its title: the page's button-label size, and its top where
+ * an own ask's first line under who asks sits ("Details"). */
+.luca-ask[data-needs-kind="followed"] .luca-ask-answers {
+  margin-top: -4px;
+}
+
+.luca-ask[data-needs-kind="followed"] .luca-followed-tag {
+  font-size: 0.78125rem;
 }

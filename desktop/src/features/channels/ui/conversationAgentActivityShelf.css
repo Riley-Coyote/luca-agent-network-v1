@@ -806,10 +806,26 @@
   height: auto;
 }
 
+/* A one-line work row in the stack is 44px; a row with a second line
+ * (Luca's own task) grows to hold it. */
 :root[data-luca-frame] .luca-room-stack .luca-activity-shelf__inner,
 :root[data-luca-frame] .luca-room-stack .luca-activity-shelf__handoff {
-  min-height: 60px;
+  min-height: 44px;
   padding-inline: 36px 8px;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-activity-item:not(.luca-runtime-task-item) {
+  height: auto;
+  min-height: 44px;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-activity-item:not(.luca-runtime-task-item)
+  .luca-activity-item__resident {
+  min-height: 44px;
 }
 
 /* With only hand-offs in the panel, the empty line above them goes. */

@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import {
   handoffAccessibleNames,
   handoffAnnouncement,
+  handoffRowsSharingName,
+  handoffTooltip,
   handoffRevision,
   handoffRow,
   handoffStillDismissed,
@@ -98,8 +100,8 @@ describe("the hand-off row table", () => {
     );
     assert.match(step("finished")?.word ?? "", /^Finished · /);
     assert.equal(step("finished")?.tone, "done");
-    assert.equal(step("interrupted")?.word, "Stopped in Claude Code");
-    assert.equal(step("failed")?.word, "Hit an error in Claude Code");
+    assert.equal(step("interrupted")?.word, "Stopped");
+    assert.equal(step("failed")?.word, "Hit an error");
   });
 
   it("keeps an ending until it is dismissed, and never closes a live row", () => {
@@ -446,18 +448,86 @@ describe("which hand-off rows the conversation shows", () => {
       ),
     ];
     const names = handoffAccessibleNames(rows);
+    // Always the name, what was asked, and the state; a count where still
+    // equal.
     assert.deepEqual(Object.fromEntries(names), {
-      a: "Claude Code · exact-project, Delivered, 1",
-      b: "Claude Code · exact-project, Not sure it arrived",
-      c: "Claude Code · exact-project, Delivered, 2",
-      d: "Claude Code · Fix the composer",
-      e: "Codex · Weekly report",
+      a: "Claude Code · exact-project, Pass the release note along, Delivered, 1",
+      b: "Claude Code · exact-project, Pass the release note along, Not sure it arrived",
+      c: "Claude Code · exact-project, Pass the release note along, Delivered, 2",
+      d: "Claude Code · Fix the composer, Pass the release note along, Sending…",
+      e: "Codex · Weekly report, Pass the release note along, Sending…",
     });
     assert.equal(new Set(names.values()).size, rows.length);
-    // One untitled row alone keeps its plain name.
+    // One row alone still carries what was asked and its state.
     assert.deepEqual(Object.fromEntries(handoffAccessibleNames([rows[0]])), {
-      a: "Claude Code · exact-project",
+      a: "Claude Code · exact-project, Pass the release note along, Delivered",
     });
+    // A row named by its summary does not say it twice.
+    const bySummary = handoffRow(
+      task({ taskId: "f", targetLabel: null, workingFolder: null }),
+    );
+    assert.deepEqual(Object.fromEntries(handoffAccessibleNames([bySummary])), {
+      f: "Claude Code · Pass the release note along, Sending…",
+    });
+  });
+
+  it("the tooltip is the label and what was asked, never the state", () => {
+    const row = handoffRow(
+      task({
+        taskId: "e",
+        runtimeFamily: "codex",
+        targetLabel: "Weekly report",
+      }),
+    );
+    assert.equal(
+      handoffTooltip(row),
+      "Codex · Weekly report, Pass the release note along",
+    );
+    // A row named by its summary does not say it twice.
+    const bySummary = handoffRow(
+      task({ taskId: "f", targetLabel: null, workingFolder: null }),
+    );
+    assert.equal(
+      handoffTooltip(bySummary),
+      "Claude Code · Pass the release note along",
+    );
+  });
+});
+
+describe("handoffRowsSharingName: what was asked shows only to tell rows apart", () => {
+  const row = (taskId, shown, summary = `Asked ${taskId}`) => ({
+    taskId,
+    shown,
+    summary,
+  });
+  it("two alike both show it", () => {
+    assert.deepEqual(
+      [...handoffRowsSharingName([row("a", "notes"), row("b", "notes")])],
+      ["a", "b"],
+    );
+  });
+  it("three with two alike: only those two", () => {
+    assert.deepEqual(
+      [
+        ...handoffRowsSharingName([
+          row("a", "notes"),
+          row("b", "grid"),
+          row("c", "notes"),
+        ]),
+      ],
+      ["a", "c"],
+    );
+  });
+  it("none alike: none", () => {
+    assert.equal(
+      handoffRowsSharingName([row("a", "notes"), row("b", "grid")]).size,
+      0,
+    );
+  });
+  it("a row leaving makes the other drop its piece", () => {
+    const both = [row("a", "notes"), row("b", "notes")];
+    assert.equal(handoffRowsSharingName(both).has("a"), true);
+    assert.equal(handoffRowsSharingName(both.slice(0, 1)).has("a"), false);
   });
 });
 

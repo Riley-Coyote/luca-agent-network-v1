@@ -1183,6 +1183,104 @@ test("a native-app follow-up locks the exact target and preserves its permission
   ).toEqual([]);
 });
 
+const WP80_OUT =
+  process.env.WP80_OUT ??
+  "/private/tmp/claude-501/s/366937360359/scratchpad/map-dec4/wp80";
+
+async function raiseSend(page: Page, light: boolean, message: string) {
+  await quietShell(page, false, light);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1311, height: 995 });
+  await open(page, { tasks: [priorTask()] });
+  return raise(
+    page,
+    proposal({
+      operation: "send_message",
+      runtimeFamily: "claude_code",
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetLabel: "Release notes",
+      targetWorkingFolder: TARGET_FOLDER,
+      summary: "Tighten the release notes",
+      message,
+    }),
+  );
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`a one-line send shows the message itself (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseSend(
+      page,
+      light,
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message")).toHaveText(
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message-toggle")).toHaveCount(
+      0,
+    );
+    // The summary is not drawn as if it were the message.
+    await expect(card).not.toContainText("Tighten the release notes");
+    await waitForAnimations(page);
+    await page.screenshot({
+      path: `${WP80_OUT}/C-card-one-line-1311-${scheme}.png`,
+    });
+  });
+
+  test(`a twelve-line send shows six, then Show all, never cut silently (${scheme})`, async ({
+    page,
+  }) => {
+    const twelve = Array.from(
+      { length: 12 },
+      (_, index) => `Line ${index + 1} of the note.`,
+    ).join("\n");
+    const card = await raiseSend(page, light, twelve);
+    const text = card.getByTestId("runtime-task-message");
+    const toggle = card.getByTestId("runtime-task-message-toggle");
+    await expect(toggle).toHaveText("Show all · 12 lines");
+    const lines = () =>
+      text.evaluate((element) =>
+        Math.round(
+          element.clientHeight /
+            Number.parseFloat(getComputedStyle(element).lineHeight),
+        ),
+      );
+    expect(await lines()).toBe(6);
+    await waitForAnimations(page);
+    await page.screenshot({
+      path: `${WP80_OUT}/C-card-twelve-lines-1311-${scheme}.png`,
+    });
+    await toggle.click();
+    await expect(toggle).toHaveText("Show less");
+    expect(await lines()).toBe(12);
+  });
+}
+
+test("an older host's send says its summary is the first line", async ({
+  page,
+}) => {
+  await open(page, { tasks: [priorTask()] });
+  const card = await raise(
+    page,
+    proposal({
+      operation: "send_message",
+      runtimeFamily: "codex",
+      sourceId: "opaque-source-ref",
+      sessionId: "opaque-session-ref",
+      targetLabel: "The exact requested Codex session",
+      targetWorkingFolder: TARGET_FOLDER,
+    }),
+  );
+  await expect(card).toContainText(
+    "First line: Update the release notes for beta 7.",
+  );
+  await expect(card.getByTestId("runtime-task-message")).toHaveCount(0);
+});
+
 test("saved-session continuation offers Continue, not a new task or target override", async ({
   page,
 }) => {

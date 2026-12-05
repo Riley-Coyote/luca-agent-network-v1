@@ -8,6 +8,7 @@ import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { harnessTimeLabel } from "@/shared/lib/rowTimeLabel";
 import {
   type FollowedWords,
+  followedEnding,
   type NeedsYouKind,
   runtimeTaskWords,
   sessionActivityWords,
@@ -53,8 +54,9 @@ function nativeOwned(task: RuntimeTaskProjection): boolean {
 /**
  * Lifecycle comes from a receipt or an explicit native live signal, never
  * mtime. The words are the one mapping's (`followedWords.ts`, WP-80). A
- * message handed to the other app has none of its own here (its session's
- * own activity speaks for the row). A running task that is waiting on the
+ * message handed to the other app has none of its own here while it is
+ * under way (its session's own activity speaks for the row); once its
+ * session ended, it takes the stack's words ("Finished"). A running task that is waiting on the
  * person says what it waits on ("Needs your OK"), never "Working".
  */
 export function taskPresentation(
@@ -65,6 +67,13 @@ export function taskPresentation(
   word: string | null;
   words: FollowedWords | null;
 } {
+  const ending = nativeOwned(task) ? followedEnding(task) : null;
+  if (ending)
+    return {
+      state: ending.tone === "failed" ? "failed" : "ready",
+      word: ending.word,
+      words: ending,
+    };
   if (nativeOwned(task))
     return {
       state:
@@ -381,7 +390,8 @@ export function canStopHarnessTask(
   );
 }
 
-/** "Open now" needs an explicit live session or an admitted nonterminal task. */
+/** "Open now" needs an explicit live session or an admitted nonterminal task.
+ *  A followed message whose session ended is not open (WP-80). */
 export function isHarnessRowOpen(row: HarnessRow): boolean {
   return (
     row.session?.liveState === "live" ||
@@ -389,7 +399,8 @@ export function isHarnessRowOpen(row: HarnessRow): boolean {
       row.task &&
         ["queued", "active", "stopping", "awaiting_native"].includes(
           row.task.state,
-        ),
+        ) &&
+        !followedEnding(row.task),
     )
   );
 }

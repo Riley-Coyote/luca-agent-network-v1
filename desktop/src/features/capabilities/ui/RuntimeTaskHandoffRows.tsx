@@ -13,12 +13,16 @@ import {
 } from "@/shared/api/tauriRuntimeTasks";
 import type { RelayEvent } from "@/shared/api/types";
 import { HarnessLogo } from "@/shared/ui/HarnessLogo";
+import "./handoffAsked.css";
 import { FollowedTag } from "./FollowedTag";
+import { wantsALook } from "../lib/followedWords";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import {
   type HandoffRow,
   handoffAccessibleNames,
+  handoffTooltip,
   handoffAnnouncement,
+  handoffRowsSharingName,
   handoffRevision,
   handoffRow,
   visibleHandoffRows,
@@ -200,7 +204,9 @@ export function useRuntimeTaskHandoffRows({
       } catch {
         // The row still closes for this window without browser storage.
       }
-      if (!row.problem) return;
+      // A row that wants a look is the rail's issue too: closing it here
+      // closes it there.
+      if (!row.problem && !wantsALook(row)) return;
       try {
         const latest = readTaskNoticeMemory(localStorage, scope, since.current);
         writeTaskNoticeMemory(
@@ -224,14 +230,20 @@ export function useRuntimeTaskHandoffRows({
 /** One hand-off, drawn as the panel's other rows are: mark, label, the
  *  mapping's tag (WP-80), its actions on the row's one right edge. */
 export function RuntimeTaskHandoffLine({
+  asked = false,
   name,
   onDismiss,
   row,
+  tooltip,
 }: {
+  /** Show what was asked after the name: another row showing shares it. */
+  asked?: boolean;
   /** The row's name for its buttons, unique among the rows showing. */
   name: string;
   onDismiss: (taskId: string) => void;
   row: HandoffRow;
+  /** What a pointer's hover shows: the full label and what was asked. */
+  tooltip: string;
 }) {
   const [opening, setOpening] = React.useState(false);
   const navigate = useNavigate();
@@ -269,10 +281,16 @@ export function RuntimeTaskHandoffLine({
                 search: { task: row.taskId },
               })
             }
-            title={row.label}
+            title={tooltip}
             type="button"
           >
-            {row.shown}
+            <span className="luca-handoff-item__shown">{row.shown}</span>
+            {asked ? (
+              <span className="luca-handoff-item__asked">
+                {" · "}
+                {row.summary}
+              </span>
+            ) : null}
           </button>
           <FollowedTag
             className="luca-activity-item__label luca-handoff-item__word"
@@ -284,13 +302,7 @@ export function RuntimeTaskHandoffLine({
         <span className="luca-handoff-item__actions">
           {row.canOpen ? (
             <button
-              aria-label={
-                // Unique by its label alone: name the session. Otherwise the
-                // row's unique name keeps two equal rows apart.
-                name === row.label && row.shown !== row.app
-                  ? `Open ${row.shown} in ${row.app}`
-                  : `Open in ${row.app}, ${name}`
-              }
+              aria-label={`Open ${name}, in ${row.app}`}
               className="luca-activity-item__action"
               disabled={opening}
               onClick={() => {
@@ -332,9 +344,22 @@ export function RuntimeTaskHandoffLine({
   );
 }
 
-/** The rows' button names, unique among the rows showing. */
+/** For each row showing: its name for its buttons (unique, with what was
+ *  asked and its state), its tooltip (label and what was asked), and whether
+ *  it shows what was asked after its name (only where two rows showing
+ *  share a name). */
 export function useHandoffAccessibleNames(rows: readonly HandoffRow[]) {
-  return React.useMemo(() => handoffAccessibleNames(rows), [rows]);
+  return React.useMemo(() => {
+    const names = handoffAccessibleNames(rows);
+    const sharing = handoffRowsSharingName(rows);
+    return {
+      of: (row: HandoffRow) => ({
+        asked: sharing.has(row.taskId),
+        name: names.get(row.taskId) ?? row.label,
+        tooltip: handoffTooltip(row),
+      }),
+    };
+  }, [rows]);
 }
 
 /**

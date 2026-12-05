@@ -9,6 +9,7 @@ import {
   followedTimeLabel,
   runtimeTaskWords,
   saysWordAtRest,
+  wantsALook,
   sessionActivityWords,
   taskNeedsYou,
 } from "./followedWords.ts";
@@ -74,15 +75,8 @@ describe("followedMessageWords: a proven step beats the send", () => {
     ["picked_up", {}, "picked_up", "Picked up", "calm", false],
     ["working", {}, "working", "Working", "calm", true],
     ["finished", {}, "finished", "Finished · 2:14 pm", "done", false],
-    [
-      "interrupted",
-      {},
-      "interrupted",
-      "Stopped in Claude Code",
-      "unsure",
-      false,
-    ],
-    ["failed", {}, "failed", "Hit an error in Claude Code", "failed", false],
+    ["interrupted", {}, "interrupted", "Stopped", "unsure", false],
+    ["failed", {}, "failed", "Hit an error", "failed", false],
     ["not_delivered", {}, "not_delivered", "Not delivered", "failed", false],
   ];
   for (const [name, extra, stage, tag, tone, alive] of cases)
@@ -130,17 +124,17 @@ describe("followedMessageWords: a proven step beats the send", () => {
     );
   });
 
-  it("names Codex where Codex is the app", () => {
-    assert.equal(
+  it("names Codex where Codex is the app, and only on needs-you", () => {
+    const codex = (step) =>
       followedMessageWords(
-        sent({
-          runtimeFamily: "codex",
-          nativeProgress: { step: "failed", at: AT },
-        }),
+        sent({ runtimeFamily: "codex", nativeProgress: { step, at: AT } }),
         NOW,
-      ).tag,
-      "Hit an error in Codex",
-    );
+      );
+    assert.equal(codex("needs_you").tag, "Needs you in Codex");
+    assert.equal(codex("needs_you").where, " in Codex");
+    assert.equal(codex("failed").tag, "Hit an error");
+    assert.equal(codex("failed").where, "");
+    assert.equal(codex("interrupted").tag, "Stopped");
   });
 
   it("an ending's time follows the app page's row time", () => {
@@ -165,7 +159,7 @@ describe("followedMessageWords: a follow that ended", () => {
       sent({ nativeFollowEnded: "could_never_be_followed" }),
       NOW,
     );
-    assert.equal(words.tag, "Delivered · can't follow it from here");
+    assert.equal(words.tag, "Delivered · can't follow it");
     assert.equal(words.tone, "calm");
   });
 
@@ -215,6 +209,54 @@ describe("followedMessageWords: a follow that ended", () => {
         NOW,
       ).tag,
       "Delivered · no news for a day",
+    );
+  });
+
+  it("lost track keeps the last tag, says can't follow it, and is unsure", () => {
+    const words = followedMessageWords(
+      sent({
+        nativeFollowEnded: "lost_track",
+        nativeProgress: { step: "working", at: AT },
+      }),
+      NOW,
+    );
+    assert.equal(words.tag, "Working · can't follow it");
+    assert.equal(words.short, "No news");
+    assert.equal(words.tone, "unsure");
+    assert.equal(words.alive, false);
+  });
+
+  it("lost track with no step says Delivered · can't follow it", () => {
+    const words = followedMessageWords(
+      sent({ nativeFollowEnded: "lost_track" }),
+      NOW,
+    );
+    assert.equal(words.tag, "Delivered · can't follow it");
+    assert.equal(words.short, "No news");
+  });
+
+  it("lost track is never applied over an ending", () => {
+    for (const [step, tag] of [
+      ["finished", "Finished · 2:14 pm"],
+      ["failed", "Hit an error"],
+      ["interrupted", "Stopped"],
+    ])
+      assert.equal(
+        followedMessageWords(
+          sent({
+            nativeFollowEnded: "lost_track",
+            nativeProgress: { step, at: AT },
+          }),
+          NOW,
+        ).tag,
+        tag,
+      );
+    assert.equal(
+      followedMessageWords(
+        sent({ state: "failed", nativeFollowEnded: "lost_track" }),
+        NOW,
+      ).tag,
+      "Not delivered",
     );
   });
 
@@ -274,7 +316,7 @@ describe("runtimeTaskWords: a task Polyphonic runs", () => {
         ["Stopping", "calm"],
         ["Stopped", "unsure"],
         ["Stopped when the app closed", "unsure"],
-        ["Hit an error in Claude Code", "failed"],
+        ["Hit an error", "failed"],
       ],
     );
   });
@@ -308,11 +350,41 @@ describe("needsYouCount", () => {
   });
 });
 
+describe("wantsALook", () => {
+  it("an error, or a send not known to have arrived; nothing else", () => {
+    const at = (overrides) => followedMessageWords(sent(overrides), NOW);
+    assert.equal(wantsALook(at({ state: "failed" })), true);
+    assert.equal(wantsALook(at({ state: "interrupted" })), true);
+    assert.equal(
+      wantsALook(at({ nativeProgress: { step: "failed", at: AT } })),
+      true,
+    );
+    for (const step of ["finished", "interrupted", "working", "needs_you"])
+      assert.equal(
+        wantsALook(at({ nativeProgress: { step, at: AT } })),
+        false,
+        step,
+      );
+    assert.equal(wantsALook(at({})), false);
+    assert.equal(wantsALook(at({ nativeFollowEnded: "lost_track" })), false);
+  });
+});
+
 describe("followedRank", () => {
-  it("puts what wants the person first, then work, then the rest", () => {
-    assert.equal(followedRank({ tone: "asks", alive: false }), 0);
-    assert.equal(followedRank({ tone: "calm", alive: true }), 1);
-    assert.equal(followedRank({ tone: "done", alive: false }), 2);
+  it("needs you, wants a look, working, on its way, then the rest", () => {
+    const at = (overrides) => followedMessageWords(sent(overrides), NOW);
+    const ranks = [
+      at({ nativeProgress: { step: "needs_you", at: AT } }),
+      at({ nativeProgress: { step: "failed", at: AT } }),
+      at({ state: "interrupted" }),
+      at({ nativeProgress: { step: "working", at: AT } }),
+      at({ state: "queued" }),
+      at({}),
+      at({ nativeProgress: { step: "picked_up", at: AT } }),
+      at({ nativeProgress: { step: "finished", at: AT } }),
+      at({ nativeProgress: { step: "interrupted", at: AT } }),
+    ].map(followedRank);
+    assert.deepEqual(ranks, [0, 1, 1, 2, 3, 3, 3, 4, 4]);
   });
 });
 
@@ -348,7 +420,7 @@ describe("the forms under the app's own name", () => {
       sent({ nativeProgress: { step: "failed", at: AT } }),
       NOW,
     );
-    assert.equal(failed.tag, "Hit an error in Claude Code");
+    assert.equal(failed.tag, "Hit an error");
     assert.equal(failed.short, "Error");
     assert.equal(failed.shortTag, "Hit an error");
     const stopped = followedMessageWords(
@@ -404,6 +476,10 @@ describe("the forms under the app's own name", () => {
       ),
       followedMessageWords(
         step("working", { nativeFollowEnded: "stopped_after_a_day" }),
+        NOW,
+      ),
+      followedMessageWords(
+        step("working", { nativeFollowEnded: "lost_track" }),
         NOW,
       ),
       ...[
@@ -489,6 +565,31 @@ describe("saysWordAtRest: the rail's rule", () => {
             completedAt: new Date(day(-1)).toISOString(),
           }),
           { now: NOW },
+        ),
+        NOW,
+      ),
+      false,
+    );
+  });
+  it("a row that wants a look always says its word, never a bare time", () => {
+    const failedYesterday = followedMessageWords(
+      sent({ nativeProgress: { step: "failed", at: day(-1) } }),
+      NOW,
+    );
+    assert.equal(saysWordAtRest(failedYesterday, NOW), true);
+    assert.equal(
+      saysWordAtRest(
+        followedMessageWords(sent({ state: "interrupted" }), NOW),
+        NOW,
+      ),
+      true,
+    );
+    // Stopped yesterday does not want a look: it rests on its time.
+    assert.equal(
+      saysWordAtRest(
+        followedMessageWords(
+          sent({ nativeProgress: { step: "interrupted", at: day(-1) } }),
+          NOW,
         ),
         NOW,
       ),

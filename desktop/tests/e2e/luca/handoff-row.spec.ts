@@ -486,16 +486,44 @@ test("every row's buttons have a name no other row shares", async ({
   expect(new Set(names).size).toBe(names.length);
   // Each row's name is a way to its session's page here (WP-80), then its
   // buttons.
+  // Every name carries the session, what was asked and the state (WP-80
+  // round 2); a count only where all three are equal.
+  const asked = "Pass the release note to the open session";
+  // What wants a look comes first (round 2, ruling 7a).
   expect(names).toEqual([
-    "Go to Claude Code · release, Delivered, 1",
-    "Dismiss Claude Code · release, Delivered, 1",
-    "Go to Claude Code · release, Delivered, 2",
-    "Dismiss Claude Code · release, Delivered, 2",
-    "Go to Claude Code · release, Not sure it arrived",
-    "Dismiss Claude Code · release, Not sure it arrived",
-    "Go to Codex · Weekly report",
-    "Open Weekly report in Codex",
-    "Dismiss Codex · Weekly report",
+    `Go to Claude Code · release, ${asked}, Not sure it arrived`,
+    `Dismiss Claude Code · release, ${asked}, Not sure it arrived`,
+    `Go to Claude Code · release, ${asked}, Delivered, 1`,
+    `Dismiss Claude Code · release, ${asked}, Delivered, 1`,
+    `Go to Claude Code · release, ${asked}, Delivered, 2`,
+    `Dismiss Claude Code · release, ${asked}, Delivered, 2`,
+    `Go to Codex · Weekly report, ${asked}, Delivered`,
+    `Open Codex · Weekly report, ${asked}, Delivered, in Codex`,
+    `Dismiss Codex · Weekly report, ${asked}, Delivered`,
+  ]);
+  // The rows named alike show what was asked after the name; the one named
+  // apart does not. Their tooltips always carry it, and never the state.
+  const pieces = await rows.evaluateAll((each) =>
+    each.map((row) => ({
+      asked:
+        row.querySelector(".luca-handoff-item__asked")?.textContent ?? null,
+      title: row
+        .querySelector(".luca-handoff-item__name")
+        ?.getAttribute("title"),
+    })),
+  );
+  record("asked-pieces", pieces);
+  expect(pieces.map((piece) => piece.asked)).toEqual([
+    ` · ${asked}`,
+    ` · ${asked}`,
+    ` · ${asked}`,
+    null,
+  ]);
+  expect(pieces.map((piece) => piece.title)).toEqual([
+    `Claude Code · release, ${asked}`,
+    `Claude Code · release, ${asked}`,
+    `Claude Code · release, ${asked}`,
+    `Codex · Weekly report, ${asked}`,
   ]);
 });
 
@@ -703,15 +731,19 @@ test("two hand-offs at once are two rows, oldest first", async ({ page }) => {
   const first = row(page, "handoff-first");
   const second = row(page, "handoff-second");
   await expect(first).toContainText("Sending…");
-  // The mark names the app: the row shows the session's name alone, with
-  // the full label kept for a pointer's hover.
+  // The mark names the app: the row shows the session's name alone. A
+  // pointer's hover gets what the row can't show: the full label and what
+  // was asked. The state is in the row, so the tooltip leaves it out.
   await expect(second).toContainText("Weekly report");
   await expect(second.locator(".luca-activity-item__label").first()).toHaveText(
     "Weekly report",
   );
   await expect(
     second.locator(".luca-activity-item__label").first(),
-  ).toHaveAttribute("title", "Codex · Weekly report");
+  ).toHaveAttribute(
+    "title",
+    "Codex · Weekly report, Pass the release note to the open session",
+  );
   // The seeds were saved a minute ahead; the host's report comes after them.
   await update(page, "handoff-second", {
     state: "awaiting_native",
@@ -916,11 +948,12 @@ async function restingPanel(page: Page) {
 test("the panel rests on whole rows and the first line of the next when they don't all fit", async ({
   page,
 }) => {
-  await open(page, { runtimeTasks: sendingRows(7) });
-  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(7);
+  // Nine: at 44px a row, seven now fit whole (WP-80 round 2).
+  await open(page, { runtimeTasks: sendingRows(9) });
+  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(9);
   // A conversation with a message in it: the panel rests at 40% of it.
   await sendOwnerMessage(page, "Where are they all?");
-  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(7);
+  await expect(page.locator('[data-testid^="handoff-row-"]')).toHaveCount(9);
   const wide = await restingPanel(page);
   await still(page, "19-peek-row-1311");
   await page.setViewportSize(NARROW);
@@ -928,7 +961,17 @@ test("the panel rests on whole rows and the first line of the next when they don
   await still(page, "19-peek-row-900", NARROW);
   record("peek-seven", { wide, narrow });
   for (const each of [wide, narrow]) {
-    expect(each.rows).toHaveLength(7);
+    // The premise, in plain numbers: the rows together are taller than the
+    // rest height, so they cannot all fit.
+    const rowsHeight = each.rows.reduce(
+      (sum, row) => sum + (row.bottom - row.top),
+      0,
+    );
+    expect(
+      rowsHeight,
+      `the rows (${rowsHeight}px) must be taller than the rest height (${each.withoutRule}px)`,
+    ).toBeGreaterThan(each.withoutRule);
+    expect(each.rows).toHaveLength(9);
     expect(each.scrolls).toBe(true);
     // Never taller than the plain rest height.
     expect(each.rest).toBeLessThanOrEqual(each.withoutRule);

@@ -38,6 +38,17 @@ test("needsYou_countsEveryKind_andSaysNothingAtZero", () => {
     }),
     4,
   );
+  // A followed session in another app that waits on you counts once (WP-80).
+  assert.equal(
+    needsYouCount({
+      permissions: 1,
+      questions: 0,
+      proposals: 0,
+      pausedExchanges: 0,
+      followed: 2,
+    }),
+    3,
+  );
   assert.equal(needsYouNote(0), undefined);
   assert.equal(needsYouNote(4), "4");
   assert.equal(needsYouNote(140), "99+");

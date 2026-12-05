@@ -24,6 +24,10 @@ import {
   placeNoteTime,
 } from "@/app/shell/placeRails/PlacePage";
 import { PlacePageHead } from "@/app/shell/placeRails/PlacePageHead";
+import {
+  FollowedNeedRow,
+  useFollowedNeedItems,
+} from "@/app/shell/placeRails/FollowedNeedsList";
 import { type NeedsYou, useNeedsYou } from "@/app/shell/placeRails/useNeedsYou";
 import { ProposalAsk } from "@/features/capabilities/ui/RuntimeTaskProposalConfirmation";
 import { WaitingNote } from "@/features/capabilities/ui/WaitingWords";
@@ -190,7 +194,12 @@ export function useNeedsYouItemsOf(needs: NeedsYou) {
 }
 
 export function NeedsYouCard() {
-  const { items, nameOf, openItem, roomOf, sourceIdsOf } = useNeedsYouItems();
+  const needs = useNeedsYou();
+  const { items, nameOf, openItem, roomOf, sourceIdsOf } =
+    useNeedsYouItemsOf(needs);
+  // Sessions in other apps that wait on you, after Polyphonic's own (WP-80).
+  const followed = useFollowedNeedItems(needs.followed);
+  const total = items.length + followed.length;
 
   // An answered item leaves while it holds focus: focus moves on to the
   // next item's first control, or after the last to the empty line.
@@ -210,11 +219,16 @@ export function NeedsYouCard() {
 
   // The head's one line (WP-33, Decided 1): how many wait, and from whom,
   // in the order they ask.
-  const askers = [...new Set(items.map((item) => nameOf(item.askedBy)))];
+  const askers = [
+    ...new Set([
+      ...items.map((item) => nameOf(item.askedBy)),
+      ...followed.map((item) =>
+        item.task.runtimeFamily === "codex" ? "Codex" : "Claude Code",
+      ),
+    ]),
+  ];
   const state =
-    items.length > 0
-      ? `${items.length} waiting, from ${namesAsList(askers)}`
-      : undefined;
+    total > 0 ? `${total} waiting, from ${namesAsList(askers)}` : undefined;
 
   return (
     <PlacePage testId="needs-you-card">
@@ -236,7 +250,7 @@ export function NeedsYouCard() {
           ))}
         </div>
       ) : null}
-      {items.length === 0 ? (
+      {total === 0 ? (
         <p
           className="luca-place-page-line"
           data-testid="needs-you-empty"
@@ -247,7 +261,7 @@ export function NeedsYouCard() {
         </p>
       ) : (
         <section aria-label="Waiting on you" className="luca-place-group">
-          <PlaceSectionLabel count={items.length} label="Waiting on you" />
+          <PlaceSectionLabel count={total} label="Waiting on you" />
           <ul
             className="luca-ask-list luca-place-plate"
             onFocus={onFocus}
@@ -262,6 +276,13 @@ export function NeedsYouCard() {
                 onOpen={() => openItem(item)}
                 projectSourceIds={sourceIdsOf(item.conversationId)}
                 roomOf={roomOf}
+              />
+            ))}
+            {followed.map((item) => (
+              <FollowedNeedRow
+                item={item}
+                key={item.task.taskId}
+                nameOf={nameOf}
               />
             ))}
           </ul>

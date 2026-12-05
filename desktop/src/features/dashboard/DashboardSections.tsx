@@ -3,6 +3,8 @@ import { HarnessFace } from "@/app/shell/placeRails/placeFaces";
 import { folderName } from "@/app/shell/placeRails/appTask";
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import {
+  followedUnderWay,
+  isFollowedMessage,
   runtimeTaskWords,
   taskNeedsYou,
 } from "@/features/capabilities/lib/followedWords";
@@ -28,8 +30,13 @@ function TaskTag({ task }: { task: RuntimeTaskProjection }) {
   return words ? <FollowedTag form="word" words={words} /> : null;
 }
 
+/** Work in motion: a running task, or a message handed to another app while
+ *  it is under way, by the same test the rail uses (WP-80). A follow that
+ *  ended, or no news for a day, is not in motion. */
 export function dashboardTaskInMotion(task: RuntimeTaskProjection) {
-  return dashboardTaskActive(task) || task.state === "awaiting_native";
+  if (dashboardTaskActive(task)) return true;
+  if (isFollowedMessage(task)) return followedUnderWay(task);
+  return task.state === "awaiting_native";
 }
 
 export function DashboardWork({

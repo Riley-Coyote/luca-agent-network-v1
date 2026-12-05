@@ -8,7 +8,12 @@ import {
 import {
   useAllRuntimeTaskProposals,
   useAllRuntimeTaskProposalsStanding,
+  useAllRuntimeTasks,
 } from "@/features/capabilities/useAllRuntimeTasks";
+import {
+  type FollowedNeed,
+  followedNeeds,
+} from "@/features/notifications/lib/followedNotifications";
 import {
   useManagedInputs,
   useManagedInputsStanding,
@@ -35,7 +40,9 @@ import type { ListStanding } from "@/shared/lib/listStanding";
  * What is waiting on you, from the lists that hold it (WP-14,
  * Decided 3): permission requests and questions, app-wide; every
  * conversation's open runtime-task proposals and project asks (WP-44); every
- * exchange paused for your word. `count` is what the Activity icon and the rail's row say.
+ * exchange paused for your word; and every followed session in another app
+ * that waits on you (WP-80), answered in that app. `count` is what the Chats
+ * icon, the rail's row and Needs you say: one set, counted once.
  */
 export type NeedsYou = {
   permissions: PendingManagedPermission[];
@@ -43,6 +50,7 @@ export type NeedsYou = {
   proposals: RuntimeTaskProposal[];
   projects: ProjectProposalV1[];
   paused: ExchangeEntry[];
+  followed: FollowedNeed[];
   count: number;
 };
 
@@ -62,7 +70,7 @@ export type NeedsYouStanding = NeedsYou & {
   retry: Readonly<Record<NeedsYouList, () => void>>;
 };
 
-/** The five lists, gathered into one. */
+/** The five lists and the followed sessions, gathered into one. */
 function useGathered(
   permissions: PendingManagedPermission[],
   questions: PendingManagedInput[],
@@ -74,22 +82,26 @@ function useGathered(
     () => exchanges.filter((entry) => entry.phase === "paused"),
     [exchanges],
   );
+  const tasks = useAllRuntimeTasks();
+  const followed = React.useMemo(() => followedNeeds(tasks), [tasks]);
   return React.useMemo(
     () => ({
       count: needsYouCount({
+        followed: followed.length,
         pausedExchanges: paused.length,
         permissions: permissions.length,
         projects: projects.length,
         proposals: proposals.length,
         questions: questions.length,
       }),
+      followed,
       paused,
       permissions,
       projects,
       proposals,
       questions,
     }),
-    [paused, permissions, projects, proposals, questions],
+    [followed, paused, permissions, projects, proposals, questions],
   );
 }
 

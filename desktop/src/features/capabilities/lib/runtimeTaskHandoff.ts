@@ -64,6 +64,8 @@ export type HandoffRow = {
   /** What the row shows: the session's name alone (the mark already names
    *  the app), or the app's name when the session has none. */
   shown: string;
+  /** What was asked: the task's summary. */
+  summary: string;
   runtimeFamily: RuntimeTaskProjection["runtimeFamily"];
   canOpen: boolean;
   canRetry: boolean;
@@ -149,6 +151,7 @@ export function handoffRow(
     app,
     label: name ? `${app} · ${name}` : app,
     shown: name ?? app,
+    summary: task.summary.trim(),
     runtimeFamily: task.runtimeFamily,
     // The app can open only a Codex chat it sent to
     // (open_runtime_task_native_session, codex://threads/<id>). Claude Code
@@ -278,30 +281,41 @@ export function handoffAnnouncement(
     .join(". ");
 }
 
+/** What was asked, when it says more than the row's name already does. */
+function askedOf(row: Pick<HandoffRow, "shown" | "summary">): string | null {
+  const asked = row.summary.trim();
+  return asked && asked !== row.shown ? asked : null;
+}
+
+/**
+ * A row's tooltip: what the row can't show, the full label and what was
+ * asked. Its state stays out: the row shows it, and under a resting pointer
+ * it would go stale.
+ */
+export function handoffTooltip(
+  row: Pick<HandoffRow, "label" | "shown" | "summary">,
+): string {
+  return [row.label, askedOf(row)].filter(Boolean).join(", ");
+}
+
 /**
  * Each row's name for its buttons, unique among the rows showing: the label
- * (with the session's name when there is one); where two are equal, the state
- * word after it; where still equal, a count in the order they show.
+ * (with the session's name when there is one), what was asked, and its
+ * state, always; where two are still equal, a count in the order they show.
  */
 export function handoffAccessibleNames(
   rows: readonly HandoffRow[],
 ): Map<string, string> {
-  const repeated = (names: readonly string[]) => {
-    const counts = new Map<string, number>();
-    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
-    return (name: string) => (counts.get(name) ?? 0) > 1;
-  };
-  const labels = rows.map((row) => row.label);
-  const labelRepeats = repeated(labels);
-  const withWord = rows.map((row, index) =>
-    labelRepeats(labels[index]) ? `${row.label}, ${row.word}` : row.label,
+  const full = rows.map((row) =>
+    [row.label, askedOf(row), row.word].filter(Boolean).join(", "),
   );
-  const wordRepeats = repeated(withWord);
+  const counts = new Map<string, number>();
+  for (const name of full) counts.set(name, (counts.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();
   const names = new Map<string, string>();
   rows.forEach((row, index) => {
-    const name = withWord[index];
-    if (!wordRepeats(name)) {
+    const name = full[index] ?? row.label;
+    if ((counts.get(name) ?? 0) < 2) {
       names.set(row.taskId, name);
       return;
     }
@@ -310,4 +324,22 @@ export function handoffAccessibleNames(
     names.set(row.taskId, `${name}, ${count}`);
   });
   return names;
+}
+
+/**
+ * The rows that show what was asked after their name: only where two rows
+ * showing share a name, so the person can tell them apart. Read from the
+ * rows actually shown: when one leaves, the other drops its piece.
+ */
+export function handoffRowsSharingName(
+  rows: readonly Pick<HandoffRow, "taskId" | "shown" | "summary">[],
+): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  for (const row of rows)
+    counts.set(row.shown, (counts.get(row.shown) ?? 0) + 1);
+  return new Set(
+    rows
+      .filter((row) => (counts.get(row.shown) ?? 0) > 1 && askedOf(row))
+      .map((row) => row.taskId),
+  );
 }

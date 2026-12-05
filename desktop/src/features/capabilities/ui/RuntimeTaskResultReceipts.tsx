@@ -127,6 +127,8 @@ export function RuntimeTaskResultReceipt({
   const followed = nativeHandoff ? followedMessageWords(task) : null;
   // A hand-off leads with the session's real name, as its row does.
   const title = (nativeHandoff && handoffShownName(task)) || task.summary;
+  const asked =
+    nativeHandoff && task.summary.trim() !== title ? task.summary.trim() : "";
   const canReview = !nativeHandoff && task.state === "succeeded";
   const deliveryLabel = runtimeTaskDeliveryLabel(task);
   const summaryRetry = runtimeTaskSummaryRetry(task);
@@ -232,7 +234,18 @@ export function RuntimeTaskResultReceipt({
               {/* The same line every place says (WP-80, Decided 11). */}
               <FollowedTag testId="receipt-followed-tag" words={followed} />
             </span>
-          ) : (
+          ) : null}
+          {/* What was asked, always, quietly: two hand-offs into one session
+           * are told apart by it. */}
+          {followed && asked ? (
+            <span
+              className="block truncate text-xs text-ink-muted"
+              data-testid="receipt-asked"
+              title={asked}
+            >
+              {asked}
+            </span>
+          ) : followed ? null : (
             <span className="block text-xs text-ink-muted">
               {runtimeTaskReceiptLabel(task)}
             </span>

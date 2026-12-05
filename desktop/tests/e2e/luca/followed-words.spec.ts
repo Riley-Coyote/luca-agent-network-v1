@@ -486,8 +486,9 @@ for (const scheme of ["dark", "light"] as const) {
       `handoff-row-${ASK}`,
       `own-task-row-${OWN}`,
       `handoff-row-${WORKING}`,
-      `handoff-row-${DONE}`,
+      // On its way (Delivered) before the rest (round 2, ruling 7a).
       `handoff-row-${CODEX}`,
+      `handoff-row-${DONE}`,
     ]);
     const edges: Record<string, unknown> = {};
     for (const [size, label] of [
@@ -625,13 +626,13 @@ test("every row state says the mapping's tag, with its tone", async ({
     [
       "stopped",
       { nativeProgress: { step: "interrupted", at: Date.now() } },
-      "Stopped in Claude Code",
+      "Stopped",
       "unsure",
     ],
     [
       "error",
       { nativeProgress: { step: "failed", at: Date.now() } },
-      "Hit an error in Claude Code",
+      "Hit an error",
       "failed",
     ],
     [
@@ -655,8 +656,17 @@ test("every row state says the mapping's tag, with its tone", async ({
         nativeProgress: undefined,
         nativeFollowEnded: "could_never_be_followed",
       },
-      "Delivered · can't follow it from here",
+      "Delivered · can't follow it",
       "calm",
+    ],
+    [
+      "lost-track",
+      {
+        nativeProgress: { step: "working", at: Date.now() },
+        nativeFollowEnded: "lost_track",
+      },
+      "Working · can't follow it",
+      "unsure",
     ],
     [
       "not-sure",
@@ -801,6 +811,14 @@ test("agreement: finished says Finished everywhere, never Done", async ({
     list: await ownRow.getByTestId("harness-session-word").innerText(),
     foot: await foot.innerText(),
   };
+  const digestRow = listRow(page, "Weekly digest");
+  await expect(digestRow).toBeVisible();
+  const digest = await digestRow.evaluate((row) => ({
+    word:
+      row.querySelector("[data-testid='harness-session-word']")?.textContent ??
+      null,
+    group: row.closest("section")?.getAttribute("aria-label") ?? null,
+  }));
   const appOld = await oldWordsShown(page);
   await openChat(page, chat);
   const conversation = await page
@@ -815,6 +833,7 @@ test("agreement: finished says Finished everywhere, never Done", async ({
   const homeOld = await oldWordsShown(page);
   record("agreement-finished", {
     said,
+    digest,
     conversation,
     appOld,
     chatOld,
@@ -822,6 +841,10 @@ test("agreement: finished says Finished everywhere, never Done", async ({
   });
   expect(said.rail).toBe("Finished");
   expect(said.list).toBe("Finished");
+  // A followed message whose session ended takes the stack's words in the
+  // app's list, and is no longer "Open now".
+  expect(digest.word).toBe("Finished");
+  expect(digest.group).toBe("Earlier");
   expect(said.foot).toBe(conversation);
   expect(conversation).toMatch(/^Finished · /);
   expect([...appOld, ...chatOld, ...homeOld]).toEqual([]);
@@ -932,6 +955,205 @@ test("a row's name opens its session's page here, by keyboard", async ({
   await shot(page, "N-name-opens-session-page-1311-dark");
 });
 
+for (const scheme of ["dark", "light"] as const)
+  test(`Needs you: its own ask, then the followed session (${scheme})`, async ({
+    page,
+  }) => {
+    const chat = await boot(page, scheme);
+    await approvals(page, [chat]);
+    await openChat(page, chat);
+    // One set, counted once everywhere: the OK in Luca's chat and the
+    // Claude Code session that needs an OK.
+    await expect(
+      page.getByTestId("shell-place-conversations-count"),
+    ).toHaveText("2");
+    await expect(page.getByTestId("rail-needs-you-count")).toHaveText("2");
+    await page.getByTestId("rail-needs-you").getByRole("button").click();
+    const card = page.getByTestId("needs-you-card");
+    await expect(card).toBeVisible();
+    const list = card.locator(".luca-place-plate");
+    // Its own ask first, then the followed session, drawn as the stack
+    // draws it, in the stack's words, with no answers of its own.
+    const kinds = await list
+      .locator(":scope > li")
+      .evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-needs-kind")),
+      );
+    expect(kinds).toEqual(["permission", "followed"]);
+    const followed = card.getByTestId(`needs-you-followed-${ASK}`);
+    // One of the page's own items: the name in the own ask's title style,
+    // who follows it under it, the ask where an own ask has its answers.
+    await expect(followed.locator(".luca-place-row-title")).toHaveText(
+      "Release notes",
+    );
+    await expect(followed.locator(".luca-place-row-summary")).toHaveText(
+      / · Luca is following it$/,
+    );
+    await expect(followed.locator(".luca-place-row-note")).not.toBeEmpty();
+    await expect(followed.locator(".luca-followed-tag")).toHaveText(
+      "Needs your OK in Claude Code",
+    );
+    await expect(followed.getByRole("button")).toHaveCount(1);
+    const open = followed.getByTestId(`needs-you-followed-open-${ASK}`);
+    await expect(open).toHaveAttribute(
+      "aria-label",
+      "Release notes, Needs your OK in Claude Code. Open its page",
+    );
+    const style = (selector: string) =>
+      list.locator(selector).evaluateAll((titles) =>
+        titles.map((title) => {
+          const css = getComputedStyle(title);
+          return [css.fontSize, css.fontWeight, css.color].join(" ");
+        }),
+      );
+    const titles = await style(".luca-place-row-title");
+    expect(titles).toHaveLength(2);
+    expect(titles[1]).toBe(titles[0]);
+    const lefts = await followed.evaluate((item) => {
+      const left = (selector: string) =>
+        Math.round(
+          item.querySelector(selector)?.getBoundingClientRect().left ?? -1,
+        );
+      return {
+        title: left(".luca-place-row-title"),
+        tag: left(".luca-followed-tag"),
+      };
+    });
+    expect(Math.abs(lefts.tag - lefts.title)).toBeLessThanOrEqual(1);
+    // Nothing in the item outranks its title: the ask is set at the page's
+    // button-label size, weight 500 on the ask alone; its top sits where the
+    // own ask's first line under who asks ("Details") sits.
+    const type = await list.evaluate((plate) => {
+      const css = (selector: string) => {
+        const el = plate.querySelector(selector);
+        if (!el) return null;
+        const s = getComputedStyle(el);
+        return { size: s.fontSize, weight: s.fontWeight };
+      };
+      const own = plate.querySelector('li[data-needs-kind="permission"]');
+      const mine = plate.querySelector('li[data-needs-kind="followed"]');
+      const gap = (item: Element | null, below: string) => {
+        const meta = item?.querySelector(".luca-place-row-summary");
+        const next = item?.querySelector(below);
+        if (!meta || !next) return null;
+        return (
+          next.getBoundingClientRect().top - meta.getBoundingClientRect().bottom
+        );
+      };
+      return {
+        title: css('li[data-needs-kind="followed"] .luca-place-row-title'),
+        meta: css('li[data-needs-kind="followed"] .luca-place-row-summary'),
+        ask: css('li[data-needs-kind="followed"] .luca-followed-tag'),
+        where: css('li[data-needs-kind="followed"] .luca-followed-tag__where'),
+        button: css('li[data-needs-kind="permission"] .luca-quiet-button'),
+        ownGap: gap(own, ".luca-ask-extra"),
+        askGap: gap(mine, ".luca-ask-answers"),
+      };
+    });
+    record(`needs-you-type-${scheme}`, type);
+    expect(type.ask?.size).toBe(type.button?.size);
+    expect(Number.parseFloat(type.ask?.size ?? "99")).toBeLessThan(
+      Number.parseFloat(type.title?.size ?? "0"),
+    );
+    expect(type.ask?.weight).toBe("500");
+    expect(type.where?.weight).toBe("400");
+    expect(type.ownGap).not.toBeNull();
+    expect(
+      Math.abs((type.askGap ?? 99) - (type.ownGap ?? 0)),
+    ).toBeLessThanOrEqual(0.5);
+    // From the keyboard the whole item shows its ring (the row's ::after).
+    await page.keyboard.press("Shift");
+    await open.focus();
+    const ring = await open.evaluate((button) => ({
+      visible: button.matches(":focus-visible"),
+      after: getComputedStyle(button, "::after").outlineStyle,
+    }));
+    record(`needs-you-focus-${scheme}`, ring);
+    expect(ring).toEqual({ visible: true, after: "solid" });
+    await expect(card).toContainText("2 waiting");
+    record(`needs-you-page-${scheme}`, {
+      kinds,
+      head: await card
+        .locator(".luca-place-page-head, header")
+        .first()
+        .innerText(),
+    });
+    await shot(page, `NY-needs-you-page-1311-${scheme}`);
+    // Its name opens what the stack's name opens: the session's page.
+    await open.click();
+    await expect(page).toHaveURL(/#\/apps\/claude\?/);
+  });
+
+for (const scheme of ["dark", "light"] as const)
+  test(`an elapsed time reads at 4.5:1 on its own background (${scheme})`, async ({
+    page,
+  }) => {
+    const chat = await boot(page, scheme);
+    await openChat(page, chat);
+    const elapsed = page
+      .getByTestId("room-stack")
+      .locator(".luca-activity-item__elapsed")
+      .first();
+    await expect(elapsed).toBeVisible();
+    // The text's colour over the backgrounds under it, composited up the
+    // tree from the page's own.
+    const measured = await elapsed.evaluate((node) => {
+      const parse = (value: string) => {
+        const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
+        return {
+          r: parts[0] ?? 0,
+          g: parts[1] ?? 0,
+          b: parts[2] ?? 0,
+          a: parts[3] ?? 1,
+        };
+      };
+      const over = (
+        top: ReturnType<typeof parse>,
+        under: ReturnType<typeof parse>,
+      ) => ({
+        r: top.r * top.a + under.r * (1 - top.a),
+        g: top.g * top.a + under.g * (1 - top.a),
+        b: top.b * top.a + under.b * (1 - top.a),
+        a: 1,
+      });
+      const chain: Element[] = [];
+      for (let at: Element | null = node; at; at = at.parentElement)
+        chain.unshift(at);
+      let ground = { r: 255, g: 255, b: 255, a: 1 };
+      for (const each of chain) {
+        const bg = parse(getComputedStyle(each).backgroundColor);
+        if (bg.a > 0) ground = over(bg, ground);
+      }
+      const ink = over(parse(getComputedStyle(node).color), ground);
+      const lum = (c: { r: number; g: number; b: number }) => {
+        const lin = (v: number) => {
+          const x = v / 255;
+          return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+      };
+      const [hi, lo] = [lum(ink), lum(ground)].sort((a, b) => b - a);
+      return {
+        text: node.textContent,
+        color: getComputedStyle(node).color,
+        ground: `rgb(${Math.round(ground.r)}, ${Math.round(ground.g)}, ${Math.round(ground.b)})`,
+        ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100,
+      };
+    });
+    record(`elapsed-contrast-${scheme}`, measured);
+    expect(measured.ratio).toBeGreaterThanOrEqual(4.5);
+    // A one-line work row in the stack is 44px.
+    const rows = await page
+      .getByTestId("room-stack")
+      .locator(".luca-handoff-item:not(.luca-runtime-task-item)")
+      .evaluateAll((items) =>
+        items.map((item) => Math.round(item.getBoundingClientRect().height)),
+      );
+    record(`row-heights-${scheme}`, rows);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const height of rows) expect(height).toBe(44);
+  });
+
 test("the folded stack counts what needs you", async ({ page }) => {
   const chat = await boot(page, "dark");
   await approvals(page, [chat]);
@@ -945,9 +1167,35 @@ test("the folded stack counts what needs you", async ({ page }) => {
   await page.getByTestId("room-stack-hide").click();
   const fold = page.getByTestId("pending-held");
   // The OK waiting in the chat and the session that needs an OK.
-  await expect(fold.locator(".luca-room-stack__fold-show")).toHaveText(
+  // What it is first: the count, the first ask, then a quiet Show.
+  await expect(fold.getByTestId("room-stack-fold-count")).toHaveText(
     "2 need you",
   );
+  await expect(fold.locator(".luca-room-stack__fold-show")).toHaveText("Show");
+  const order = await fold.evaluate((button) =>
+    [...button.children].map((child) => child.className),
+  );
+  expect(order).toEqual([
+    "luca-room-stack__fold-count",
+    "luca-room-stack__fold-title",
+    "luca-room-stack__fold-show",
+  ]);
+  const count = await fold
+    .getByTestId("room-stack-fold-count")
+    .evaluate((element) => getComputedStyle(element).fontWeight);
+  expect(count).toBe("500");
+  // From the keyboard, the line shows a focus ring.
+  await fold.evaluate((button) => (button as HTMLElement).blur());
+  await page.keyboard.press("Shift");
+  await fold.focus();
+  const ring = await fold.evaluate((button) => ({
+    visible: button.matches(":focus-visible"),
+    style: getComputedStyle(button).outlineStyle,
+    width: getComputedStyle(button).outlineWidth,
+  }));
+  expect(ring.visible).toBe(true);
+  expect(ring.style).toBe("solid");
+  expect(ring.width).toBe("2px");
   record("folded", { text: await fold.innerText() });
   await shot(page, "F-folded-count-1311-dark");
 });

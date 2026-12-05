@@ -274,7 +274,7 @@ describe("harness workspace projection", () => {
     );
     assert.equal(
       harnessTaskLine(task({ state: "failed" }), now),
-      "Hit an error in Claude Code",
+      "Hit an error",
     );
     // Held for the person's approval: never "Working".
     assert.equal(harnessTaskLine(task(), now, "permission"), "Needs your OK");
@@ -525,6 +525,27 @@ describe("harness workspace projection", () => {
     assert.equal(canStopHarnessTask(task()), true);
     assert.equal(canStopHarnessTask(task({ state: "stopping" })), false);
     assert.equal(canStopHarnessTask(task({ state: "succeeded" })), false);
+  });
+
+  it("a followed message whose session ended says so and is not open now", () => {
+    const at = Date.parse("2026-11-07T10:02:00Z");
+    const ended = task({
+      state: "awaiting_native",
+      controlOwner: "native_app",
+      operation: "send_message",
+      nativeProgress: { step: "finished", at },
+    });
+    assert.equal(taskPresentation(ended).word, "Finished");
+    assert.equal(taskPresentation(ended).words?.short, "Finished");
+    assert.equal(isHarnessRowOpen({ session: null, task: ended }), false);
+    const working = task({
+      state: "awaiting_native",
+      controlOwner: "native_app",
+      operation: "send_message",
+      nativeProgress: { step: "working", at },
+    });
+    assert.equal(taskPresentation(working).word, null);
+    assert.equal(isHarnessRowOpen({ session: null, task: working }), true);
   });
 
   it("reports only known owned durations and no inferred account usage", () => {

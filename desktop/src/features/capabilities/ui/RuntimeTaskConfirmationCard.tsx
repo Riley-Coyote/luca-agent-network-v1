@@ -13,6 +13,7 @@ import { PlaceQuietButton } from "@/app/shell/placeRails/PlaceAskRow";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 import { Button } from "@/shared/ui/button";
 import { sessionShownName } from "../lib/runtimeTaskHandoff";
+import { SentMessagePreview } from "./SentMessagePreview";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
@@ -35,6 +36,9 @@ export type RuntimeTaskDraft = {
   runtimeFamily: RuntimeTarget;
   summary: string;
   prompt: string;
+  /** For `send_message`: the whole text as it will be sent, when the host
+   *  gives it (`RuntimeTaskProposal.message`). */
+  message?: string | null;
   workingFolder?: string | null;
   operation?: RuntimeTaskOperation;
   sourceId?: string | null;
@@ -414,9 +418,13 @@ export function RuntimeTaskConfirmationCard({
             {targetName}
           </p>
         ) : null}
-        <p className="line-clamp-2 text-sm font-medium text-ink">
-          {draft.summary}
-        </p>
+        {draft.operation === "send_message" ? (
+          <SentMessagePreview message={draft.message} summary={draft.summary} />
+        ) : (
+          <p className="line-clamp-2 text-sm font-medium text-ink">
+            {draft.summary}
+          </p>
+        )}
         {askedByYou ? null : (
           <p className="mt-1 text-xs text-ink-muted">
             Requested with {draft.residentName}

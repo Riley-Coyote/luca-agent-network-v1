@@ -63,6 +63,28 @@ it("keeps routine outcomes and acknowledged native handoffs quiet", () => {
   );
 });
 
+it("a followed session that hit an error wants a look; one that stopped does not", () => {
+  const followed = (step) =>
+    issue({
+      state: "awaiting_native",
+      controlOwner: "native_app",
+      operation: "send_message",
+      error: null,
+      nativeProgress: { step, at: since + 1 },
+    });
+  assert.equal(taskNeedsAttention(followed("failed")), true);
+  for (const step of ["interrupted", "finished", "working", "needs_you"])
+    assert.equal(taskNeedsAttention(followed(step)), false, step);
+  // A new error after one was dismissed is a new issue.
+  assert.notEqual(
+    taskNoticeRevision(followed("failed")),
+    taskNoticeRevision({
+      ...followed("failed"),
+      nativeProgress: { step: "failed", at: since + 2 },
+    }),
+  );
+});
+
 it("archives pre-upgrade terminal receipts without changing their history", () => {
   const old = issue({ updatedAt: "2026-11-08T12:30:00Z" });
   const tasks = [old, issue()];

@@ -986,7 +986,7 @@ function ConversationAgentActivityStripBody({
         .map((row) => (
           <RuntimeTaskHandoffLine
             key={row.taskId}
-            name={handoffNames.get(row.taskId) ?? row.label}
+            {...handoffNames.of(row)}
             onDismiss={dismissHandoff}
             row={row}
           />
@@ -1110,7 +1110,7 @@ function ConversationAgentActivityStripBody({
         .map((row) => (
           <RuntimeTaskHandoffLine
             key={row.taskId}
-            name={handoffNames.get(row.taskId) ?? row.label}
+            {...handoffNames.of(row)}
             onDismiss={dismissHandoff}
             row={row}
           />

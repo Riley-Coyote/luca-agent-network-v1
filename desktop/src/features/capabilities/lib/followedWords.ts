@@ -66,6 +66,10 @@ export type FollowedWords = {
   /** The ending's time as the tag says it ("2:14 pm"), else "": drawn in the
    *  quieter ink after its word. */
   time: string;
+  /** Where answering means going (" in Claude Code"), said only on a
+   *  needs-you tag, else "": drawn at the regular weight in the names' grey
+   *  after the ask. */
+  where: string;
   /** When an ending happened (ms), else null. */
   endedAt: number | null;
 };
@@ -107,6 +111,7 @@ function words(
       | "shortTag"
       | "tag"
       | "time"
+      | "where"
     >
   > = {},
 ): FollowedWords {
@@ -120,6 +125,7 @@ function words(
     short: extra.short ?? word,
     shortTag: extra.shortTag ?? extra.tag ?? word,
     time: extra.time ?? "",
+    where: extra.where ?? "",
     endedAt: extra.endedAt ?? null,
   };
 }
@@ -138,10 +144,12 @@ export function needsYouWords(
 ) {
   const known: NeedsYouKind = kind ?? "other";
   const said = NEEDS_YOU_TAGS[known];
-  return words("needs_you", app ? `${said} in ${app}` : said, "asks", {
+  const where = app ? ` in ${app}` : "";
+  return words("needs_you", `${said}${where}`, "asks", {
     needsYouKind: known,
     short: "Needs you",
     shortTag: said,
+    where,
   });
 }
 
@@ -179,13 +187,10 @@ type FollowedTask = Pick<
   "state" | "runtimeFamily" | "nativeProgress" | "nativeFollowEnded"
 >;
 
-/** The session's app hit an error. */
-function errorWords(app: string, endedAt: number | null): FollowedWords {
-  return words("failed", `Hit an error in ${app}`, "failed", {
-    short: "Error",
-    shortTag: "Hit an error",
-    endedAt,
-  });
+/** The session's app hit an error. "In {app}" is said only where the person
+ *  must go to answer (needs-you). */
+function errorWords(endedAt: number | null): FollowedWords {
+  return words("failed", "Hit an error", "failed", { short: "Error", endedAt });
 }
 
 /** The step a session's own app proved, in words. */
@@ -203,13 +208,11 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
     case "finished":
       return finishedWords(progress.at, now);
     case "interrupted":
-      return words("interrupted", `Stopped in ${app}`, "unsure", {
-        short: "Stopped",
-        shortTag: "Stopped",
+      return words("interrupted", "Stopped", "unsure", {
         endedAt: endedAtOf(progress.at),
       });
     case "failed":
-      return errorWords(app, endedAtOf(progress.at));
+      return errorWords(endedAtOf(progress.at));
     case "not_delivered":
       return words("not_delivered", "Not delivered", "failed", {
         short: "Not sent",
@@ -218,8 +221,15 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
   }
 }
 
+/** What a follow that stopped short of an ending adds after the last tag:
+ *  a day with no news, or a session file that shrank or was replaced. */
+const FOLLOW_ENDED_WORDS: Readonly<Record<string, string>> = {
+  stopped_after_a_day: "no news for a day",
+  lost_track: "can't follow it",
+};
+
 /** An ending: once said, the follow has nothing more to wait for. */
-function isEnding(stage: FollowedStage): boolean {
+export function isEnding(stage: FollowedStage): boolean {
   return (
     stage === "finished" ||
     stage === "failed" ||
@@ -248,19 +258,27 @@ export function followedMessageWords(
     task.nativeFollowEnded === "could_never_be_followed"
   )
     return words("delivered", "Delivered", "calm", {
-      tag: "Delivered · can't follow it from here",
+      tag: "Delivered · can't follow it",
     });
-  if (task.nativeFollowEnded === "stopped_after_a_day" && !isEnding(base.stage))
+  const after = FOLLOW_ENDED_WORDS[task.nativeFollowEnded ?? ""];
+  if (after && !isEnding(base.stage))
     return {
       ...base,
-      tag: `${base.tag} · no news for a day`,
-      word: `${base.word} · no news for a day`,
+      tag: `${base.tag} · ${after}`,
+      word: `${base.word} · ${after}`,
       short: "No news",
-      shortTag: `${base.shortTag} · no news for a day`,
+      shortTag: `${base.shortTag} · ${after}`,
       tone: "unsure",
       alive: false,
     };
   return base;
+}
+
+/** A followed message whose session ended (Finished, Stopped, Hit an
+ *  error, Not delivered): its words, else null. */
+export function followedEnding(task: FollowedTask): FollowedWords | null {
+  const words = followedMessageWords(task);
+  return words && isEnding(words.stage) ? words : null;
 }
 
 /** A followed message's stages while it is still under way. */
@@ -300,7 +318,6 @@ export function runtimeTaskWords(
 ): FollowedWords | null {
   const now = options.now ?? new Date();
   if (isFollowedMessage(task)) return followedMessageWords(task, now);
-  const app = followedAppName(task.runtimeFamily);
   const ended = endedAtOf(Date.parse(task.completedAt ?? task.updatedAt));
   switch (task.state) {
     case "queued":
@@ -324,7 +341,7 @@ export function runtimeTaskWords(
         endedAt: ended,
       });
     case "failed":
-      return errorWords(app, ended);
+      return errorWords(ended);
     case "awaiting_native":
       return null;
   }
@@ -361,7 +378,12 @@ export function saysWordAtRest(
   words: Pick<FollowedWords, "alive" | "endedAt" | "stage" | "tone">,
   now = new Date(),
 ): boolean {
-  if (words.alive || words.tone === "asks" || UNDER_WAY.has(words.stage))
+  if (
+    words.alive ||
+    words.tone === "asks" ||
+    UNDER_WAY.has(words.stage) ||
+    wantsALook(words)
+  )
     return true;
   if (words.endedAt === null) return false;
   const day = new Date(words.endedAt);
@@ -378,12 +400,28 @@ export function needsYouCount(count: number): string {
   return count === 1 ? "1 needs you" : `${count} need you`;
 }
 
-/** The order a stack sorts its rows in: what wants the person, then what is
- *  working, then the rest. Lower first. */
-export function followedRank(words: Pick<FollowedWords, "tone" | "alive">) {
+/**
+ * What wants a look: a send or a session that went wrong, or a send not
+ * known to have arrived. One definition, read by the stack's order and by
+ * the rail, which keeps such a message until it is dismissed.
+ */
+export function wantsALook(
+  words: Pick<FollowedWords, "stage" | "tone">,
+): boolean {
+  return words.tone === "failed" || words.stage === "not_confirmed";
+}
+
+/** The order a stack sorts its rows in, lower first: what needs the person,
+ *  what wants a look, what is working, what is on its way (Sending…,
+ *  Delivered, Picked up), then the rest. */
+export function followedRank(
+  words: Pick<FollowedWords, "alive" | "stage" | "tone">,
+) {
   if (words.tone === "asks") return 0;
-  if (words.alive) return 1;
-  return 2;
+  if (wantsALook(words)) return 1;
+  if (words.alive) return 2;
+  if (UNDER_WAY.has(words.stage)) return 3;
+  return 4;
 }
 
 /**

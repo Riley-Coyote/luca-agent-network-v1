@@ -8,7 +8,8 @@ import type { FollowedWords } from "../lib/followedWords";
  * tag (default), its word without the time (`word`, for a place that already
  * says when), the one short word for a narrow place under the app's own name
  * (`short`), or the line under it (`shortTag`). An ending's time is drawn
- * after its word in the quieter ink.
+ * after its word in the quieter ink; where an ask is answered ("in Claude
+ * Code") is drawn after the ask at the regular weight.
  */
 export function FollowedTag({
   className,
@@ -22,11 +23,19 @@ export function FollowedTag({
   words: Pick<
     FollowedWords,
     "alive" | "short" | "shortTag" | "stage" | "tag" | "time" | "tone" | "word"
-  >;
+  > & { where?: string };
 }) {
   const said = words[form];
   const after = words.time ? ` · ${words.time}` : "";
   const timed = after !== "" && said.endsWith(after);
+  // "in Claude Code" after an ask is where, not the ask: regular weight.
+  const where = words.where ?? "";
+  const placed = !timed && where !== "" && said.endsWith(where);
+  const lead = timed
+    ? said.slice(0, -after.length)
+    : placed
+      ? said.slice(0, -where.length)
+      : said;
   return (
     <span
       className={
@@ -39,7 +48,14 @@ export function FollowedTag({
       data-tone={words.tone}
     >
       <span className="luca-followed-tag__text">
-        {timed ? said.slice(0, -after.length) : said}
+        {placed ? (
+          <span className="luca-followed-tag__said">{lead}</span>
+        ) : (
+          lead
+        )}
+        {placed ? (
+          <span className="luca-followed-tag__where">{where}</span>
+        ) : null}
         {timed ? (
           <span className="luca-followed-tag__time">{after}</span>
         ) : null}

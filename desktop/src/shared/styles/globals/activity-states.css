@@ -105,7 +105,7 @@
  * changes, and a clock that slides with every new sentence is unreadable.
  * The right padding keeps it from reading as a label on the Stop control. */
 :root[data-luca-shell] .luca-activity-item__elapsed {
-  color: hsl(var(--mn-ink-faint) / 0.7);
+  color: hsl(var(--mn-ink-faint));
   flex: 0 0 auto;
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;

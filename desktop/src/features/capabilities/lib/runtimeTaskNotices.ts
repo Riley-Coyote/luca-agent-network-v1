@@ -1,6 +1,7 @@
 import type { RuntimeTaskProjection } from "@/shared/api/tauriRuntimeTasks";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { followedMessageWords, wantsALook } from "./followedWords";
 import { runtimeTaskNativeHandoff } from "./runtimeTaskPresentation";
 
 /** Presentation acknowledgements only. Never changes task or permission state. */
@@ -18,6 +19,12 @@ export function taskNoticeScope(owner: string, community: string): string {
 /** Only failures and blocked result returns interrupt the conversation. */
 export function taskNeedsAttention(task: RuntimeTaskProjection): boolean {
   if (task.state === "failed" || task.state === "interrupted") return true;
+  // A followed message whose session hit an error wants a look too (WP-80):
+  // the one rule the stack's order reads.
+  if (runtimeTaskNativeHandoff(task)) {
+    const words = followedMessageWords(task);
+    return words !== null && wantsALook(words);
+  }
   return (
     !runtimeTaskNativeHandoff(task) &&
     task.state === "succeeded" &&
@@ -33,7 +40,18 @@ export function taskNoticeRevision(task: RuntimeTaskProjection): string {
   return bytesToHex(
     sha256(
       new TextEncoder().encode(
-        JSON.stringify([task.state, task.error, task.deliveryState ?? null]),
+        JSON.stringify(
+          runtimeTaskNativeHandoff(task)
+            ? // A followed message changes by its session's step.
+              [
+                task.state,
+                task.error,
+                task.deliveryState ?? null,
+                task.nativeProgress?.step ?? null,
+                task.nativeProgress?.at ?? null,
+              ]
+            : [task.state, task.error, task.deliveryState ?? null],
+        ),
       ),
     ),
   );
