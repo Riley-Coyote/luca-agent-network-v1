@@ -97,6 +97,18 @@ export function useNotebook(
       failed: false,
     };
   }
+  // Leaving the place or switching mind unmounts the card and it never
+  // renders again, so `reading.current` never moves: a read still out must
+  // also stop on that, and what it held goes with it. (Set again on mount
+  // for React's test double mount.)
+  const gone = React.useRef(false);
+  React.useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      reading.current.loaded = NOTHING_LOADED;
+    };
+  }, []);
   // A holding let go, or another begun: what was held goes from memory.
   React.useEffect(() => {
     setHeld((before) =>
@@ -171,15 +183,15 @@ export function useNotebook(
               ask,
               () => mine.loaded,
               summary,
-              // Still this holding's: a let-go (or another holding) stops
-              // it at its next wait. A hide alone doesn't; it lands.
-              () => reading.current === mine,
+              // Still this holding's: a let-go, another holding, or the card
+              // gone stops it at its next wait. A hide alone doesn't; it lands.
+              () => !gone.current && reading.current === mine,
             ));
           } catch (error) {
             if (wrote) mine.wrote = true;
             throw error;
           }
-          if (reading.current !== mine) return;
+          if (gone.current || reading.current !== mine) return;
           mine.loaded = next;
           mine.lastRead = Date.now();
           mine.failed = false;
