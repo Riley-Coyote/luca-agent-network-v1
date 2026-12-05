@@ -1,3 +1,6 @@
+import { FollowedTag } from "@/features/capabilities/ui/FollowedTag";
+import type { FollowedWords } from "@/features/capabilities/lib/followedWords";
+
 /**
  * The rail's small signals after a home's or a row's name: a status, a
  * resident at work, an unread dot. Kept apart from the rail's layout.
@@ -22,6 +25,24 @@ export function UnreadDot() {
     <span
       aria-hidden
       className="luca-rail-dot luca-signal-dot motion-enter-signal"
+    />
+  );
+}
+
+/** A task's state under its app: the mapping's short form (WP-80). */
+export function RailTag({
+  testId,
+  words,
+}: {
+  testId?: string;
+  words: FollowedWords;
+}) {
+  return (
+    <FollowedTag
+      className="luca-rail-tag text-2xs"
+      form="short"
+      testId={testId}
+      words={words}
     />
   );
 }

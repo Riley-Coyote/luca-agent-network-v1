@@ -291,14 +291,14 @@ test("a rejected send stays in place and retries without duplicating", async ({
     .filter({ hasText: "feel-gate-retry-in-place" });
   const failedStatus = page.getByTestId("message-send-failed");
   await expect(row).toHaveCount(1);
-  await expect(failedStatus).toHaveText(/Not sent.*Retry/);
+  await expect(failedStatus).toHaveText(/Not delivered.*Try again/);
   await expect(input).toHaveText("");
   await row.evaluate((element) => {
     element.setAttribute("data-retry-instance", "stable");
   });
 
   await failedStatus
-    .getByRole("button", { name: "Retry sending message" })
+    .getByRole("button", { name: "Try sending the message again" })
     .click();
   await expect(page.getByRole("button", { name: "Sending" })).toBeDisabled();
   await expect(failedStatus).toHaveCount(0);

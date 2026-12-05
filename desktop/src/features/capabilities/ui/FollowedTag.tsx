@@ -4,19 +4,24 @@ import type { FollowedWords } from "../lib/followedWords";
 
 /**
  * A session's state as the small tag after its name: the one drawing every
- * place uses (followedTag.css). `brief` drops the time, for a place that
- * already says when.
+ * place uses (followedTag.css). `form` picks the mapping's form: the whole
+ * tag (default), its word without the time (`word`, for a place that already
+ * says when), or the forms for a place under the app's own name (`short`,
+ * `shortTag`), which leave out "in {app}".
  */
 export function FollowedTag({
-  brief = false,
   className,
+  form = "tag",
   testId,
   words,
 }: {
-  brief?: boolean;
   className?: string;
+  form?: "tag" | "word" | "short" | "shortTag";
   testId?: string;
-  words: Pick<FollowedWords, "alive" | "stage" | "tag" | "tone" | "word">;
+  words: Pick<
+    FollowedWords,
+    "alive" | "short" | "shortTag" | "stage" | "tag" | "tone" | "word"
+  >;
 }) {
   return (
     <span
@@ -29,7 +34,7 @@ export function FollowedTag({
       data-testid={testId}
       data-tone={words.tone}
     >
-      {brief ? words.word : words.tag}
+      {words[form]}
     </span>
   );
 }

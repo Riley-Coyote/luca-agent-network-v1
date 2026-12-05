@@ -1,6 +1,6 @@
 import * as React from "react";
-import { FollowedTag } from "@/features/capabilities/ui/FollowedTag";
-import { StatusLabel, UnreadDot, WorkingLabel } from "./railSignals";
+import { saysWordAtRest } from "@/features/capabilities/lib/followedWords";
+import { RailTag, StatusLabel, UnreadDot, WorkingLabel } from "./railSignals";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
@@ -1235,7 +1235,7 @@ function HomeRow({
   const hiddenLive = side.filter((row) => row.live && !shownSide.has(row.id));
   const hiddenTag = (
     hiddenLive.find((row) => row.tag?.tone === "asks") ??
-    hiddenLive.find((row) => row.tag)
+    hiddenLive.find((row) => row.tag?.alive || row.tag?.stage === "sending")
   )?.tag;
   const sideWord = hiddenLive.some((row) => row.word === "talking")
     ? "talking"
@@ -1263,7 +1263,7 @@ function HomeRow({
   ) : working > 0 ? (
     <WorkingLabel count={working} />
   ) : hiddenTag ? (
-    <FollowedTag brief className="luca-rail-tag text-2xs" words={hiddenTag} />
+    <RailTag words={hiddenTag} />
   ) : sideWord ? (
     <span className="luca-rail-working text-2xs">{sideWord}</span>
   ) : unread ? (
@@ -1308,7 +1308,8 @@ function HomeRow({
           aria-label={[
             home.name,
             unread ? "unread" : null,
-            status ?? (working > 0 ? "working" : (hiddenTag?.word ?? sideWord)),
+            status ??
+              (working > 0 ? "working" : (hiddenTag?.short ?? sideWord)),
           ]
             .filter(Boolean)
             .join(", ")}
@@ -1380,13 +1381,14 @@ function HomeRow({
             if (entry.kind === "side") {
               const row = entry.row;
               const lit = row.id === openSideId;
+              const said = row.tag && saysWordAtRest(row.tag) ? row.tag : null;
               const ago = row.shownAt
                 ? relativeTime(new Date(row.shownAt).toISOString())
                 : "";
               return (
                 <button
                   aria-current={lit ? "page" : undefined}
-                  aria-label={[row.label, row.tag?.word ?? row.word]
+                  aria-label={[row.label, said?.short ?? row.word]
                     .filter(Boolean)
                     .join(", ")}
                   className="luca-rail-session text-lip"
@@ -1402,13 +1404,8 @@ function HomeRow({
                   type="button"
                 >
                   <span className="luca-rail-session-title">{row.label}</span>
-                  {row.tag ? (
-                    <FollowedTag
-                      brief
-                      className="luca-rail-tag text-2xs"
-                      testId={`rail-side-tag-${row.id}`}
-                      words={row.tag}
-                    />
+                  {said ? (
+                    <RailTag testId={`rail-side-tag-${row.id}`} words={said} />
                   ) : row.word === "paused" ? (
                     <StatusLabel>paused</StatusLabel>
                   ) : row.word ? (

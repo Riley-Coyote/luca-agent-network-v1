@@ -25,7 +25,7 @@ function TaskTag({ task }: { task: RuntimeTaskProjection }) {
   const words = runtimeTaskWords(task, {
     needsYou: taskNeedsYou(task, cards),
   });
-  return words ? <FollowedTag brief words={words} /> : null;
+  return words ? <FollowedTag form="word" words={words} /> : null;
 }
 
 export function dashboardTaskInMotion(task: RuntimeTaskProjection) {

@@ -54,7 +54,7 @@ function SessionRow({
         {word && row.words ? (
           // A session's state: the one tag every place draws (WP-80).
           <FollowedTag
-            brief
+            form="short"
             className="hws-session-word"
             testId="harness-session-word"
             words={row.words}

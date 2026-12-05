@@ -50,6 +50,15 @@ export type FollowedWords = {
   alive: boolean;
   /** Set only on `needs_you`. */
   needsYouKind: NeedsYouKind | null;
+  /** The word for a place under the app's own name (the rail's rows under
+   *  an app, the app's page): no time, and no "in {app}", which the heading
+   *  already says. */
+  short: string;
+  /** `short` with the ending's time, for a line under the app's name that
+   *  says when ("Finished · 2:14 pm", "Hit an error"). */
+  shortTag: string;
+  /** When an ending happened (ms), else null. */
+  endedAt: number | null;
 };
 
 /** The three ways a session says it wants the person. */
@@ -79,7 +88,12 @@ function words(
   stage: FollowedStage,
   word: string,
   tone: FollowedTone,
-  extra: Partial<Pick<FollowedWords, "alive" | "needsYouKind" | "tag">> = {},
+  extra: Partial<
+    Pick<
+      FollowedWords,
+      "alive" | "endedAt" | "needsYouKind" | "short" | "shortTag" | "tag"
+    >
+  > = {},
 ): FollowedWords {
   return {
     stage,
@@ -88,8 +102,14 @@ function words(
     tone,
     alive: extra.alive ?? false,
     needsYouKind: extra.needsYouKind ?? null,
+    short: extra.short ?? word,
+    shortTag: extra.shortTag ?? extra.short ?? extra.tag ?? word,
+    endedAt: extra.endedAt ?? null,
   };
 }
+
+/** An ending's time (ms), or null when it is not known. */
+const endedAtOf = (at: number) => (Number.isFinite(at) && at > 0 ? at : null);
 
 /** A session waiting on the person, by what it waits on. */
 export function needsYouWords(kind: NeedsYouKind | null | undefined) {
@@ -109,6 +129,7 @@ export function finishedWords(at: number, now = new Date()): FollowedWords {
   const time = followedTimeLabel(at, now);
   return words("finished", "Finished", "done", {
     tag: time ? `Finished · ${time}` : "Finished",
+    endedAt: endedAtOf(at),
   });
 }
 
@@ -142,11 +163,19 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
     case "finished":
       return finishedWords(progress.at, now);
     case "interrupted":
-      return words("interrupted", `Stopped in ${app}`, "unsure");
+      return words("interrupted", `Stopped in ${app}`, "unsure", {
+        short: "Stopped",
+        endedAt: endedAtOf(progress.at),
+      });
     case "failed":
-      return words("failed", `Hit an error in ${app}`, "failed");
+      return words("failed", `Hit an error in ${app}`, "failed", {
+        short: "Hit an error",
+        endedAt: endedAtOf(progress.at),
+      });
     case "not_delivered":
-      return words("not_delivered", "Not delivered", "failed");
+      return words("not_delivered", "Not delivered", "failed", {
+        endedAt: endedAtOf(progress.at),
+      });
   }
 }
 
@@ -175,12 +204,15 @@ export function followedMessageWords(
   if (!step && task.nativeFollowEnded === "could_never_be_followed")
     return words("delivered", "Delivered", "calm", {
       tag: "Delivered · can't follow it from here",
+      short: "Delivered · can't follow it from here",
     });
   if (task.nativeFollowEnded === "stopped_after_a_day" && !isEnding(base.stage))
     return {
       ...base,
       tag: `${base.tag} · no news for a day`,
       word: `${base.word} · no news for a day`,
+      short: `${base.short} · no news for a day`,
+      shortTag: `${base.short} · no news for a day`,
       tone: "unsure",
       alive: false,
     };
@@ -209,6 +241,7 @@ export function runtimeTaskWords(
   const now = options.now ?? new Date();
   if (isFollowedMessage(task)) return followedMessageWords(task, now);
   const app = followedAppName(task.runtimeFamily);
+  const ended = endedAtOf(Date.parse(task.completedAt ?? task.updatedAt));
   switch (task.state) {
     case "queued":
       // Not running yet: a message is "sending", a run is "starting".
@@ -224,11 +257,16 @@ export function runtimeTaskWords(
     case "succeeded":
       return finishedWords(Date.parse(task.completedAt ?? task.updatedAt), now);
     case "stopped":
-      return words("stopped", "Stopped", "unsure");
+      return words("stopped", "Stopped", "unsure", { endedAt: ended });
     case "interrupted":
-      return words("interrupted", "Stopped when the app closed", "unsure");
+      return words("interrupted", "Stopped when the app closed", "unsure", {
+        endedAt: ended,
+      });
     case "failed":
-      return words("failed", `Hit an error in ${app}`, "failed");
+      return words("failed", `Hit an error in ${app}`, "failed", {
+        short: "Hit an error",
+        endedAt: ended,
+      });
     case "awaiting_native":
       return null;
   }
@@ -246,6 +284,27 @@ export function sessionActivityWords(
   if (activity === "working") return workingWords();
   if (activity === "needs_you") return needsYouWords(needsYouKind);
   return null;
+}
+
+/**
+ * Whether a row that rests on its time (the rail's rows under an app) says
+ * its word instead: a live state always does (Starting…, Sending…, Working,
+ * a needs-you tag); an ending only on the day it happened; anything else
+ * rests on its time.
+ */
+export function saysWordAtRest(
+  words: Pick<FollowedWords, "alive" | "endedAt" | "stage" | "tone">,
+  now = new Date(),
+): boolean {
+  if (words.alive || words.tone === "asks" || words.stage === "sending")
+    return true;
+  if (words.endedAt === null) return false;
+  const day = new Date(words.endedAt);
+  return (
+    day.getFullYear() === now.getFullYear() &&
+    day.getMonth() === now.getMonth() &&
+    day.getDate() === now.getDate()
+  );
 }
 
 /** The order a stack sorts its rows in: what wants the person, then what is

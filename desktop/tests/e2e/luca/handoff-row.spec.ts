@@ -323,12 +323,14 @@ test("a delivered row stays when the next message fails to send, and leaves when
   await page.getByTestId("message-input").fill("Is it there yet?");
   await page.keyboard.press("Enter");
   const failed = page.getByTestId("message-send-failed");
-  await expect(failed).toHaveText(/Not sent.*Retry/);
+  await expect(failed).toHaveText(/Not delivered.*Try again/);
   // Give the row every chance to leave; a message that was not sent keeps it.
   await page.waitForTimeout(750);
   await expect(handoff).toContainText("Delivered");
   await still(page, "09-delivered-kept-after-failed-send");
-  await failed.getByRole("button", { name: "Retry sending message" }).click();
+  await failed
+    .getByRole("button", { name: "Try sending the message again" })
+    .click();
   await expect(failed).toHaveCount(0);
   await expect(handoff).toHaveCount(0);
 });

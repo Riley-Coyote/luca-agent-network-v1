@@ -155,6 +155,8 @@ export function ConversationRoomStack({
   const [label, setLabel] = React.useState(0);
   const [firstAsk, setFirstAsk] = React.useState(0);
   const [workCount, setWorkCount] = React.useState(0);
+  // Work rows whose session needs the person: they count with the asks.
+  const [rowsNeeding, setRowsNeeding] = React.useState(0);
   const [formOpen, setFormOpen] = React.useState(false);
 
   const tooSmall = reach
@@ -241,6 +243,9 @@ export function ConversationRoomStack({
       );
       setFormOpen(answering);
       if (body && body.offsetParent !== null) setWorkCount(workCountIn(body));
+      setRowsNeeding(
+        body?.querySelectorAll('[data-handoff-tone="asks"]').length ?? 0,
+      );
       edges();
     };
     // Where the body scrolls, its edge fades on the side with more to read,
@@ -262,7 +267,11 @@ export function ConversationRoomStack({
     const composerPlane = composer?.closest("[data-luca-reading-plane]");
     if (composerPlane) resize.observe(composerPlane);
     const mutations = new MutationObserver(measure);
-    mutations.observe(stack, { childList: true, subtree: true });
+    mutations.observe(stack, {
+      attributeFilter: ["data-handoff-tone"],
+      childList: true,
+      subtree: true,
+    });
     // The first message carries the message box down from the middle. It
     // moves without changing size, which no size observer sees, so the
     // stack's room is measured again when it moves.
@@ -389,7 +398,7 @@ export function ConversationRoomStack({
           <button
             aria-expanded={false}
             aria-controls={bodyId}
-            aria-label={`Needs you · ${askCount} · Show${firstTitle ? `: ${firstTitle}` : ""}`}
+            aria-label={`Needs you · ${askCount + rowsNeeding} · Show${firstTitle ? `: ${firstTitle}` : ""}`}
             className="luca-room-stack__fold"
             data-testid="pending-held"
             onClick={show}
@@ -400,7 +409,7 @@ export function ConversationRoomStack({
               {firstTitle || "Needs you"}
             </span>
             <span className="luca-room-stack__fold-show">
-              Waiting{askCount > 1 ? ` · ${askCount}` : ""}
+              {askCount + rowsNeeding} needs you
             </span>
           </button>
         ) : (

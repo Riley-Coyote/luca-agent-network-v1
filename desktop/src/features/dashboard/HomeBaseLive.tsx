@@ -945,7 +945,7 @@ function Motion({
                 <span className="pf-home-base-lead">{task.summary}</span>
                 {shown ? (
                   <FollowedTag
-                    brief
+                    form="word"
                     className="pf-home-base-rest"
                     words={shown}
                   />

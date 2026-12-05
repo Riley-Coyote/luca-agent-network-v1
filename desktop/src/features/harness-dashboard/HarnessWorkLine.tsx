@@ -57,7 +57,7 @@ export function HarnessWorkLine({
       data-testid="harness-work-line"
       role="status"
     >
-      {words ? <FollowedTag words={words} /> : null}
+      {words ? <FollowedTag form="shortTag" words={words} /> : null}
       {!native && canStopHarnessTask(task) ? (
         <button type="button" onClick={onStop} disabled={sending}>
           <Square size={10} aria-hidden />

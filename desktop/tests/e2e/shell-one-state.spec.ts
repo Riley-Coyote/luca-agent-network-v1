@@ -604,7 +604,9 @@ for (const mode of ["dark", "light"] as const) {
           title: row.querySelector(".luca-rail-session-title")?.textContent,
           home: row.closest<HTMLElement>("[data-home-group]")?.dataset
             .homeGroup,
-          state: row.querySelector(".luca-rail-working")?.textContent ?? null,
+          state:
+            row.querySelector(".luca-rail-working, .luca-rail-tag")
+              ?.textContent ?? null,
         })),
       );
     out.shotNow = await shot(page, `d4-now-${mode}`);
@@ -628,7 +630,8 @@ for (const mode of ["dark", "light"] as const) {
     expect(rail.luca).toBe("working");
     expect(heads.luca.state).toBe("working");
     expect(cards.luca.state).toBe("Working");
-    expect(now.find((row) => row.home === "app:claude")?.state).toBe("working");
+    // A task under its app says the one mapping's tag (WP-80).
+    expect(now.find((row) => row.home === "app:claude")?.state).toBe("Working");
     // d3: Open their space and Talk, neither solid.
     expect(cards.atlas.buttons.map((button) => button.text)).toEqual([
       "Open their space",

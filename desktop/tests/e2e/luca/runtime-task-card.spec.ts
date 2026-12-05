@@ -768,7 +768,7 @@ test("a quiet failed task retries only after an explicit owner click", async ({
   await notice.getByRole("button", { name: "Retry task", exact: true }).click();
   await expect(notice).toHaveCount(0);
   await expect(page.locator(".luca-runtime-task-item")).toContainText(
-    "Starting task",
+    "Starting…",
   );
   expect(
     await page.evaluate(() =>

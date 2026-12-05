@@ -7,6 +7,7 @@ import {
   followedRank,
   followedTimeLabel,
   runtimeTaskWords,
+  saysWordAtRest,
   sessionActivityWords,
   taskNeedsYou,
 } from "./followedWords.ts";
@@ -301,5 +302,89 @@ describe("taskNeedsYou", () => {
       ]),
       null,
     );
+  });
+});
+
+describe("the forms under the app's own name", () => {
+  it("leave out the app, and the time where the place says when", () => {
+    const failed = followedMessageWords(
+      sent({ nativeProgress: { step: "failed", at: AT } }),
+      NOW,
+    );
+    assert.equal(failed.tag, "Hit an error in Claude Code");
+    assert.equal(failed.short, "Hit an error");
+    assert.equal(failed.shortTag, "Hit an error");
+    const stopped = followedMessageWords(
+      sent({ nativeProgress: { step: "interrupted", at: AT } }),
+      NOW,
+    );
+    assert.equal(stopped.short, "Stopped");
+    const finished = followedMessageWords(
+      sent({ nativeProgress: { step: "finished", at: AT } }),
+      NOW,
+    );
+    assert.equal(finished.short, "Finished");
+    assert.equal(finished.shortTag, "Finished · 2:14 pm");
+    const own = runtimeTaskWords(
+      sent({ state: "failed", controlOwner: "polyphonic" }),
+      { now: NOW },
+    );
+    assert.equal(own.short, "Hit an error");
+  });
+});
+
+describe("saysWordAtRest: the rail's rule", () => {
+  const day = (offset) => new Date(2026, 11, 4 + offset, 9, 0).getTime();
+  it("a live state always says its word", () => {
+    assert.equal(
+      saysWordAtRest(
+        runtimeTaskWords(
+          sent({ state: "active", controlOwner: "polyphonic" }),
+          { now: NOW },
+        ),
+        NOW,
+      ),
+      true,
+    );
+    assert.equal(
+      saysWordAtRest(
+        runtimeTaskWords(
+          sent({ state: "queued", controlOwner: "polyphonic" }),
+          { now: NOW },
+        ),
+        NOW,
+      ),
+      true,
+    );
+    assert.equal(
+      saysWordAtRest(followedMessageWords(sent({ state: "queued" }), NOW), NOW),
+      true,
+    );
+    assert.equal(
+      saysWordAtRest(
+        followedMessageWords(
+          sent({
+            nativeProgress: {
+              step: "needs_you",
+              needsYouKind: "question",
+              at: day(-3),
+            },
+          }),
+          NOW,
+        ),
+        NOW,
+      ),
+      true,
+    );
+  });
+  it("an ending only on its day; the rest rests on its time", () => {
+    const finished = (at) =>
+      followedMessageWords(
+        sent({ nativeProgress: { step: "finished", at } }),
+        NOW,
+      );
+    assert.equal(saysWordAtRest(finished(day(0)), NOW), true);
+    assert.equal(saysWordAtRest(finished(day(-1)), NOW), false);
+    assert.equal(saysWordAtRest(followedMessageWords(sent(), NOW), NOW), false);
   });
 });
