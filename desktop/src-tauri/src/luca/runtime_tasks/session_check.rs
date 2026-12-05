@@ -7,8 +7,10 @@
 //! the task, in the conversation it was approved in, under the current owner
 //! and community, gets an answer; every other task id, existing or not, gets
 //! the same refusal. The session's title comes back only as a label. The reply
-//! is read on demand (`session_activity::read_reply`), bounded, returned once
-//! and never kept, logged or emitted.
+//! is read on demand (`session_activity::read_reply`), bounded, and returned
+//! once: Polyphonic never keeps, logs or emits it. The asking resident's own
+//! runtime keeps its tool results in its own transcript, and the resident may
+//! quote the reply into the conversation.
 
 use super::session_activity::{
     kept_reply, read_reply, NativeProgressStepV1, NativeReplyV1, NeedsYouKindV1,
@@ -63,6 +65,8 @@ pub(super) enum ReplyLookV1 {
     Unreadable,
     /// Its place is no longer kept (a day passed, or it never was).
     NotKept,
+    /// Another prompt joined that turn: its reply is no one message's.
+    Joined,
 }
 
 /// A task's state, with the kind of wait and when it last changed (ms).
@@ -142,6 +146,11 @@ pub(super) fn task_session_answer(
             object.insert("follow_ended".into(), serde_json::json!(ended));
         }
         match (state, reply) {
+            (TaskSessionStateV1::Finished, ReplyLookV1::Read(reply))
+                if reply.text.trim().is_empty() =>
+            {
+                Some("The session finished without a text reply.".to_owned())
+            }
             (TaskSessionStateV1::Finished, ReplyLookV1::Read(reply)) => {
                 object.insert(
                     "reply_untrusted".into(),
@@ -153,6 +162,9 @@ pub(super) fn task_session_answer(
                 );
                 None
             }
+            (TaskSessionStateV1::Finished, ReplyLookV1::Joined) => Some(
+                "Another prompt joined that turn, so its reply can't be told apart.".to_owned(),
+            ),
             (TaskSessionStateV1::Finished, ReplyLookV1::NotKept) => {
                 Some(format!("The reply is no longer kept here; it is in {app}."))
             }
@@ -176,6 +188,13 @@ fn look_for_reply(task: &RuntimeTaskProjectionV1, now: chrono::DateTime<Utc>) ->
             .is_some_and(|progress| progress.step == NativeProgressStepV1::Finished);
     if !finished {
         return ReplyLookV1::NotFinished;
+    }
+    if task.native_reply_joined {
+        return ReplyLookV1::Joined;
+    }
+    // A task with no community recorded gets its state, never a reply.
+    if task.origin_relay_ref.is_none() {
+        return ReplyLookV1::Unreadable;
     }
     let (Some(span), Some(progress)) = (kept_reply(task, now), task.native_progress) else {
         return ReplyLookV1::NotKept;
@@ -230,7 +249,12 @@ pub(crate) fn check_runtime_task_session_for_resident(
         conversation_id,
     )?;
     delivery::ensure_current_scope(app, &task).map_err(|_| NOT_YOURS.to_owned())?;
-    let reply = look_for_reply(&task, Utc::now());
+    let now = Utc::now();
+    // A place whose day is up leaves the record the first time it is refused.
+    if session_activity::reply_is_over(&task, now) {
+        let _ = forget_native_reply(app, &task.task_id, now);
+    }
+    let reply = look_for_reply(&task, now);
     serde_json::to_string(&task_session_answer(&task, reply))
         .map_err(|_| "Runtime task check could not be encoded.".into())
 }

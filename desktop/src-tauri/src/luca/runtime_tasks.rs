@@ -265,6 +265,10 @@ pub struct RuntimeTaskProjectionV1 {
     /// command answer.
     #[serde(default, skip_serializing)]
     native_reply: Option<session_activity::NativeReplySpanV1>,
+    /// Another prompt joined the finished turn, so no reply place was kept.
+    /// Saved in the receipt only, like `native_reply`.
+    #[serde(default, skip_serializing)]
+    native_reply_joined: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -311,6 +315,11 @@ pub struct RuntimeTaskProposalV1 {
     session_id: Option<String>,
     target_label: Option<String>,
     target_working_folder: Option<String>,
+    /// For `send_message` only: the whole text exactly as it will be
+    /// delivered into the session, so the owner confirms what is sent. Lives
+    /// only as long as the proposal; never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     created_at: String,
 }
 
@@ -719,6 +728,7 @@ async fn start_runtime_task_internal(
         native_watch: None,
         native_follow_ended: None,
         native_reply: None,
+        native_reply_joined: false,
     };
     // Keychain and the signed audience read can wait for I/O. Neither belongs on
     // the async executor or under the global task lock.
@@ -1367,6 +1377,7 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         source_id: arguments.source_id,
         session_id: arguments.session_id,
         target_label: target.as_ref().map(|value| value.label.clone()),
+        message: proposal_message(arguments.operation, &prompt),
         target_working_folder: if arguments.purpose == luca_protocol::RuntimeTaskPurposeV1::Ask {
             Some(ask_workspace(app, resident_pubkey)?)
         } else {
@@ -1530,7 +1541,7 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
     {
         return Err("Runtime task authority ended before dispatch. Nothing ran.".into());
     }
-    let mut prompt = prompt;
+    let mut prompt = dispatch_prompt(&mut projection, prompt);
     let permit = match (root, private_trigger) {
         (Some(root), Some(event)) => {
             if !admission::private_owner_turn(app, &access_scope, &event)? {
@@ -1605,9 +1616,14 @@ fn sent_message_answer(app_name: &str, delivered: bool) -> String {
     }
 }
 
+/// The one refusal for a result that is not there, not this resident's in
+/// this conversation, not finished, or from another owner or community: no
+/// answer tells a task that exists from one that does not.
+const RESULT_UNAVAILABLE: &str = "runtime task result is unavailable";
+
 /// Why a task's result cannot be read. A message this resident sent in this
-/// conversation is pointed at the check tool; anything else gets the one
-/// refusal it always had.
+/// conversation is pointed at the check tool; anything else gets
+/// `RESULT_UNAVAILABLE`.
 fn result_refusal(
     projection: &RuntimeTaskProjectionV1,
     resident_pubkey: &str,
@@ -1621,7 +1637,7 @@ fn result_refusal(
             runtime_label(&projection.runtime_family)
         )
     } else {
-        "runtime task result is unavailable for this conversation".to_owned()
+        RESULT_UNAVAILABLE.to_owned()
     }
 }
 
@@ -1643,7 +1659,9 @@ pub(crate) fn read_runtime_task_result_for_resident(
         .projections
         .get(&arguments.task_id)
         .cloned()
-        .ok_or_else(|| "runtime task result is unavailable".to_owned())?;
+        .ok_or_else(|| RESULT_UNAVAILABLE.to_owned())?;
+    // Another owner or community first: such a task is never named.
+    delivery::ensure_current_scope(app, &projection).map_err(|_| RESULT_UNAVAILABLE.to_owned())?;
     if !runtime_task_result_matches_scope(&projection, resident_pubkey, conversation_id) {
         return Err(result_refusal(
             &projection,
@@ -1651,7 +1669,6 @@ pub(crate) fn read_runtime_task_result_for_resident(
             conversation_id,
         ));
     }
-    delivery::ensure_current_scope(app, &projection)?;
     let result = load_result(app, &arguments.task_id)
         .ok_or_else(|| "runtime task completed without an available result".to_owned())?;
     Ok(bounded_output(&result, 512 * 1024))
@@ -2041,6 +2058,19 @@ fn bounded_text(value: &str, max: usize, label: &str) -> Result<String, String> 
     Ok(value.to_owned())
 }
 
+/// What the card shows as the text to be sent: the whole message, for
+/// `send_message` only. The host delivers it unchanged (Claude Code's own
+/// courier refuses any other bytes; Codex takes it as one argument).
+fn proposal_message(operation: RuntimeTaskOperationV1, prompt: &str) -> Option<String> {
+    (operation == RuntimeTaskOperationV1::SendMessage).then(|| prompt.to_owned())
+}
+
+/// The text dispatched after approval. A message sends exactly the card's
+/// `message`, which then leaves the proposal; anything else sends `prompt`.
+fn dispatch_prompt(proposal: &mut RuntimeTaskProposalV1, prompt: String) -> String {
+    proposal.message.take().unwrap_or(prompt)
+}
+
 /// The card's summary: the one given, or for a message only, the message's
 /// first line with text, cut at 240 bytes on a character boundary.
 fn proposal_summary(
@@ -2201,6 +2231,9 @@ fn receipt_bytes(projection: &RuntimeTaskProjectionV1) -> Result<Vec<u8>, String
                 serde_json::to_value(reply).map_err(encode)?,
             );
         }
+        if projection.native_reply_joined {
+            object.insert("nativeReplyJoined".into(), true.into());
+        }
     }
     serde_json::to_vec(&value).map_err(encode)
 }
@@ -2223,6 +2256,7 @@ fn apply_native_update(
         end_watch,
         reason,
         reply,
+        joined,
     } = update;
     let Some(current) = state.projections.get(task_id) else {
         return Ok(None);
@@ -2253,7 +2287,10 @@ fn apply_native_update(
                 progress.step == session_activity::NativeProgressStepV1::Finished
             })
         {
-            next.native_reply = reply;
+            // A turn another prompt joined keeps no place: its reply is no
+            // one message's.
+            next.native_reply = if joined { None } else { reply };
+            next.native_reply_joined = joined;
         }
         // Why, once, and only when no ending was proven.
         if !next
@@ -2267,6 +2304,7 @@ fn apply_native_update(
         && next.native_watch == current.native_watch
         && next.native_follow_ended == current.native_follow_ended
         && next.native_reply == current.native_reply
+        && next.native_reply_joined == current.native_reply_joined
     {
         return Ok(None);
     }
@@ -2512,6 +2550,35 @@ mod tests {
     }
 
     #[test]
+    fn the_card_carries_the_whole_message_and_exactly_that_is_sent() {
+        let text = "Please rerun the checks.\n\nThen tell me which failed — ✓ or ✗.";
+        let prompt = bounded_text(text, 64 * 1024, "task prompt").unwrap();
+        let mut proposal = proposal_in("proposal-1", "conversation-1", "2026-12-05T00:00:00Z");
+        proposal.operation = RuntimeTaskOperationV1::SendMessage;
+        proposal.message = proposal_message(proposal.operation, &prompt);
+        let shown = serde_json::to_value(&proposal).unwrap()["message"].clone();
+        assert_eq!(shown, serde_json::json!(text));
+        // Whatever else is at hand, the card's text is what goes out.
+        let sent = dispatch_prompt(&mut proposal, "something else".into());
+        assert_eq!(sent.as_bytes(), text.as_bytes());
+        assert_eq!(proposal.message, None, "it does not outlive the proposal");
+        for operation in [
+            RuntimeTaskOperationV1::NewTask,
+            RuntimeTaskOperationV1::ContinueSession,
+        ] {
+            assert_eq!(proposal_message(operation, &prompt), None);
+            let mut other = proposal_in("proposal-2", "conversation-1", "2026-12-05T00:00:00Z");
+            other.operation = operation;
+            other.message = proposal_message(operation, &prompt);
+            assert!(serde_json::to_value(&other)
+                .unwrap()
+                .get("message")
+                .is_none());
+            assert_eq!(dispatch_prompt(&mut other, prompt.clone()), prompt);
+        }
+    }
+
+    #[test]
     fn a_message_without_a_summary_uses_its_first_line_cut_right() {
         let send = RuntimeTaskOperationV1::SendMessage;
         assert_eq!(
@@ -2613,6 +2680,7 @@ mod tests {
             native_watch: None,
             native_follow_ended: None,
             native_reply: None,
+            native_reply_joined: false,
         };
         let encoded = serde_json::to_value(&projection).unwrap();
         assert!(encoded.get("prompt").is_none());
@@ -2648,6 +2716,7 @@ mod tests {
             session_id: None,
             target_label: None,
             target_working_folder: None,
+            message: None,
             created_at: "2026-09-01T00:00:00Z".into(),
         };
         let encoded = serde_json::to_value(&proposal).unwrap();
@@ -2717,6 +2786,7 @@ mod tests {
             native_watch: None,
             native_follow_ended: None,
             native_reply: None,
+            native_reply_joined: false,
         }
     }
 
@@ -2738,6 +2808,7 @@ mod tests {
             session_id: None,
             target_label: None,
             target_working_folder: None,
+            message: None,
             created_at: created_at.into(),
         }
     }

@@ -181,6 +181,14 @@ fn a_reply_comes_back_only_at_finished() {
         assert!(answer.get("reply_untrusted").is_none(), "{step:?}");
         assert!(!answer.to_string().contains("never shown"), "{step:?}");
     }
+    for empty in ["", "  \n "] {
+        let silent = task_session_answer(
+            &sent("awaiting_native", Some("finished")),
+            ReplyLookV1::Read(reply(empty)),
+        );
+        assert!(silent.get("reply_untrusted").is_none());
+        assert_eq!(silent["note"], "The session finished without a text reply.");
+    }
     let gone = task_session_answer(
         &sent("awaiting_native", Some("finished")),
         ReplyLookV1::NotKept,
@@ -289,20 +297,21 @@ fn a_sent_messages_result_refusal_names_the_check_only_for_its_own_resident() {
     let mine = sent("awaiting_native", Some("finished"));
     let pointed = super::super::result_refusal(&mine, RESIDENT, CONVERSATION);
     assert!(pointed.contains("check_runtime_task_session"));
-    // Someone else's message, or one from another conversation: the old words.
+    // Someone else's message, or one from another conversation: the words a
+    // task that does not exist gets.
     for (resident, conversation) in [
         ("33".repeat(32), CONVERSATION.to_owned()),
         (RESIDENT.to_owned(), "another-conversation".to_owned()),
     ] {
         assert_eq!(
             super::super::result_refusal(&mine, &resident, &conversation),
-            "runtime task result is unavailable for this conversation"
+            super::super::RESULT_UNAVAILABLE
         );
     }
     let running = task("continue_session", "active", serde_json::json!({}));
     assert_eq!(
         super::super::result_refusal(&running, RESIDENT, CONVERSATION),
-        "runtime task result is unavailable for this conversation"
+        super::super::RESULT_UNAVAILABLE
     );
 }
 
@@ -323,8 +332,42 @@ fn a_reply_is_looked_for_only_at_a_kept_finished_ending() {
         ReplyLookV1::NotFinished
     );
     // Finished with no place kept (old task, or its day is up).
+    let mut finished = sent("awaiting_native", Some("finished"));
+    finished.origin_relay_ref =
+        Some(luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32))).unwrap());
+    assert_eq!(look_for_reply(&finished, now), ReplyLookV1::NotKept);
+    // A task with no community recorded: its state, never a reply.
+    let mut unscoped = finished.clone();
+    unscoped.origin_relay_ref = None;
+    assert_eq!(look_for_reply(&unscoped, now), ReplyLookV1::Unreadable);
+}
+
+#[test]
+fn a_turn_another_prompt_joined_gives_its_state_and_no_reply() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T11:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let mut joined = sent("awaiting_native", Some("finished"));
+    joined.origin_relay_ref =
+        Some(luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32))).unwrap());
+    // Another prompt joined the turn: no reply, whatever else is kept.
+    joined.native_reply_joined = true;
+    assert_eq!(look_for_reply(&joined, now), ReplyLookV1::Joined);
+    let answer = task_session_answer(&joined, look_for_reply(&joined, now));
+    assert_eq!(answer["state"], "finished");
+    assert!(answer.get("reply_untrusted").is_none());
     assert_eq!(
-        look_for_reply(&sent("awaiting_native", Some("finished")), now),
-        ReplyLookV1::NotKept
+        answer["note"],
+        "Another prompt joined that turn, so its reply can't be told apart."
     );
+}
+
+#[test]
+fn a_follow_that_lost_its_file_says_so_in_the_same_vocabulary() {
+    let mut working = sent("awaiting_native", Some("working"));
+    working.native_follow_ended = Some(session_activity::NativeFollowEndV1::LostTrack);
+    let answer = task_session_answer(&working, ReplyLookV1::NotFinished);
+    assert_eq!(answer["state"], "working");
+    assert_eq!(answer["follow_ended"], "lost_track");
+    assert!(answer.get("reply_untrusted").is_none());
 }

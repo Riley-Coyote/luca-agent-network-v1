@@ -759,6 +759,7 @@ pub(super) async fn start_existing(
         }),
         native_follow_ended: None,
         native_reply: None,
+        native_reply_joined: false,
     };
     // Resolve and encode everything before intent. A missing host or malformed
     // input must never leave a queued receipt for work that cannot dispatch.
