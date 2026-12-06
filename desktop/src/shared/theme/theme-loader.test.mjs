@@ -17,6 +17,7 @@ import {
   getThemePair,
   isLightTheme,
   loadThemeData,
+  resolveOppositeAppearanceTheme,
   resolveShikiThemeName,
   resolveSystemTheme,
   settleGlassThemeMove,
@@ -292,4 +293,49 @@ test("frame off: an accent chosen since the move is kept", () => {
   storage.setItem("buzz-accent-color", "#22c55e");
   settleGlassThemeMove(false, storage, FRAME_KEY, ACCENT);
   assert.equal(storage.getItem("buzz-accent-color"), "#22c55e");
+});
+
+test("resolveOppositeAppearanceTheme keeps paired palettes instead of clobbering them", () => {
+  assert.equal(
+    resolveOppositeAppearanceTheme("catppuccin-mocha", false, true),
+    "catppuccin-latte",
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme("catppuccin-latte", true, true),
+    "catppuccin-mocha",
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme("vitesse-dark", false, true),
+    "vitesse-light",
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme("vitesse-light", true, true),
+    "vitesse-dark",
+  );
+  // Framed defaults pair Vitesse Black <-> Paper; unframed pairs Paper <-> Buzz.
+  assert.equal(
+    resolveOppositeAppearanceTheme(DEFAULT_THEME_NAME, false, true),
+    PAPER_THEME_NAME,
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme(PAPER_THEME_NAME, true, true),
+    DEFAULT_THEME_NAME,
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme(PAPER_THEME_NAME, true, false),
+    BUZZ_THEME_NAME,
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme(DEFAULT_THEME_NAME, false, false),
+    "vitesse-light",
+  );
+  // Unpaired palettes and same-polarity legacy aliases fall back to shell defaults.
+  assert.equal(
+    resolveOppositeAppearanceTheme(GRAPHITE_THEME_NAME, false, true),
+    PAPER_THEME_NAME,
+  );
+  assert.equal(
+    resolveOppositeAppearanceTheme(BUZZ_DARK_THEME_NAME, false, true),
+    PAPER_THEME_NAME,
+  );
 });
