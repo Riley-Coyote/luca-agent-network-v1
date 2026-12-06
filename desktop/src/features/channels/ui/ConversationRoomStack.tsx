@@ -14,7 +14,7 @@ import {
   roomStackTooSmall,
   roomStackWhole,
 } from "./conversationAgentActivityShelf";
-import { RoomStackNeedsSlot } from "./roomStackNeedsSlot";
+import { InRoomStack, RoomStackNeedsSlot } from "./roomStackNeedsSlot";
 import { useWorkColumns } from "./useWorkColumns";
 import { needsYouCount } from "@/features/capabilities/lib/followedWords";
 import { useAllRuntimeTasks } from "@/features/capabilities/useAllRuntimeTasks";
@@ -512,7 +512,9 @@ export function ConversationRoomStack({
         ref={bodyRef}
       >
         {askCount > 0 ? (
-          <ul className="luca-ask-list luca-room-stack__asks">{asks}</ul>
+          <InRoomStack.Provider value>
+            <ul className="luca-ask-list luca-room-stack__asks">{asks}</ul>
+          </InRoomStack.Provider>
         ) : null}
         <div
           className="luca-room-stack__followed"
@@ -527,9 +529,11 @@ export function ConversationRoomStack({
             <HeadingCount count={workCount} />
           </h2>
         ) : null}
-        <RoomStackNeedsSlot.Provider value={followedSlot}>
-          {children}
-        </RoomStackNeedsSlot.Provider>
+        <InRoomStack.Provider value>
+          <RoomStackNeedsSlot.Provider value={followedSlot}>
+            {children}
+          </RoomStackNeedsSlot.Provider>
+        </InRoomStack.Provider>
       </div>
       <div
         aria-hidden

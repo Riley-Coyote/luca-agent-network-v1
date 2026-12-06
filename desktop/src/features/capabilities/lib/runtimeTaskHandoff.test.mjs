@@ -100,7 +100,8 @@ describe("the hand-off row table", () => {
     );
     assert.match(step("finished")?.word ?? "", /^Finished · /);
     assert.equal(step("finished")?.tone, "done");
-    assert.equal(step("interrupted")?.word, "Stopped");
+    // A session's own stop says where it stopped (WP-80b round 2).
+    assert.equal(step("interrupted")?.word, "Stopped in Claude Code");
     assert.equal(step("failed")?.word, "Hit an error");
   });
 

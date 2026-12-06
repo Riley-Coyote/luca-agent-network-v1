@@ -16,8 +16,12 @@
 
 /* The answers: under the ask's text at every width, never beside it, so the
  * ask is never squeezed (WP-16, Decided 2); on the text's left axis, above
- * the row's own click (shell-place-rails.css). */
-.luca-ask-row {
+ * the row's own click (shell-place-rails.css). The ask's row and its answers
+ * also carry the place row's classes (.luca-place-row, .luca-place-row-middle,
+ * whose gaps are 16 and 12): these two rules name both classes so the ask's
+ * own gaps (10 and 6) win by the selector, never by which stylesheet happens
+ * to load last (WP-80b, Decided 11). */
+.luca-place-row.luca-ask-row {
   grid-template-columns: minmax(0, 1fr);
   row-gap: 10px;
 }
@@ -36,7 +40,7 @@
   grid-row: 1;
 }
 
-.luca-ask-answers {
+.luca-place-row-middle.luca-ask-answers {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;

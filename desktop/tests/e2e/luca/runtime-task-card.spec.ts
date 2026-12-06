@@ -96,6 +96,8 @@ type HostOptions = {
   stopReplyTaskId?: string;
   holdStops?: boolean;
   heldReceiptActions?: string[];
+  /** Managed permissions open in the room, as the bridge lists them. */
+  permissions?: unknown[];
 };
 
 declare global {
@@ -201,6 +203,11 @@ async function installHost(page: Page, options: HostOptions) {
             command,
             payload: structuredClone(payload ?? null),
           });
+          if (
+            command === "list_pending_managed_permissions" &&
+            options.permissions
+          )
+            return structuredClone(options.permissions);
           if (
             command === "list_runtime_task_proposals" ||
             command === "list_all_runtime_task_proposals" ||
@@ -1234,15 +1241,22 @@ async function raiseFace(
   {
     light = false,
     pickedFolder,
-  }: { light?: boolean; pickedFolder?: string } = {},
+    permissions,
+    viewport = WIDE,
+  }: {
+    light?: boolean;
+    pickedFolder?: string;
+    permissions?: unknown[];
+    viewport?: { width: number; height: number };
+  } = {},
 ) {
   await quietShell(page, false, light);
   await page.addInitScript({
     content: `window.__wp80bContrast = ${contrastOf.toString()};`,
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.setViewportSize(WIDE);
-  await open(page, { tasks: [priorTask()], pickedFolder });
+  await page.setViewportSize(viewport);
+  await open(page, { tasks: [priorTask()], pickedFolder, permissions });
   await page.evaluate((request) => {
     const state = window.__RUNTIME_TASK_CARD_TEST__;
     if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
@@ -1386,6 +1400,7 @@ async function stackHolds(page: Page, testId: string) {
       ?.getBoundingClientRect();
     if (!stack || !target) return null;
     return {
+      topInside: target.top >= stack.top - 0.5 && target.top < stack.bottom,
       inside:
         target.top >= stack.top - 0.5 &&
         target.bottom <= stack.bottom + 0.5 &&
@@ -1396,6 +1411,61 @@ async function stackHolds(page: Page, testId: string) {
       stack: { top: stack.top, bottom: stack.bottom },
     };
   }, testId);
+}
+
+/** An opened message, as drawn: its lines, whether anything clamps it,
+ *  every element between it and its surface's scroller that would clip it
+ *  (none may), and whether its first line is in that scroller's view. */
+async function messageWhole(scope: Locator) {
+  return scope.getByTestId("send-face-message").evaluate((text) => {
+    const line = Number.parseFloat(getComputedStyle(text).lineHeight);
+    // The surface's own scroller: the stack's body, else the first one
+    // that scrolls outside the ask (a page). Nothing inside the ask counts.
+    const outside = (): HTMLElement => {
+      for (
+        let each = text.closest("li")?.parentElement ?? null;
+        each;
+        each = each.parentElement
+      ) {
+        const { overflowY } = getComputedStyle(each);
+        if (
+          (overflowY === "auto" || overflowY === "scroll") &&
+          each.scrollHeight > each.clientHeight + 1
+        )
+          return each;
+      }
+      return document.scrollingElement as HTMLElement;
+    };
+    const scroller =
+      text.closest<HTMLElement>(".luca-room-stack__body") ?? outside();
+    const box = text.getBoundingClientRect();
+    const clippers: string[] = [];
+    for (
+      let each = text.parentElement;
+      each && each !== scroller;
+      each = each.parentElement
+    ) {
+      const style = getComputedStyle(each);
+      const clips =
+        style.overflowX !== "visible" ||
+        style.overflowY !== "visible" ||
+        style.maskImage !== "none";
+      const rect = each.getBoundingClientRect();
+      if (clips && (rect.top > box.top + 0.5 || rect.bottom < box.bottom - 0.5))
+        clippers.push(each.className || each.tagName);
+    }
+    const view =
+      scroller === document.scrollingElement
+        ? { top: 0, bottom: window.innerHeight }
+        : scroller.getBoundingClientRect();
+    return {
+      lines: Math.round(text.clientHeight / line),
+      clamped: text.scrollHeight > text.clientHeight + 1,
+      clippers,
+      firstLineInView:
+        box.top >= view.top - 0.5 && box.top + line <= view.bottom + 0.5,
+    };
+  });
 }
 
 for (const light of [false, true]) {
@@ -1485,48 +1555,28 @@ for (const light of [false, true]) {
     await shot80b(page, `S12-send-twelve-lines-closed-1311-${scheme}`);
     await toggle.click();
     await expect(toggle).toHaveText("Show less");
-    const region = row.getByRole("region", { name: "Message to send" });
-    await expect(region).toBeVisible();
-    await expect(region).toHaveAttribute("tabindex", "0");
-    const opened = await region.evaluate((element) => {
-      const text = element.querySelector("p");
-      const line = text
-        ? Number.parseFloat(getComputedStyle(text).lineHeight)
-        : 0;
-      return {
-        regionLines: Math.round(element.clientHeight / line),
-        textLines: text ? Math.round(text.clientHeight / line) : null,
-        scrolls: element.scrollHeight > element.clientHeight,
-        fade: element.hasAttribute("data-more-below"),
-        mask: getComputedStyle(element).maskImage,
-      };
-    });
-    expect(opened).toMatchObject({
-      regionLines: 10,
-      textLines: 12,
-      scrolls: true,
-      fade: true,
-    });
-    // Send and Not now stay in view, inside the stack's own box.
+    // Show all shows all, in place: twelve of twelve lines, nothing inside
+    // the ask scrolling or clipping it (WP-80b round 2).
+    await expect(row.getByRole("region")).toHaveCount(0);
     await expect
-      .poll(
-        async () => (await stackHolds(page, "needs-you-proposal-run"))?.inside,
-      )
+      .poll(async () => (await messageWhole(row)).firstLineInView)
       .toBe(true);
-    const send = await stackHolds(page, "needs-you-proposal-run");
-    const notNow = await stackHolds(page, "needs-you-proposal-not-now");
-    expect(notNow?.inside).toBe(true);
-    record80b(`face-twelve-open-${scheme}`, { opened, send, notNow });
+    const opened = await messageWhole(row);
+    expect(opened).toMatchObject({
+      lines: 12,
+      clamped: false,
+      clippers: [],
+      firstLineInView: true,
+    });
+    await expect(row.getByTestId("send-face-message")).toHaveText(TWELVE);
+    record80b(`face-twelve-open-${scheme}`, opened);
     await shot80b(page, `S12-send-twelve-lines-show-all-1311-${scheme}`);
-    // It scrolls by itself, by keyboard.
-    await region.focus();
-    await page.keyboard.press("End");
-    await expect
-      .poll(() => region.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(0);
+    // Show less brings the face's top back into view.
     await toggle.click();
     await expect(toggle).toHaveText("Show all · 12 lines");
-    await expect(region).toHaveCount(0);
+    await expect
+      .poll(() => stackHolds(page, "runtime-task-proposal-row"))
+      .toMatchObject({ topInside: true });
     // Details open: App, Permissions, Working folder and the note, whole
     // above the message box.
     await row.getByTestId("needs-you-proposal-change").click();
@@ -1577,8 +1627,11 @@ test("a send's details have no X, no answer and no message of their own", async 
 test("a new task's details have no X and nothing in them can decline", async ({
   page,
 }) => {
+  // A shorter window, so the opened details cut the stack: without their
+  // heading and plate (R5) they fit whole in a 995px window.
   const row = await raiseFace(page, proposal(), {
     pickedFolder: PICKED_FOLDER,
+    viewport: { width: 1311, height: 720 },
   });
   await expect(row.getByTestId("needs-you-proposal-run")).toHaveText("Run");
   await row.getByTestId("needs-you-proposal-change").click();
@@ -1610,7 +1663,7 @@ test("a new task's details have no X and nothing in them can decline", async ({
       .getByTestId("room-stack-scrollbar")
       .evaluate((bar) => bar.getBoundingClientRect().toJSON()),
   });
-  await shot80b(page, "T-new-task-details-1311-dark");
+  await shot80b(page, "T-new-task-details-1311x720-dark");
   // Details closed: no scrollbar.
   await row.getByTestId("needs-you-proposal-change").click();
   await expect(card).toHaveCount(0);
@@ -1825,13 +1878,18 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
     await expect(receipt).toBeVisible();
-    // The one mapping's words (WP-80), as every place says them.
-    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    // The one mapping's words (WP-80), as every place says them; a ring or
+    // a filled dot is said to a screen reader too (WP-80b round 2).
+    const said =
       state === "awaiting_native"
         ? "Delivered"
         : state === "interrupted"
           ? "Not sure it arrived"
-          : "Not delivered",
+          : "Not delivered";
+    const tag = receipt.getByTestId("receipt-followed-tag");
+    await expect(tag.locator(".luca-followed-tag__text")).toHaveText(said);
+    await expect(tag).toHaveText(
+      state === "awaiting_native" ? said : `${said}, needs a look`,
     );
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
@@ -1909,7 +1967,11 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
           ? "Not sure it arrived"
           : "Not delivered";
     await expect(receipt).toBeVisible();
-    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(label);
+    const tag = receipt.getByTestId("receipt-followed-tag");
+    await expect(tag.locator(".luca-followed-tag__text")).toHaveText(label);
+    await expect(tag).toHaveText(
+      state === "awaiting_native" ? label : `${label}, needs a look`,
+    );
     await expect(receipt).not.toContainText("Handle approvals");
     await expect(receipt).not.toContainText("not observing");
     await expect(receipt).not.toContainText("Completed with");
@@ -2650,4 +2712,215 @@ test("with no session name, the folder's name, cleaned, in its quotes", async ({
   expect(line.lead).toBe("Luca asks to send this to “");
   expect(line.rest).toBe("”");
   expect(line.nameInk).toBe(line.messageInk);
+});
+
+// Round 2 (WP-80b): Show all shows all, in place; one way to answer in a
+// stack.
+const SIXTY = Array.from(
+  { length: 60 },
+  (_, index) => `Line ${index + 1} of the long note.`,
+).join("\n");
+
+function roomPermission() {
+  return {
+    pendingId: "wp80b-permission",
+    request: {
+      protocol: "luca.managed.permission.v1",
+      resident_pubkey: LUCA,
+      conversation_id: DM_ID,
+      session_epoch: 1,
+      turn_id: "wp80b-turn",
+      acp_request_id: "wp80b-acp",
+      title: "Edit settings.json",
+      options: [
+        { option_id: "allow", name: "Allow", kind: "allow_once" },
+        { option_id: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    },
+  };
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`a sixty-line send opened in the stack: whole, first line in view, scrolled to its answers (${scheme})`, async ({
+    page,
+  }) => {
+    const row = await raiseFace(page, sendProposal(SIXTY), { light });
+    await row.getByTestId("send-face-message-toggle").click();
+    await expect
+      .poll(async () => (await messageWhole(row)).firstLineInView)
+      .toBe(true);
+    const opened = await messageWhole(row);
+    expect(opened).toMatchObject({ lines: 60, clamped: false, clippers: [] });
+    await expect(row.getByTestId("send-face-message")).toHaveText(SIXTY);
+    // The stack is cut: its own scrollbar and fade say so (Decided 5).
+    const stack = page.getByTestId("room-stack");
+    await expect(stack.getByTestId("room-stack-scrollbar")).toBeVisible();
+    await expect(stack.locator(".luca-room-stack__body")).toHaveAttribute(
+      "data-more-below",
+      "",
+    );
+    await shot80b(page, `L60-stack-open-1311-${scheme}`);
+    // Reading on brings the answers, inside the stack's body.
+    await stack.locator(".luca-room-stack__body").evaluate((body) => {
+      body.scrollTop = body.scrollHeight;
+    });
+    await expect
+      .poll(
+        async () => (await stackHolds(page, "needs-you-proposal-run"))?.inside,
+      )
+      .toBe(true);
+    const run = await stackHolds(page, "needs-you-proposal-run");
+    const notNow = await stackHolds(page, "needs-you-proposal-not-now");
+    expect(notNow?.inside).toBe(true);
+    record80b(`sixty-stack-${scheme}`, { opened, run, notNow });
+    await shot80b(page, `L60-stack-end-1311-${scheme}`);
+  });
+}
+
+test("a sixty-line send opened on the Needs you page: whole, the page scrolls to its answers", async ({
+  page,
+}) => {
+  await raiseFace(page, sendProposal(SIXTY));
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const item = page
+    .getByTestId("needs-you-card")
+    .locator('li[data-needs-kind="proposal"]');
+  await item.getByTestId("send-face-message-toggle").click();
+  await expect
+    .poll(async () => (await messageWhole(item)).firstLineInView)
+    .toBe(true);
+  const opened = await messageWhole(item);
+  expect(opened).toMatchObject({ lines: 60, clamped: false, clippers: [] });
+  await expect(item.getByTestId("send-face-message")).toHaveText(SIXTY);
+  await shot80b(page, "L60-needs-you-open-1311-dark");
+  const run = item.getByTestId("needs-you-proposal-run");
+  await run.scrollIntoViewIfNeeded();
+  await expect(run).toBeInViewport();
+  record80b("sixty-needs-you", opened);
+});
+
+/** Each stack ask's answers, as drawn: their order, their row's right edge,
+ *  and each button's box and look. */
+async function stackAnswers(page: Page) {
+  return page.evaluate(() =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-testid="room-stack"] .luca-room-stack__asks > li',
+      ),
+    ].map((ask) => {
+      const answers = ask.querySelector<HTMLElement>(".luca-ask-answers");
+      // A send's details line, else the ask's own extra line. (One selector
+      // list would return the send's extra first: drawn as contents, no box.)
+      const details =
+        ask.querySelector<HTMLElement>(".luca-send-face__details") ??
+        ask.querySelector<HTMLElement>(".luca-ask-extra");
+      const box = (element: Element | null) =>
+        element ? element.getBoundingClientRect().toJSON() : null;
+      return {
+        kind: ask.getAttribute("data-testid"),
+        answersBox: box(answers),
+        detailsBox: box(details),
+        buttons: [...(answers?.querySelectorAll("button") ?? [])].map(
+          (button) => {
+            const style = getComputedStyle(button);
+            const rect = button.getBoundingClientRect();
+            return {
+              text: button.textContent?.trim(),
+              left: rect.left,
+              right: rect.right,
+              height: rect.height,
+              background: style.backgroundColor,
+              color: style.color,
+              radius: style.borderRadius,
+              font: `${style.fontSize} ${style.fontWeight}`,
+              padding: style.padding,
+            };
+          },
+        ),
+      };
+    }),
+  );
+}
+
+const ANSWER_SIZES = [
+  { width: 1311, height: 995, scheme: "dark", light: false },
+  { width: 1311, height: 995, scheme: "light", light: true },
+  { width: 800, height: 900, scheme: "dark", light: false },
+] as const;
+
+for (const size of ANSWER_SIZES) {
+  test(`in a stack a send answers as the permission does: right, Not now then Send, filled (${size.width} ${size.scheme})`, async ({
+    page,
+  }) => {
+    await raiseFace(page, sendProposal(THREE), {
+      light: size.light,
+      permissions: [roomPermission()],
+      viewport: { width: size.width, height: size.height },
+    });
+    await expect(page.getByTestId("managed-permission-card")).toBeVisible();
+    const asks = await stackAnswers(page);
+    record80b(`stack-answers-${size.width}-${size.scheme}`, asks);
+    const permission = asks.find(
+      (each) => each.kind === "managed-permission-card",
+    );
+    const send = asks.find((each) => each.kind === "runtime-task-proposal-row");
+    if (!permission || !send) throw new Error("both asks are in the stack");
+    // The other answer first, the main one last: in the DOM, so by keyboard,
+    // and left to right on the screen.
+    expect(permission.buttons.map((each) => each.text)).toEqual([
+      "Deny",
+      "Allow once",
+    ]);
+    expect(send.buttons.map((each) => each.text)).toEqual(["Not now", "Send"]);
+    for (const each of [permission, send])
+      expect(each.buttons[0].right).toBeLessThan(each.buttons[1].left);
+    // One right edge, one height, the very same looks.
+    if (!permission.answersBox || !send.answersBox) throw new Error("answers");
+    expect(
+      Math.abs(permission.buttons[1].right - send.buttons[1].right),
+    ).toBeLessThanOrEqual(0.5);
+    const look = ({ text, left, right, ...rest }: (typeof send.buttons)[0]) =>
+      rest;
+    expect(look(send.buttons[1])).toEqual(look(permission.buttons[1]));
+    expect(look(send.buttons[0])).toEqual(look(permission.buttons[0]));
+    // On the right of the details line when it fits: one row with it.
+    if (size.width > 600 && send.detailsBox) {
+      const middle = (box: { top: number; bottom: number }) =>
+        (box.top + box.bottom) / 2;
+      expect(
+        Math.abs(middle(send.answersBox) - middle(send.detailsBox)),
+      ).toBeLessThanOrEqual(4);
+    }
+    // The details line ends before the answers start: nothing lies under them.
+    if (send.detailsBox)
+      expect(send.detailsBox.right).toBeLessThanOrEqual(send.answersBox.left);
+    await shot80b(page, `A-stack-answers-${size.width}-${size.scheme}`);
+  });
+}
+
+test("in a narrow stack a new task's defaults cut before its answers, and Details stays clickable", async ({
+  page,
+}) => {
+  await raiseFace(page, proposal(), {
+    permissions: [roomPermission()],
+    viewport: { width: 800, height: 900 },
+  });
+  await expect(page.getByTestId("managed-permission-card")).toBeVisible();
+  const task = (await stackAnswers(page)).find(
+    (each) => each.kind === "runtime-task-proposal-row",
+  );
+  if (!task?.answersBox || !task.detailsBox) throw new Error("a new task");
+  expect(task.buttons.map((each) => each.text)).toEqual(["Not now", "Run"]);
+  expect(task.detailsBox.right).toBeLessThanOrEqual(task.answersBox.left);
+  const defaults = page.getByTestId("needs-you-defaults");
+  const cut = await defaults.evaluate(
+    (element) => element.scrollWidth > element.clientWidth,
+  );
+  record80b("stack-new-task-800", { task, cut });
+  expect(cut).toBe(true);
+  // Pressed where it is drawn, Details opens: no answer lies over it.
+  await page.getByTestId("needs-you-proposal-change").click();
+  await expect(page.getByTestId("runtime-task-confirmation")).toBeVisible();
+  await shot80b(page, "A-stack-new-task-800-dark");
 });

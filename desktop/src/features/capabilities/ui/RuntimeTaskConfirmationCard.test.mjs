@@ -350,3 +350,18 @@ test("the faint line says a lasting grant whenever Run sends one", () => {
     assert.equal(line.endsWith("picked"), true);
   }
 });
+
+test("a new task's details under a face say nothing the face says: pickers and the note", () => {
+  const html = renderFaced({});
+  assert.doesNotMatch(html, />Run task</);
+  assert.doesNotMatch(html, /Nothing starts until you confirm/);
+  assert.doesNotMatch(html, /Requested with/);
+  assert.doesNotMatch(html, new RegExp(`>${draft.summary}<`));
+  assert.match(html, />Working folder</);
+  assert.match(html, /Confirming authorizes this exact task/);
+  // The unfaced card keeps all of it.
+  const classic = render({ options: undefined });
+  assert.match(classic, />Run task</);
+  assert.match(classic, /Nothing starts until you confirm/);
+  assert.match(classic, /Requested with/);
+});

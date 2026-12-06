@@ -77,10 +77,13 @@ const FACE_LINES = 3;
  * The message a send will deliver, on the approval's own face (WP-80b,
  * Decided 1 and 2): drawn as the conversation draws a quote (a 2px bar at
  * its left, no box) but in full ink, cut at three lines with an ellipsis and
- * "Show all · {N} lines" under it. Open, it reads whole in a region of at
- * most ten lines that scrolls by itself, so the face's answers never leave
- * view. An older host sends no message: its summary is said as the first
- * line, never as the message.
+ * "Show all · {N} lines" under it. Open, the whole message is drawn in place
+ * (round 2): nothing inside the ask scrolls or clips it; the surface it sits
+ * in scrolls as it does (the room's stack, with its own scrollbar and fade
+ * when cut; Needs you and the Notebook as pages). Opening keeps the
+ * message's first line in view, closing brings the face's top back. An older
+ * host sends no message: its summary is said as the first line, never as
+ * the message.
  */
 export function SentMessageQuote({
   message,
@@ -90,9 +93,9 @@ export function SentMessageQuote({
   summary: string;
 }) {
   const textRef = React.useRef<HTMLParagraphElement>(null);
-  const regionRef = React.useRef<HTMLElement>(null);
   const [lines, setLines] = React.useState(0);
   const [open, setOpen] = React.useState(false);
+  const toggled = React.useRef(false);
 
   React.useLayoutEffect(() => {
     const text = textRef.current;
@@ -108,25 +111,16 @@ export function SentMessageQuote({
     return () => resize.disconnect();
   }, [message]);
 
-  // Open, the region fades on the side with more to read.
-  React.useLayoutEffect(() => {
-    const region = regionRef.current;
-    if (!open || !region) return;
-    const edges = () => {
-      region.toggleAttribute("data-more-above", region.scrollTop > 1);
-      region.toggleAttribute(
-        "data-more-below",
-        region.scrollTop + region.clientHeight < region.scrollHeight - 1,
-      );
-    };
-    edges();
-    region.addEventListener("scroll", edges, { passive: true });
-    const resize = new ResizeObserver(edges);
-    resize.observe(region);
-    return () => {
-      region.removeEventListener("scroll", edges);
-      resize.disconnect();
-    };
+  // After the surface has taken its new height: opened, the message's first
+  // line in view; closed, the face's top.
+  React.useEffect(() => {
+    const text = textRef.current;
+    if (!toggled.current || !text) return;
+    const frame = requestAnimationFrame(() => {
+      const target = open ? text : (text.closest("li") ?? text);
+      bringTopIntoView(target);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [open]);
 
   if (message == null)
@@ -140,41 +134,30 @@ export function SentMessageQuote({
     );
 
   const long = lines > FACE_LINES;
-  const text = (
-    <p
-      className="luca-send-quote__text"
-      data-cut={long && !open ? "" : undefined}
-      data-testid="send-face-message"
-      ref={textRef}
-    >
-      {message}
-    </p>
-  );
   return (
     <div className="luca-send-quote-block">
-      {open ? (
-        // A labelled section is a region: it scrolls by itself, so a
-        // keyboard can reach it.
-        <section
-          aria-label="Message to send"
-          className="luca-send-quote luca-send-quote--open"
-          data-send-message-open=""
-          data-testid="send-face-message-region"
-          ref={regionRef}
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls by itself must be keyboard reachable
-          tabIndex={0}
+      <div
+        className="luca-send-quote"
+        data-send-message-open={long && open ? "" : undefined}
+      >
+        <p
+          className="luca-send-quote__text"
+          data-cut={long && !open ? "" : undefined}
+          data-testid="send-face-message"
+          ref={textRef}
         >
-          {text}
-        </section>
-      ) : (
-        <div className="luca-send-quote">{text}</div>
-      )}
+          {message}
+        </p>
+      </div>
       {long ? (
         <button
           aria-expanded={open}
           className="luca-ask-link luca-send-quote__toggle"
           data-testid="send-face-message-toggle"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => {
+            toggled.current = true;
+            setOpen((value) => !value);
+          }}
           type="button"
         >
           {open ? "Show less" : `Show all · ${lines} lines`}
@@ -182,4 +165,28 @@ export function SentMessageQuote({
       ) : null}
     </div>
   );
+}
+
+/** Scrolls the nearest scroller (the stack's body, else the page) just
+ *  enough that `element`'s top edge shows, 8 inside the scroller's edge. */
+function bringTopIntoView(element: HTMLElement) {
+  let scroller: HTMLElement | null = element.parentElement;
+  while (scroller) {
+    const { overflowY } = getComputedStyle(scroller);
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      scroller.scrollHeight > scroller.clientHeight + 1
+    )
+      break;
+    scroller = scroller.parentElement;
+  }
+  const top = element.getBoundingClientRect().top;
+  if (!scroller) {
+    if (top < 0 || top > window.innerHeight - 40)
+      window.scrollBy({ top: top - 8 });
+    return;
+  }
+  const edge = scroller.getBoundingClientRect();
+  if (top < edge.top + 8 || top > edge.bottom - 40)
+    scroller.scrollTop += top - edge.top - 8;
 }

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   needsYouCount,
+  ownWordsUnderAsk,
   NEEDS_YOU_TAGS,
   followedMessageWords,
   followedRank,
@@ -75,7 +76,14 @@ describe("followedMessageWords: a proven step beats the send", () => {
     ["picked_up", {}, "picked_up", "Picked up", "calm", false],
     ["working", {}, "working", "Working", "calm", true],
     ["finished", {}, "finished", "Finished · 2:14 pm", "done", false],
-    ["interrupted", {}, "interrupted", "Stopped", "unsure", false],
+    [
+      "interrupted",
+      {},
+      "interrupted",
+      "Stopped in Claude Code",
+      "unsure",
+      false,
+    ],
     ["failed", {}, "failed", "Hit an error", "failed", false],
     ["not_delivered", {}, "not_delivered", "Not delivered", "failed", false],
   ];
@@ -134,7 +142,10 @@ describe("followedMessageWords: a proven step beats the send", () => {
     assert.equal(codex("needs_you").where, " in Codex");
     assert.equal(codex("failed").tag, "Hit an error");
     assert.equal(codex("failed").where, "");
-    assert.equal(codex("interrupted").tag, "Stopped");
+    // A session's own stop says where it stopped; its short word is bare.
+    assert.equal(codex("interrupted").tag, "Stopped in Codex");
+    assert.equal(codex("interrupted").where, " in Codex");
+    assert.equal(codex("interrupted").short, "Stopped");
   });
 
   it("an ending's time follows the app page's row time", () => {
@@ -212,7 +223,7 @@ describe("followedMessageWords: a follow that ended", () => {
     );
   });
 
-  it("lost track keeps the last tag, says can't follow it, and is unsure", () => {
+  it("lost track keeps the last tag, says lost track of it, and is unsure", () => {
     const words = followedMessageWords(
       sent({
         nativeFollowEnded: "lost_track",
@@ -220,26 +231,42 @@ describe("followedMessageWords: a follow that ended", () => {
       }),
       NOW,
     );
-    assert.equal(words.tag, "Working · can't follow it");
+    assert.equal(words.tag, "Working · lost track of it");
     assert.equal(words.short, "No news");
     assert.equal(words.tone, "unsure");
     assert.equal(words.alive, false);
   });
 
-  it("lost track with no step says Delivered · can't follow it", () => {
+  it("lost track with no step says Delivered · lost track of it", () => {
     const words = followedMessageWords(
       sent({ nativeFollowEnded: "lost_track" }),
       NOW,
     );
-    assert.equal(words.tag, "Delivered · can't follow it");
+    assert.equal(words.tag, "Delivered · lost track of it");
     assert.equal(words.short, "No news");
+    assert.equal(words.tone, "unsure");
+  });
+
+  it("can't follow it is the calm case alone; lost track is never said that way", () => {
+    const never = followedMessageWords(
+      sent({ nativeFollowEnded: "could_never_be_followed" }),
+      NOW,
+    );
+    const lost = followedMessageWords(
+      sent({ nativeFollowEnded: "lost_track" }),
+      NOW,
+    );
+    assert.equal(never.tag.includes("can't follow it"), true);
+    assert.equal(never.tone, "calm");
+    assert.equal(lost.tag.includes("can't follow it"), false);
+    assert.equal(lost.tag.includes("lost track of it"), true);
   });
 
   it("lost track is never applied over an ending", () => {
     for (const [step, tag] of [
       ["finished", "Finished · 2:14 pm"],
       ["failed", "Hit an error"],
-      ["interrupted", "Stopped"],
+      ["interrupted", "Stopped in Claude Code"],
     ])
       assert.equal(
         followedMessageWords(
@@ -671,5 +698,49 @@ describe("saysWordAtRest: the rail's rule", () => {
       ),
     ])
       assert.equal(saysWordAtRest(words, NOW), true, words.tag);
+  });
+});
+
+describe("an own task under the ask it waits on, in a stack", () => {
+  const own = (state) => ({
+    state,
+    runtimeFamily: "claude_code",
+    nativeProgress: undefined,
+    nativeFollowEnded: undefined,
+    controlOwner: "polyphonic",
+    completedAt: null,
+    updatedAt: new Date(AT).toISOString(),
+  });
+  it("says it waits, calmly, with no mark, and keeps its place", () => {
+    for (const [kind, said] of [
+      ["permission", "Waiting for your OK"],
+      ["question", "Waiting for your answer"],
+    ]) {
+      const before = runtimeTaskWords(own("active"), {
+        needsYou: kind,
+        now: NOW,
+      });
+      const after = ownWordsUnderAsk(before, kind);
+      assert.equal(after.tag, said);
+      assert.equal(after.tone, "calm");
+      assert.equal(after.alive, false);
+      assert.equal(wantsALook(after), false);
+      // Its place comes from the words before (the strip ranks those, so
+      // it still leads); only what the row says changes.
+      assert.equal(followedRank(before), 0);
+      assert.equal(after.stage, before.stage);
+      // The short word is the rail's, and stays.
+      assert.equal(after.short, before.short);
+    }
+  });
+  it("leaves every other word alone", () => {
+    const working = runtimeTaskWords(own("active"), { now: NOW });
+    assert.equal(ownWordsUnderAsk(working, null), working);
+    const other = runtimeTaskWords(own("active"), {
+      needsYou: "other",
+      now: NOW,
+    });
+    assert.equal(ownWordsUnderAsk(other, "other"), other);
+    assert.equal(ownWordsUnderAsk(null, "permission"), null);
   });
 });

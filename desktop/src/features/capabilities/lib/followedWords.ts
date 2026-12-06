@@ -153,6 +153,27 @@ export function needsYouWords(
   });
 }
 
+/**
+ * An own task's words in a room's stack, where the ask it waits on is drawn
+ * above it: the ask is the signal, so the work row never repeats its mark
+ * (WP-80b round 2). "Waiting for your OK" or "Waiting for your answer", in
+ * the calm ink, with no dot; its place in the order does not change. Other
+ * words, and every other place (the rail keeps its own), are untouched.
+ */
+export function ownWordsUnderAsk(
+  said: FollowedWords | null,
+  kind: NeedsYouKind | null,
+): FollowedWords | null {
+  if (said?.stage !== "needs_you") return said;
+  if (kind !== "permission" && kind !== "question") return said;
+  return words(
+    "needs_you",
+    kind === "permission" ? "Waiting for your OK" : "Waiting for your answer",
+    "calm",
+    { needsYouKind: kind, short: said.short },
+  );
+}
+
 /** A session at work. */
 export function workingWords(): FollowedWords {
   return words("working", "Working", "calm", { alive: true });
@@ -208,7 +229,12 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
     case "finished":
       return finishedWords(progress.at, now);
     case "interrupted":
-      return words("interrupted", "Stopped", "unsure", {
+      // The session stopped in its own app: said where, as an ask is
+      // (WP-80b round 2), so it never reads as a stop made here.
+      return words("interrupted", `Stopped in ${app}`, "unsure", {
+        short: "Stopped",
+        shortTag: "Stopped",
+        where: ` in ${app}`,
         endedAt: endedAtOf(progress.at),
       });
     case "failed":
@@ -225,7 +251,9 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
  *  a day with no news, or a session file that shrank or was replaced. */
 const FOLLOW_ENDED_WORDS: Readonly<Record<string, string>> = {
   stopped_after_a_day: "no news for a day",
-  lost_track: "can't follow it",
+  // Followed for a while, then lost: not the calm "can't follow it" of a
+  // session that could never be followed (WP-80b round 2).
+  lost_track: "lost track of it",
 };
 
 /** An ending: once said, the follow has nothing more to wait for. */

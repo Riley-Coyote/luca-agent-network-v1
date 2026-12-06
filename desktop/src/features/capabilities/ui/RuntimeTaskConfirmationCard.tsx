@@ -266,9 +266,10 @@ export function RuntimeTaskConfirmationCard({
       className="pointer-events-auto mb-2 rounded-2xl border border-border/55 bg-plate/95 p-4 shadow-xl backdrop-blur-xl"
       data-testid="runtime-task-confirmation"
     >
-      {/* Under a face a send's details are only its facts; the face says
-          what it is. Nothing here answers the ask there: no X. */}
-      {faced && isSend ? null : (
+      {/* Under a face the details are only its facts and the note: the face
+          says what it is and answers it, so no heading, no "Nothing
+          starts…" and no X here (WP-80b round 2). */}
+      {faced ? null : (
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-ink">{title}</p>
@@ -294,7 +295,13 @@ export function RuntimeTaskConfirmationCard({
       )}
 
       {draft.canRememberPrivateAsk === true ? (
-        <div className="mt-4 grid gap-3 text-xs text-ink-muted">
+        <div
+          className={
+            faced
+              ? "grid gap-3 text-xs text-ink-muted"
+              : "mt-4 grid gap-3 text-xs text-ink-muted"
+          }
+        >
           <label className="flex items-start gap-2">
             <input
               aria-describedby={apiDisclosureId}
@@ -339,7 +346,7 @@ export function RuntimeTaskConfirmationCard({
         <>
           <div
             className={
-              faced && isSend
+              faced && draft.canRememberPrivateAsk !== true
                 ? "grid gap-3 sm:grid-cols-2"
                 : "mt-4 grid gap-3 sm:grid-cols-2"
             }
@@ -454,9 +461,10 @@ export function RuntimeTaskConfirmationCard({
       ) : null}
 
       {/* What is being asked, read-only: on the app page (asked by you) it is
-          plain ink text; elsewhere it sits on its plate with who asked. A
-          send under a face has its message and its session on the face. */}
-      {faced && isSend ? null : (
+          plain ink text; elsewhere it sits on its plate with who asked. Under
+          a face the face already says it: its title, who asks, a send's
+          message and session. */}
+      {faced ? null : (
         <div
           className={
             askedByYou ? "mt-3" : "mt-3 rounded-xl bg-background/70 px-3 py-2.5"

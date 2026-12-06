@@ -435,11 +435,9 @@ for (const [width, height] of [
               : null,
             cancel: action("needs-you-proposal-not-now"),
             form: box(form),
-            head: box(
-              [...(form?.querySelectorAll("p") ?? [])].find(
-                (p) => p.textContent?.trim() === "Run task",
-              ) ?? null,
-            ),
+            // Under a face the details have no heading (WP-80b round 2):
+            // their first element is where they begin.
+            head: box(form?.firstElementChild ?? null),
             run: action("needs-you-proposal-run"),
           };
         });

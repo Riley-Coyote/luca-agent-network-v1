@@ -626,7 +626,7 @@ test("every row state says the mapping's tag, with its tone", async ({
     [
       "stopped",
       { nativeProgress: { step: "interrupted", at: Date.now() } },
-      "Stopped",
+      "Stopped in Claude Code",
       "unsure",
     ],
     [
@@ -665,7 +665,7 @@ test("every row state says the mapping's tag, with its tone", async ({
         nativeProgress: { step: "working", at: Date.now() },
         nativeFollowEnded: "lost_track",
       },
-      "Working · can't follow it",
+      "Working · lost track of it",
       "unsure",
     ],
     [
@@ -687,10 +687,15 @@ test("every row state says the mapping's tag, with its tone", async ({
   ];
   for (const [name, patch, text, tone] of states) {
     await change(page, WORKING, patch);
-    await expect(tag(WORKING)).toHaveText(text);
+    const said = tag(WORKING).locator(".luca-followed-tag__text");
+    await expect(said).toHaveText(text);
     await expect(tag(WORKING)).toHaveAttribute("data-tone", tone);
+    // A ring or a filled dot is said to a screen reader too; nothing else.
+    await expect(tag(WORKING).locator(".sr-only")).toHaveCount(
+      tone === "unsure" || tone === "failed" ? 1 : 0,
+    );
     seen[name] = {
-      text: (await tag(WORKING).innerText()).trim(),
+      text: (await said.innerText()).trim(),
       tone: await tag(WORKING).getAttribute("data-tone"),
     };
     await shot(page, `R-row-${name}`);
@@ -780,13 +785,15 @@ test("agreement: needs you, in the same words everywhere at once; needs-you wins
     list: "Needs you",
     foot: "Needs your OK",
   });
+  // In the room's stack the OK is drawn as a card above, so Luca's own row
+  // waits for it, calm, and never repeats its mark (WP-80b R3).
   expect(conversation).toEqual({
     followed: "Needs your OK in Claude Code",
-    own: "Needs your OK",
+    own: "Waiting for your OK",
   });
   expect(stages).toEqual([
     ["needs_you", "asks"],
-    ["needs_you", "asks"],
+    ["needs_you", "calm"],
   ]);
   expect(appOld).toEqual([]);
   expect(chatOld).toEqual([]);
@@ -1101,9 +1108,23 @@ for (const scheme of ["dark", "light"] as const)
           ) / 10,
         itemLeft:
           Math.round((title?.getBoundingClientRect().left ?? -1) * 10) / 10,
+        // The own item's answers: the gap between its two pills.
+        pillGap: (() => {
+          const pills = [
+            ...(own?.querySelectorAll(".luca-ask-answers button") ?? []),
+          ].map((button) => button.getBoundingClientRect());
+          return pills.length > 1
+            ? Math.round((pills[1].left - pills[0].right) * 10) / 10
+            : null;
+        })(),
       };
     });
     record(`needs-you-ask-line-${scheme}`, lines);
+    // The ask's own gaps, as decided in round 2: "Details" 23 under the
+    // meta line, the pills 6 apart, whatever order the styles load in.
+    expect(lines.ownDistance).toBeGreaterThanOrEqual(22.5);
+    expect(lines.ownDistance).toBeLessThanOrEqual(23.5);
+    expect(lines.pillGap).toBe(6);
     expect(lines.dot).toBe("none");
     expect(Math.abs(lines.textLeft - lines.itemLeft)).toBeLessThanOrEqual(0.5);
     expect(lines.ownDistance).not.toBeNull();
@@ -1208,10 +1229,11 @@ test("the folded stack counts what needs you", async ({ page }) => {
   await approvals(page, [chat]);
   await openChat(page, chat);
   await expect(page.getByTestId("room-stack-hide")).toBeVisible();
-  // Luca's own task asks through that same OK: one thing, counted once.
+  // Luca's own task asks through that same OK: one thing, counted once. Its
+  // row waits for the card above, calm (WP-80b R3).
   await expect(page.getByTestId(`own-task-row-${OWN}`)).toHaveAttribute(
     "data-handoff-tone",
-    "asks",
+    "calm",
   );
   await page.getByTestId("room-stack-hide").click();
   const fold = page.getByTestId("pending-held");
@@ -1330,7 +1352,24 @@ test("the opened stack's Needs you holds what its folded line counts", async ({
   // session, the Codex chat and the finished one.
   expect(section.work).toHaveLength(4);
   expect(section.subhead).toBe(`Current work · ${section.work.length}`);
+  // Luca's own task waits on the OK drawn above it: the row says it waits,
+  // calmly, with no dot, and keeps its place; the rail keeps its own word
+  // (WP-80b round 2).
+  const own = page.getByTestId(`own-task-row-${OWN}`);
+  const ownTag = own.locator(".luca-followed-tag");
+  await expect(ownTag.locator(".luca-followed-tag__text")).toHaveText(
+    "Waiting for your OK",
+  );
+  await expect(ownTag).toHaveAttribute("data-tone", "calm");
+  const ownMark = await ownTag.evaluate(
+    (tag) => getComputedStyle(tag, "::before").content,
+  );
+  expect(ownMark).toBe("none");
+  expect(section.work[0]).toBe(`own-task-row-${OWN}`);
+  record("wp80b-own-under-ask", { ownMark, first: section.work[0] });
   await shot(page, "F2-folded-line-opened-1311-dark");
+  await openApp(page);
+  await expect(railTag(page, OWN)).toHaveText("Needs you");
 });
 
 for (const scheme of ["dark", "light"] as const)
@@ -1379,21 +1418,36 @@ for (const scheme of ["dark", "light"] as const)
           );
           return {
             id,
-            text: tag?.textContent,
+            text: tag?.querySelector(".luca-followed-tag__text")?.textContent,
+            spoken: tag?.textContent,
             ring: tag ? getComputedStyle(tag, "::before").boxShadow : null,
           };
         }),
       [WORKING, DONE, CODEX],
     );
     for (const tag of tags) expect(tag.ring, tag.id).toContain("inset");
+    // The same words with two marks never read alike (WP-80b round 2): a
+    // session's own stop says where; lost track is not "can't follow it".
+    expect(tags.map((tag) => tag.text)).toEqual([
+      "Stopped in Claude Code",
+      "Working · no news for a day",
+      "Delivered · lost track of it",
+    ]);
+    // What the ring says is said to a screen reader too.
+    for (const tag of tags)
+      expect(tag.spoken, tag.id).toBe(`${tag.text}, needs a look`);
     await shot(page, `R-rings-stack-1311-${scheme}`);
     // The rail keeps each with its short word, never a bare time.
     await openApp(page);
-    await expect(railTag(page, WORKING)).toHaveText("Stopped");
-    await expect(railTag(page, DONE)).toHaveText("No news");
+    const railWords = (taskId: string) =>
+      railTag(page, taskId).locator(".luca-followed-tag__text");
+    await expect(railWords(WORKING)).toHaveText("Stopped");
+    await expect(railWords(DONE)).toHaveText("No news");
+    await expect(railTag(page, WORKING)).toHaveText("Stopped, needs a look");
+    await expect(railTag(page, DONE)).toHaveText("No news, needs a look");
     const rail = {
-      stopped: await railTag(page, WORKING).innerText(),
-      noNews: await railTag(page, DONE).innerText(),
+      stopped: await railWords(WORKING).innerText(),
+      noNews: await railWords(DONE).innerText(),
     };
     // The Codex session's rail lives on Codex's page, which this fixture
     // does not connect; railWork.test.mjs holds that can't-follow stays.

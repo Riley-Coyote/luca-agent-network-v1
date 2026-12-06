@@ -15,6 +15,7 @@ import {
   type RuntimeTaskProposal,
 } from "@/shared/api/tauriRuntimeTasks";
 import { sessionShownName } from "../lib/runtimeTaskHandoff";
+import { InRoomStack } from "@/features/channels/ui/roomStackNeedsSlot";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
@@ -270,6 +271,7 @@ export function ProposalAsk({
   const existing = isExistingRuntimeTask(proposal.operation);
   const send = proposal.operation === "send_message";
   const chosen = existing ? null : choice;
+  const inStack = React.useContext(InRoomStack);
   const folder = existing
     ? (proposal.targetWorkingFolder ?? null)
     : (draft?.workingFolder ?? null);
@@ -347,28 +349,48 @@ export function ProposalAsk({
       </PlaceAskLink>
     </>
   );
+  const main = (
+    <PlaceQuietButton
+      data-ask-main={inStack ? "" : undefined}
+      data-testid="needs-you-proposal-run"
+      disabled={busy || !canRun}
+      onClick={() => void respond(true)}
+      title={canRun ? undefined : "Choose its details under Details"}
+    >
+      {send ? "Send" : "Run"}
+    </PlaceQuietButton>
+  );
+  const notNow = (
+    <PlaceQuietButton
+      data-testid="needs-you-proposal-not-now"
+      disabled={busy}
+      onClick={() => void respond(false)}
+    >
+      Not now
+    </PlaceQuietButton>
+  );
   return (
     <PlaceAskRow
       {...common}
       answers={
-        <>
-          <PlaceQuietButton
-            data-testid="needs-you-proposal-run"
-            disabled={busy || !canRun}
-            onClick={() => void respond(true)}
-            title={canRun ? undefined : "Choose its details under Details"}
-          >
-            {send ? "Send" : "Run"}
-          </PlaceQuietButton>
-          <PlaceQuietButton
-            data-testid="needs-you-proposal-not-now"
-            disabled={busy}
-            onClick={() => void respond(false)}
-          >
-            Not now
-          </PlaceQuietButton>
-        </>
+        // In a room's stack every ask answers one way (WP-80b round 2): on
+        // the right of its details line, the other answer first, the main
+        // one last and filled, as the permission ask there. Elsewhere the
+        // page's way: the main answer first. Keyboard order is the order
+        // drawn.
+        inStack ? (
+          <>
+            {notNow}
+            {main}
+          </>
+        ) : (
+          <>
+            {main}
+            {notNow}
+          </>
+        )
       }
+      data-answers-right={inStack ? "" : undefined}
       data-send-face={send ? "" : undefined}
       extra={
         send ? (

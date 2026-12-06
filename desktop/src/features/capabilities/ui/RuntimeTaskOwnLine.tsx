@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, RotateCcw, Square, X } from "lucide-react";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { nextActivityWaitChangeMs } from "@/features/channels/ui/conversationAgentActivityShelf";
+import { InRoomStack } from "@/features/channels/ui/roomStackNeedsSlot";
 import { managedElapsedReadout } from "@/features/messages/lib/managedOperationalStatus";
 import {
   retryRuntimeTask,
@@ -13,6 +14,7 @@ import { HarnessLogo } from "@/shared/ui/HarnessLogo";
 import { WorkPlan } from "@/shared/ui/WorkPlan";
 import {
   followedAppName,
+  ownWordsUnderAsk,
   runtimeTaskWords,
   taskNeedsYou,
 } from "../lib/followedWords";
@@ -49,7 +51,12 @@ export function RuntimeTaskOwnLine({
   // The new look only: the classic row has no margin to hang a mark in.
   const shellFrame = useShellFrameEnabled();
   const cards = useOpenCards();
-  const words = runtimeTaskWords(task, { needsYou: taskNeedsYou(task, cards) });
+  const needsYou = taskNeedsYou(task, cards);
+  const said = runtimeTaskWords(task, { needsYou });
+  // In a stack the ask it waits on is drawn above it: the row says it waits,
+  // calmly, and never repeats the ask's mark (WP-80b round 2).
+  const inStack = React.useContext(InRoomStack);
+  const words = inStack ? ownWordsUnderAsk(said, needsYou) : said;
   const app = followedAppName(task.runtimeFamily);
   return (
     <div className="luca-runtime-task">
