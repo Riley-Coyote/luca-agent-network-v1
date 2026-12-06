@@ -110,11 +110,15 @@
   .luca-mnemos-plate-head,
   .luca-mnemos-thumb,
   .luca-mnemos-bars,
-  .luca-mnemos-picture,
-  .luca-mnemos-hour-link
+  .luca-mnemos-picture
 ):focus-visible {
   outline: 1px solid hsl(var(--mn-ink) / 0.55);
-  outline-offset: 1px;
+  outline-offset: -1px;
+}
+
+.luca-mnemos-hour-link:focus-visible {
+  outline: 1px solid hsl(var(--mn-ink) / 0.55);
+  outline-offset: 2px;
 }
 
 /* Words held to a few lines, cut with a fade under the last. */
@@ -541,7 +545,7 @@
 
 .luca-mnemos-time:focus-visible {
   outline: 1px solid hsl(var(--mn-ink) / 0.55);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 /* The quiet hours, each its own row (WP-54): the group's opening sentence
