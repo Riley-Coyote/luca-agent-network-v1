@@ -19,7 +19,7 @@ export const SUPPORTED_RUNTIME_RAIL_FAMILIES: readonly RuntimeRailFamilyId[] = [
 
 export const DEFAULT_RUNTIME_RAIL_PINS: RuntimeRailPinsV1 = {
   version: RUNTIME_RAIL_PINS_VERSION,
-  pinnedFamilies: [...SUPPORTED_RUNTIME_RAIL_FAMILIES],
+  pinnedFamilies: ["claude", "codex", "grok"],
 };
 
 const STORAGE_PREFIX = "luca.runtime-rail-pins.v1";

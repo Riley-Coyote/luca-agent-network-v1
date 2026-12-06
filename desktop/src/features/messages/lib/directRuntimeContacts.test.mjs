@@ -67,12 +67,6 @@ test("offers familiar direct contacts in the intended order", () => {
         runtimeId: "codex",
       },
       {
-        displayName: "Kimi Code",
-        personaId: "builtin:direct-runtime:kimi",
-        readiness: "ready",
-        runtimeId: "kimi",
-      },
-      {
         displayName: "Grok",
         personaId: "builtin:direct-runtime:grok",
         readiness: "ready",
@@ -94,7 +88,7 @@ test("materialized runtime identities disappear from quick start", () => {
 
   assert.deepEqual(
     contacts.map(({ runtimeId }) => runtimeId),
-    ["claude", "kimi", "grok"],
+    ["claude", "grok"],
   );
 });
 
@@ -117,7 +111,7 @@ test("unavailable and signed-out runtimes fail closed", () => {
 
   assert.deepEqual(
     contacts.map(({ readiness }) => readiness),
-    ["needs-setup", "needs-setup", "needs-setup", "needs-setup"],
+    ["needs-setup", "needs-setup", "needs-setup"],
   );
   assert.throws(
     () => buildDirectRuntimeResidentInput(contacts[0]),
@@ -152,14 +146,13 @@ test("resident input is stable, local, and contains no authority or secrets", ()
 });
 
 test("search recognizes product labels and runtime ids", () => {
-  const [claude, codex, kimi, grok] = getUnmaterializedDirectRuntimeContacts({
+  const [claude, codex, grok] = getUnmaterializedDirectRuntimeContacts({
     managedAgents: [],
     runtimes: [CLAUDE, CODEX, KIMI, GROK],
   });
 
   assert.equal(directRuntimeContactMatches(claude, "code"), true);
   assert.equal(directRuntimeContactMatches(codex, "CODEX"), true);
-  assert.equal(directRuntimeContactMatches(kimi, "KIMI"), true);
   assert.equal(directRuntimeContactMatches(grok, "GROK"), true);
   assert.equal(directRuntimeContactMatches(codex, "claude"), false);
 });

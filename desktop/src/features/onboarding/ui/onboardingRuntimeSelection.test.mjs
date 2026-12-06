@@ -15,8 +15,8 @@ function runtime(id, availability, status) {
 test("supported ACP runtimes are visible in onboarding", () => {
   assert.equal(runtimeIsVisibleInOnboarding("claude"), true);
   assert.equal(runtimeIsVisibleInOnboarding("codex"), true);
-  assert.equal(runtimeIsVisibleInOnboarding("kimi"), true);
   assert.equal(runtimeIsVisibleInOnboarding("grok"), true);
+  assert.equal(runtimeIsVisibleInOnboarding("kimi"), false);
   assert.equal(runtimeIsVisibleInOnboarding("goose"), false);
   assert.equal(runtimeIsVisibleInOnboarding("buzz-agent"), false);
   assert.equal(runtimeIsVisibleInOnboarding("custom"), false);
@@ -34,7 +34,7 @@ test("visible onboarding runtimes use the product order", () => {
 
   assert.deepEqual(
     getVisibleOnboardingRuntimes(runtimes).map(({ id }) => id),
-    ["codex", "claude", "kimi", "grok"],
+    ["codex", "claude", "grok"],
   );
 });
 
