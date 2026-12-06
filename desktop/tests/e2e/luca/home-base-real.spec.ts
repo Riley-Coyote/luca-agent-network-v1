@@ -233,7 +233,7 @@ const WAITING = {
  *  spec, NeedsYouCard), here on Home. */
 const ANSWERS = {
   exchange: ["Stop here", "Let them go on"],
-  permission: ["Deny", "Once"],
+  permission: ["Deny", "Allow once"],
   project: ["Create", "Not now"],
   proposal: ["Run", "Not now"],
   question: ["Preview", "Beta", "Send", "Skip"],
@@ -906,7 +906,9 @@ test("the real page: every kind waiting, where you left off, work in motion", as
     ["agent", LUCA],
     ["agent", LUCA],
   ]);
-  expect(waiting.rows[0]?.text).toBe("Run the release scriptAtlas");
+  expect(waiting.rows[0]?.text).toBe(
+    "Run the release scriptAtlas · Outside your projects",
+  );
   // The ask on one line, cut; the whole of it in the row's spoken name.
   const ask = page
     .getByTestId("home-base-ask-question:question-word")
@@ -1070,7 +1072,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
   const answered = {
     permission: await answer(
       "permission:permission-release",
-      ["Once"],
+      ["Allow once"],
       "resolve_managed_permission",
     ),
     question: await answer(
@@ -2008,7 +2010,7 @@ test("after the last answer, focus goes on to the next section's first row, else
   };
   const answer = async (page: Page) => {
     const row = page.getByTestId("home-base-ask-permission:permission-release");
-    await row.getByRole("button", { name: "Once", exact: true }).focus();
+    await row.getByRole("button", { name: "Allow once", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(row).toHaveCount(0);
     await expect(page.locator(".pf-home-base-sentence")).toHaveText(
@@ -2116,7 +2118,7 @@ test("Create on Home leaves Needs you's own line in the row's place, and it leav
   // It holds its place between its neighbours: the row at the top is
   // answered, and the line moves up with them, still after the run proposal.
   const top = page.getByTestId("home-base-ask-permission:permission-release");
-  await top.getByRole("button", { name: "Once", exact: true }).click();
+  await top.getByRole("button", { name: "Allow once", exact: true }).click();
   await expect(top).toHaveCount(0);
   await expect(page.locator(".pf-home-base-sentence")).toHaveText(
     "Four things are waiting on you. Two tasks are in motion.",

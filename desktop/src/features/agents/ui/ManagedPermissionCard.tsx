@@ -27,8 +27,8 @@ import { Button, type ButtonProps } from "@/shared/ui/button";
 
 type ManagedPermissionCardProps = {
   pending: PendingManagedPermission;
-  /** The app page's approval: tighter, and its one-time answer says it in
-   *  full ("Allow once"), as a room's ask does. */
+  /** The app page's approval: tighter. Under the frame its words are every
+   *  page's (`PERMISSION_ANSWER_WORDS`); the classic card keeps its own. */
   compact?: boolean;
   /** Who asks, in the ask's words ("Atlas asks"); drawn under the frame. */
   summary?: string;
@@ -121,7 +121,6 @@ export function ManagedPermissionCard({
           "data-pending-id": pending.pendingId,
           "data-testid": "managed-permission-card",
         }}
-        fullWords={compact}
         pending={pending}
         surface={bare}
         summary={summary ?? "Asks you"}

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PermissionAsk } from "./ManagedAsks.tsx";
+import {
+  PERMISSION_ANSWER_ORDER,
+  PERMISSION_ANSWER_WORDS,
+  PermissionAsk,
+} from "./ManagedAsks.tsx";
 
 function draw({ surface = true, remember = false, request } = {}) {
   return renderToStaticMarkup(
@@ -32,6 +36,11 @@ function choices(html) {
     (m) => m[1],
   );
 }
+function labels(html) {
+  return [
+    ...html.matchAll(/data-permission-choice="[^"]+"[^>]*>([^<]+)</g),
+  ].map((m) => m[1]);
+}
 test("conversation sheets put one-time approval last without inventing durable access", () => {
   const html = draw();
   assert.deepEqual(choices(html), ["deny", "once"]);
@@ -44,10 +53,77 @@ test("remembered access remains explicit, before the one-time action", () => {
   assert.deepEqual(choices(html), ["deny", "always", "once"]);
   assert.match(html, /Always here/);
 });
-test("Activity and agent-page rows keep their existing labels and order", () => {
-  const html = draw({ surface: false, remember: true });
-  assert.deepEqual(choices(html), ["deny", "once", "always"]);
-  assert.doesNotMatch(html, /Allow once|data-permission-surface/);
+// WP-82c: a room, Needs you, a Notebook, Home and the app page all draw the
+// same ask with the same words in the same order, from one table; the room's
+// stack differs in layout only.
+test("every page says one table's words in one order, with the where", () => {
+  assert.deepEqual(PERMISSION_ANSWER_ORDER, ["deny", "always", "once"]);
+  assert.deepEqual(PERMISSION_ANSWER_WORDS, {
+    deny: "Deny",
+    always: "Always here",
+    once: "Allow once",
+  });
+  for (const remember of [true, false]) {
+    const order = PERMISSION_ANSWER_ORDER.filter(
+      (key) => remember || key !== "always",
+    );
+    const room = draw({ surface: true, remember });
+    const page = draw({ surface: false, remember });
+    for (const html of [room, page]) {
+      assert.deepEqual(choices(html), order);
+      assert.deepEqual(
+        labels(html),
+        order.map((key) => PERMISSION_ANSWER_WORDS[key]),
+      );
+      assert.match(html, /Luca asks · In Studio/);
+      assert.doesNotMatch(html, />Once<|>Always</);
+    }
+    assert.match(room, /data-permission-surface/);
+    assert.doesNotMatch(page, /data-permission-surface/);
+  }
+  const outside = renderToStaticMarkup(
+    createElement(PermissionAsk, {
+      common: { "data-testid": "ask" },
+      pending: {
+        pendingId: "permission-2",
+        offer: { deny: true, once: true, alwaysHere: false },
+        request: { protocol: "luca.managed.permission.v1", title: "Read" },
+      },
+      summary: "Luca asks · #general",
+    }),
+  );
+  assert.match(outside, /Luca asks · #general · Outside your projects/);
+  // The open control speaks the same line the row shows.
+  const opened = renderToStaticMarkup(
+    createElement(PermissionAsk, {
+      common: { "data-testid": "ask", onOpen: () => {} },
+      pending: {
+        pendingId: "permission-3",
+        offer: { deny: true, once: true, alwaysHere: false },
+        request: { protocol: "luca.managed.permission.v1", title: "Read" },
+      },
+      summary: "Atlas",
+    }),
+  );
+  assert.match(
+    opened,
+    /aria-label="Read, Atlas · Outside your projects\. Open the conversation"/,
+  );
+});
+test("a structured ask says the same words, with no where in its summary", () => {
+  const html = draw({
+    surface: false,
+    remember: true,
+    request: {
+      protocol: "luca.managed.permission.v2",
+      capability: "filesystem_read",
+      risk: "routine",
+      operation: "Read the notes",
+      resource: { displayName: "Notes" },
+    },
+  });
+  assert.deepEqual(labels(html), ["Deny", "Always here", "Allow once"]);
+  assert.doesNotMatch(html, /Luca asks · /);
 });
 test("structured high-impact requests never acquire a remembered option", () => {
   const html = draw({
