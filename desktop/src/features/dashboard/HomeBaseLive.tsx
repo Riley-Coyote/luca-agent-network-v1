@@ -528,9 +528,9 @@ export function HomeBaseLive({
             </p>
           ) : null}
           <p className="pf-home-base-mac">
-            <More onClick={() => void goPulse()}>
+            <PlaceAskLink onClick={() => void goPulse()}>
               Activity &amp; signed record
-            </More>
+            </PlaceAskLink>
           </p>
         </>
       ) : null}
