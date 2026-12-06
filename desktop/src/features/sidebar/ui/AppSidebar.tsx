@@ -17,34 +17,15 @@ import { PlaceRail } from "@/app/shell/placeRails/PlaceRail";
 import type { RailPlace } from "@/app/shell/placeRails/placePicks";
 import type { RailHome } from "@/features/sidebar/lib/railHomes";
 import { ShellRail } from "@/features/sidebar/ui/ShellRail";
-import { SidebarDndContext } from "@/features/sidebar/ui/SidebarDnd";
 import type { AppSidebarProps } from "@/features/sidebar/ui/AppSidebar.types";
 
 import { AddCommunityDialog } from "@/features/communities/ui/AddCommunityDialog";
 import { useResidentMoteWarmup } from "@/features/luca/residents/ResidentMote";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { useStableCallback } from "@/shared/hooks/useStableReference";
-import {
-  useChannelSections,
-  type ChannelSection,
-} from "@/features/sidebar/lib/useChannelSections";
 import { useActiveWorkingChannelsById } from "@/features/sidebar/lib/useActiveWorkingChannelsById";
-import { sortDmChannelsForSidebar } from "@/features/sidebar/lib/dmSidebarSort";
-import {
-  sectionSortGroupKey,
-  sortChannelsForSidebar,
-} from "@/features/sidebar/lib/channelSortPreference";
-import { useChannelSortPreference } from "@/features/sidebar/lib/useChannelSortPreference";
 import { useSidebarScrollLock } from "@/features/sidebar/lib/useSidebarScrollLock";
 import { useUnreadOverflow } from "@/features/sidebar/lib/useUnreadOverflow";
-import {
-  CreateSectionDialog,
-  DeleteSectionAlertDialog,
-  RenameSectionDialog,
-  useDeleteChannelDialog,
-  useLeaveChannelDialog,
-  type SectionDialogValue,
-} from "@/features/sidebar/ui/ChannelSectionDialogs";
 import {
   AppSidebarPinnedHeader,
   AppSidebarPrimaryMenu,
@@ -54,7 +35,6 @@ import { RailGlass } from "@/features/sidebar/ui/RailGlass";
 import { useManagedAgentsQuery } from "@/features/agents/hooks";
 import { PENDING_NATIVE_IMPORT_PREFIX } from "@/features/onboarding/onboardingBackgroundImport";
 import { cn } from "@/shared/lib/cn";
-import { SidebarSection } from "@/features/sidebar/ui/SidebarSection";
 import { ChatList } from "@/features/sidebar/ui/ChatList";
 import { CreateRoomProjectDialog } from "@/features/projects/ui/CreateRoomProjectDialog";
 import { useRoomProjectCreation } from "@/features/projects/useRoomProjectCreation";
@@ -66,18 +46,6 @@ import {
   stageRuntimeSessionContext,
 } from "@/features/runtime-sessions/runtimeSessionHandoff";
 import { runtimeConnectionKey } from "@/features/runtime-sessions/runtimeSessionModel";
-
-/** PROTOTYPE SWITCH. true = one recency-sorted chat list (the chat-app shape).
- *  false = the original CHANNELS / DIRECT MESSAGES sections. Kept so the two
- *  can be compared side by side before anything is deleted. */
-const USE_CHAT_LIST = true;
-
-import {
-  ChannelGroupSection,
-  CustomChannelSection,
-  SectionActionsMenu,
-  SectionQuickAction,
-} from "@/features/sidebar/ui/CustomChannelSection";
 import { CreateChannelDialog } from "@/features/sidebar/ui/CreateChannelDialog";
 import { SidebarProfileCard } from "@/features/sidebar/ui/SidebarProfileCard";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
@@ -96,7 +64,7 @@ import { useUpdaterContext } from "@/features/settings/hooks/UpdaterProvider";
 import { shouldShowSidebarUpdateCard } from "@/features/settings/sidebarUpdateCardVisibility";
 import { connectionCardsOf } from "@/app/shell/shellStatus";
 import { useShellStatus } from "@/app/shell/useShellStatus";
-import type { Channel, ChannelVisibility } from "@/shared/api/types";
+import type { ChannelVisibility } from "@/shared/api/types";
 import {
   Sidebar,
   SidebarContent,
@@ -106,12 +74,6 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/shared/ui/sidebar";
-
-type CollapsibleSidebarGroup =
-  | "starred"
-  | "channels"
-  | "forums"
-  | "directMessages";
 
 type CreateChannelKind = "stream" | "forum";
 
@@ -144,7 +106,6 @@ export function AppSidebar({
   selectedChannelId,
   selectedProjectId,
   selectedView,
-  unreadChannelCounts,
   unreadChannelIds,
   communities,
   onAddCommunity,
@@ -153,10 +114,8 @@ export function AppSidebar({
   onCreateForum,
   onOpenAddCommunity,
   onSendFeedback,
-  onHideDm,
   onMarkChannelUnread,
   onMarkChannelRead,
-  onMarkAllChannelsRead,
   onBrowseChannels,
   onOpenDm,
   onUpdateCommunity,
@@ -169,7 +128,6 @@ export function AppSidebar({
   onSelectProjects: _onSelectProjects,
   onSelectPulse,
   onSelectWorkflows: _onSelectWorkflows,
-  onSelectHome,
   onSelectChannel,
   onSelectProject,
   onOpenSearchResult,
@@ -185,12 +143,6 @@ export function AppSidebar({
   onNewMessage,
   isCreateChannelOpen: isCreateChannelOpenProp,
   onCreateChannelOpenChange,
-  mutedChannelIds,
-  onMuteChannel,
-  onUnmuteChannel,
-  starredChannelIds,
-  onStarChannel,
-  onUnstarChannel,
 }: AppSidebarProps) {
   const activeWorkingByChannelId = useActiveWorkingChannelsById();
   // The shell's frame (SHELL_SPEC.md): search, the primary menu and the
@@ -279,7 +231,6 @@ export function AppSidebar({
   // retired and the closed rail's card hides (and inerts) its whole content,
   // so the cards stay mounted and close and open with it, as its rows do.
   const footerCardsMounted = isMobile ? openMobile : frame || sidebarOpen;
-  const [dmActionsMenuOpen, setDmActionsMenuOpen] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [isRoomListScrolled, setIsRoomListScrolled] = React.useState(false);
   const managedAgentsQuery = useManagedAgentsQuery();
@@ -384,151 +335,16 @@ export function AppSidebar({
       openCreateDialog("stream");
     }
   }, [isCreateChannelOpenProp, openCreateDialog]);
-  const [collapsedGroups, setCollapsedGroups] = React.useState<
-    Record<CollapsibleSidebarGroup, boolean>
-  >({
-    starred: false,
-    channels: false,
-    forums: false,
-    directMessages: false,
-  });
-
-  const toggleCollapsedGroup = React.useCallback(
-    (group: CollapsibleSidebarGroup) => {
-      setCollapsedGroups((current) => ({
-        ...current,
-        [group]: !current[group],
-      }));
-    },
-    [],
-  );
-
-  const [collapsedSections, setCollapsedSections] = React.useState<
-    Record<string, boolean>
-  >({});
-  const toggleCollapsedSection = React.useCallback((sectionId: string) => {
-    setCollapsedSections((current) => ({
-      ...current,
-      [sectionId]: !current[sectionId],
-    }));
-  }, []);
-
-  const {
-    sections: channelSections,
-    assignments: channelAssignments,
-    createSection,
-    renameSection,
-    deleteSection,
-    moveSectionUp,
-    moveSectionDown,
-    reorderSections,
-    assignChannel,
-    unassignChannel,
-  } = useChannelSections(currentPubkey, activeCommunity?.relayUrl);
-
-  const sectionIds = React.useMemo(
-    () => channelSections.map((s) => s.id),
-    [channelSections],
-  );
-
-  const { sortModeFor, setSortModeFor } = useChannelSortPreference(
-    currentPubkey,
-    activeCommunity?.relayUrl,
-    sectionIds,
-  );
-
-  const [createSectionState, setCreateSectionState] = React.useState<{
-    open: boolean;
-    pendingChannelId: string | null;
-  }>({ open: false, pendingChannelId: null });
-  const [renameSectionTarget, setRenameSectionTarget] =
-    React.useState<ChannelSection | null>(null);
-  const [deleteSectionTarget, setDeleteSectionTarget] =
-    React.useState<ChannelSection | null>(null);
-  const { requestLeaveChannel, dialog: leaveChannelDialog } =
-    useLeaveChannelDialog();
-  const { requestDeleteChannel, dialog: deleteChannelDialog } =
-    useDeleteChannelDialog((channel) => {
-      if (channel.id === selectedChannelId) onSelectHome();
-    });
 
   const streamChannels = React.useMemo(
     () => channels.filter((channel) => channel.channelType === "stream"),
     [channels],
   );
 
-  const sectionBuckets = React.useMemo(() => {
-    const bySection: Record<string, Channel[]> = {};
-    const unassigned: Channel[] = [];
-    const sectionIds = new Set(channelSections.map((s) => s.id));
-
-    for (const channel of streamChannels) {
-      if (starredChannelIds?.has(channel.id)) continue;
-      const sectionId = channelAssignments[channel.id];
-      if (sectionId && sectionIds.has(sectionId)) {
-        if (!bySection[sectionId]) {
-          bySection[sectionId] = [];
-        }
-        bySection[sectionId].push(channel);
-      } else {
-        unassigned.push(channel);
-      }
-    }
-    // Apply each grouping's own sort preference; section membership itself
-    // is untouched.
-    for (const sectionId of Object.keys(bySection)) {
-      bySection[sectionId] = sortChannelsForSidebar(
-        bySection[sectionId],
-        sortModeFor(sectionSortGroupKey(sectionId)),
-      );
-    }
-    return {
-      bySection,
-      unassigned: sortChannelsForSidebar(unassigned, sortModeFor("channels")),
-    };
-  }, [
-    streamChannels,
-    channelSections,
-    channelAssignments,
-    starredChannelIds,
-    sortModeFor,
-  ]);
-
-  const starredChannels = React.useMemo(() => {
-    if (!starredChannelIds || starredChannelIds.size === 0) return [];
-    return sortChannelsForSidebar(
-      streamChannels.filter((channel) => starredChannelIds.has(channel.id)),
-      sortModeFor("starred"),
-    );
-  }, [streamChannels, starredChannelIds, sortModeFor]);
-
-  const handleCreateSectionForChannel = React.useCallback(
-    (channelId: string) => {
-      setCreateSectionState({ open: true, pendingChannelId: channelId });
-    },
-    [],
-  );
-
-  const handleCreateSectionConfirm = React.useCallback(
-    (value: SectionDialogValue) => {
-      const section = createSection(value.name, value.icon);
-      if (!section) {
-        return;
-      }
-      if (createSectionState.pendingChannelId) {
-        assignChannel(createSectionState.pendingChannelId, section.id);
-      }
-      setCreateSectionState({ open: false, pendingChannelId: null });
-    },
-    [createSection, assignChannel, createSectionState.pendingChannelId],
-  );
-
   const {
     chatListItems,
     directMessages,
     dmChannelLabels,
-    dmParticipantsByChannelId,
-    dmPresenceByChannelId,
     projectCatalog,
     roomProjects,
   } = useRailChats({
@@ -539,15 +355,6 @@ export function AppSidebar({
     profileDisplayName: profile?.displayName,
     relayUrl: activeCommunity?.relayUrl,
   });
-  const sortedDirectMessages = React.useMemo(
-    () =>
-      sortDmChannelsForSidebar(
-        directMessages,
-        dmChannelLabels,
-        sortModeFor("dms"),
-      ),
-    [directMessages, dmChannelLabels, sortModeFor],
-  );
   const sidebarLoadingShape = useSidebarLoadingShape({
     activeCommunityId: activeCommunity?.id,
     currentPubkey,
@@ -603,13 +410,6 @@ export function AppSidebar({
 
     openCreateDialog("stream");
   }, [onCreateChannelOpenChange, openCreateDialog]);
-
-  const handleCreateChannelInSection = React.useCallback(
-    (sectionId: string) => {
-      onBrowseChannels?.((channelId) => assignChannel(channelId, sectionId));
-    },
-    [assignChannel, onBrowseChannels],
-  );
 
   const closeRuntimePanel = React.useCallback(() => {
     const selectedKey = selectedRuntime
@@ -862,7 +662,7 @@ export function AppSidebar({
                       onPicked={closeSheetAfterPick}
                       place={railPlace}
                     />
-                  ) : USE_CHAT_LIST && frame ? (
+                  ) : frame ? (
                     // The shell's rail: the connected apps are its Apps.
                     <ShellRail
                       agentStorageKey={agentStorageKey}
@@ -893,7 +693,7 @@ export function AppSidebar({
                       workingByChannelId={activeWorkingByChannelId}
                       key={agentStorageKey}
                     />
-                  ) : USE_CHAT_LIST ? (
+                  ) : (
                     <>
                       <ChatList
                         items={chatListItems}
@@ -922,224 +722,6 @@ export function AppSidebar({
                             ? runtimeConnectionKey(selectedRuntime)
                             : null
                         }
-                      />
-                    </>
-                  ) : (
-                    <>
-                      {starredChannels.length > 0 ? (
-                        <ChannelGroupSection
-                          hasUnread={starredChannels.some((c) =>
-                            unreadChannelIds.has(c.id),
-                          )}
-                          isCollapsed={collapsedGroups.starred}
-                          isActiveChannel={selectedView === "channel"}
-                          activeWorkingByChannelId={activeWorkingByChannelId}
-                          items={starredChannels}
-                          sortMode={sortModeFor("starred")}
-                          onSortModeChange={(mode) =>
-                            setSortModeFor("starred", mode)
-                          }
-                          actionsTestId="section-actions-starred"
-                          listTestId="starred-list"
-                          onMarkAllRead={() => {
-                            for (const channel of starredChannels) {
-                              onMarkChannelRead(
-                                channel.id,
-                                channel.lastMessageAt,
-                              );
-                            }
-                          }}
-                          onMarkChannelRead={onMarkChannelRead}
-                          onMarkChannelUnread={onMarkChannelUnread}
-                          onSelectChannel={onSelectChannel}
-                          onToggleCollapsed={() =>
-                            toggleCollapsedGroup("starred")
-                          }
-                          selectedChannelId={selectedChannelId}
-                          title="Starred"
-                          unreadChannelCounts={unreadChannelCounts}
-                          unreadChannelIds={unreadChannelIds}
-                          mutedChannelIds={mutedChannelIds}
-                          onMuteChannel={onMuteChannel}
-                          onUnmuteChannel={onUnmuteChannel}
-                          starredChannelIds={starredChannelIds}
-                          onStarChannel={onStarChannel}
-                          onUnstarChannel={onUnstarChannel}
-                          onDeleteChannel={requestDeleteChannel}
-                          onLeaveChannel={requestLeaveChannel}
-                        />
-                      ) : null}
-                      <SidebarDndContext
-                        channels={channels}
-                        sections={channelSections}
-                        sectionIds={sectionIds}
-                        onAssignChannel={assignChannel}
-                        onUnassignChannel={unassignChannel}
-                        onReorderSections={reorderSections}
-                      >
-                        {channelSections.map((section, idx) => (
-                          <CustomChannelSection
-                            key={section.id}
-                            section={section}
-                            channels={
-                              sectionBuckets.bySection[section.id] ?? []
-                            }
-                            hasUnread={
-                              sectionBuckets.bySection[section.id]?.some((c) =>
-                                unreadChannelIds.has(c.id),
-                              ) ?? false
-                            }
-                            isCollapsed={collapsedSections[section.id] ?? false}
-                            isActiveChannel={selectedView === "channel"}
-                            activeWorkingByChannelId={activeWorkingByChannelId}
-                            selectedChannelId={selectedChannelId}
-                            unreadChannelCounts={unreadChannelCounts}
-                            unreadChannelIds={unreadChannelIds}
-                            sections={channelSections}
-                            assignments={channelAssignments}
-                            isFirst={idx === 0}
-                            isLast={idx === channelSections.length - 1}
-                            sortMode={sortModeFor(
-                              sectionSortGroupKey(section.id),
-                            )}
-                            onSortModeChange={(mode) =>
-                              setSortModeFor(
-                                sectionSortGroupKey(section.id),
-                                mode,
-                              )
-                            }
-                            onToggleCollapsed={() =>
-                              toggleCollapsedSection(section.id)
-                            }
-                            onSelectChannel={onSelectChannel}
-                            onMarkChannelRead={onMarkChannelRead}
-                            onMarkChannelUnread={onMarkChannelUnread}
-                            onMarkSectionRead={() => {
-                              for (const channel of sectionBuckets.bySection[
-                                section.id
-                              ] ?? []) {
-                                onMarkChannelRead(
-                                  channel.id,
-                                  channel.lastMessageAt,
-                                );
-                              }
-                            }}
-                            onAssignChannel={assignChannel}
-                            onUnassignChannel={unassignChannel}
-                            onCreateSectionForChannel={
-                              handleCreateSectionForChannel
-                            }
-                            onCreateChannel={() =>
-                              handleCreateChannelInSection(section.id)
-                            }
-                            onRenameSection={() =>
-                              setRenameSectionTarget(section)
-                            }
-                            onDeleteSection={() =>
-                              setDeleteSectionTarget(section)
-                            }
-                            onMoveSectionUp={() => moveSectionUp(section.id)}
-                            onMoveSectionDown={() =>
-                              moveSectionDown(section.id)
-                            }
-                            mutedChannelIds={mutedChannelIds}
-                            onMuteChannel={onMuteChannel}
-                            onUnmuteChannel={onUnmuteChannel}
-                            starredChannelIds={starredChannelIds}
-                            onStarChannel={onStarChannel}
-                            onUnstarChannel={onUnstarChannel}
-                            onDeleteChannel={requestDeleteChannel}
-                            onLeaveChannel={requestLeaveChannel}
-                          />
-                        ))}
-                        <ChannelGroupSection
-                          draggable
-                          hasUnread={unreadChannelIds.size > 0}
-                          isCollapsed={collapsedGroups.channels}
-                          isActiveChannel={selectedView === "channel"}
-                          activeWorkingByChannelId={activeWorkingByChannelId}
-                          items={sectionBuckets.unassigned}
-                          sortMode={sortModeFor("channels")}
-                          onSortModeChange={(mode) =>
-                            setSortModeFor("channels", mode)
-                          }
-                          actionsTestId="section-actions-channels"
-                          listTestId="stream-list"
-                          quickCreateLabel="Browse channels"
-                          onQuickCreateClick={() => onBrowseChannels?.()}
-                          showQuickCreate
-                          onMarkAllRead={onMarkAllChannelsRead}
-                          onMarkChannelRead={onMarkChannelRead}
-                          onMarkChannelUnread={onMarkChannelUnread}
-                          onSelectChannel={onSelectChannel}
-                          onToggleCollapsed={() =>
-                            toggleCollapsedGroup("channels")
-                          }
-                          selectedChannelId={selectedChannelId}
-                          title="Projects"
-                          unreadChannelCounts={unreadChannelCounts}
-                          unreadChannelIds={unreadChannelIds}
-                          sections={channelSections}
-                          assignments={channelAssignments}
-                          onAssignChannel={assignChannel}
-                          onUnassignChannel={unassignChannel}
-                          onCreateSectionForChannel={
-                            handleCreateSectionForChannel
-                          }
-                          mutedChannelIds={mutedChannelIds}
-                          onMuteChannel={onMuteChannel}
-                          onUnmuteChannel={onUnmuteChannel}
-                          starredChannelIds={starredChannelIds}
-                          onStarChannel={onStarChannel}
-                          onUnstarChannel={onUnstarChannel}
-                          onDeleteChannel={requestDeleteChannel}
-                          onLeaveChannel={requestLeaveChannel}
-                        />
-                      </SidebarDndContext>
-                      <SidebarSection
-                        action={
-                          <div className="absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5">
-                            <SectionQuickAction
-                              label="New message"
-                              onClick={handleNewMessageNavigation}
-                              testId="section-actions-dms-quick-create"
-                            />
-                            <SectionActionsMenu
-                              sectionLabel="direct messages"
-                              testId="section-actions-dms"
-                              onOpenChange={setDmActionsMenuOpen}
-                              onNewMessage={handleNewMessageNavigation}
-                              sortMode={sortModeFor("dms")}
-                              onSortModeChange={(mode) =>
-                                setSortModeFor("dms", mode)
-                              }
-                            />
-                          </div>
-                        }
-                        dmParticipantsByChannelId={dmParticipantsByChannelId}
-                        isCollapsed={collapsedGroups.directMessages}
-                        isActiveChannel={selectedView === "channel"}
-                        activeWorkingByChannelId={activeWorkingByChannelId}
-                        items={sortedDirectMessages}
-                        channelLabels={dmChannelLabels}
-                        onHideDm={onHideDm}
-                        onMarkChannelRead={onMarkChannelRead}
-                        onMarkChannelUnread={onMarkChannelUnread}
-                        onSelectChannel={onSelectChannel}
-                        onToggleCollapsed={() =>
-                          toggleCollapsedGroup("directMessages")
-                        }
-                        presenceByChannelId={dmPresenceByChannelId}
-                        selectedChannelId={selectedChannelId}
-                        testId="dm-list"
-                        title="Messages"
-                        sectionActionsOpen={dmActionsMenuOpen}
-                        unreadChannelCounts={unreadChannelCounts}
-                        unreadChannelIds={unreadChannelIds}
-                        mutedChannelIds={mutedChannelIds}
-                        onMuteChannel={onMuteChannel}
-                        onUnmuteChannel={onUnmuteChannel}
-                        onDeleteChannel={requestDeleteChannel}
                       />
                     </>
                   )}
@@ -1253,57 +835,6 @@ export function AppSidebar({
         onSubmit={onAddCommunity}
         open={isAddCommunityOpen ?? false}
       />
-
-      <CreateSectionDialog
-        open={createSectionState.open}
-        onOpenChange={(open) => {
-          if (!open) {
-            setCreateSectionState({ open: false, pendingChannelId: null });
-          }
-        }}
-        onConfirm={handleCreateSectionConfirm}
-      />
-
-      <RenameSectionDialog
-        open={renameSectionTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setRenameSectionTarget(null);
-        }}
-        sectionName={renameSectionTarget?.name ?? ""}
-        sectionIcon={renameSectionTarget?.icon}
-        onConfirm={(value) => {
-          if (renameSectionTarget) {
-            renameSection(renameSectionTarget.id, value.name, value.icon);
-          }
-          setRenameSectionTarget(null);
-        }}
-      />
-
-      <DeleteSectionAlertDialog
-        open={deleteSectionTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteSectionTarget(null);
-        }}
-        sectionName={deleteSectionTarget?.name ?? ""}
-        channelCount={
-          deleteSectionTarget
-            ? (sectionBuckets.bySection[deleteSectionTarget.id]?.length ?? 0)
-            : 0
-        }
-        onConfirm={() => {
-          if (deleteSectionTarget) {
-            deleteSection(deleteSectionTarget.id);
-            setCollapsedSections((prev) => {
-              const next = { ...prev };
-              delete next[deleteSectionTarget.id];
-              return next;
-            });
-          }
-          setDeleteSectionTarget(null);
-        }}
-      />
-      {deleteChannelDialog}
-      {leaveChannelDialog}
       {frame ? null : <SidebarRail />}
     </Sidebar>,
     <RuntimeSessionsPanel
