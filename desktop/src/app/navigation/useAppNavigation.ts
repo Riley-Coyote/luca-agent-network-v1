@@ -94,14 +94,17 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  /** Brain, its own place under the shell (WP-38); `view` names the view
-   *  its rail picks, for a way in that needs one in front. */
+  /** What minds can read (account-wide Brain sources and read log), under
+   *  Settings → Agent system; `view` opens either Sources or Read log. */
   const goBrain = React.useCallback(
     (behavior?: NavigationBehavior & { view?: "connections" | "activity" }) =>
       commitNavigation(
         {
-          to: "/brain",
-          ...(behavior?.view ? { search: { view: behavior.view } } : {}),
+          to: "/settings",
+          search: {
+            section: "brain",
+            ...(behavior?.view ? { view: behavior.view } : {}),
+          },
         },
         behavior,
       ),
