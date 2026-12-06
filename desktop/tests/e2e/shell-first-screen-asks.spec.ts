@@ -541,12 +541,42 @@ function underText(ask: Ask) {
   );
 }
 
-function tinted(ask: Ask) {
+/** Quiet answers: tinted, no border, at the page's radius (8px; in a room's
+ *  stack, the permission's own radius there, WP-82). */
+function tinted(ask: Ask, radius = "8px") {
   return ask.answers.every(
     (each) =>
       each.border === "0px" &&
       /rgba\(\d+, \d+, \d+, 0\.08\)/.test(each.fill) &&
-      each.radius === "8px",
+      each.radius === radius,
+  );
+}
+
+/** A yes/no ask in a room's stack (WP-80b R2): its answers sit on one row
+ *  below its words, right-aligned to them, the other answer first and quiet,
+ *  the main one last and filled with `mainFill`. */
+function answersRight(ask: Ask, mainFill: string, radius: string) {
+  const what = ask.what;
+  const boxes = ask.answers.map((each) => each.box);
+  if (!what || boxes.length < 2 || boxes.some((box) => box === null))
+    return false;
+  const first = ask.answers[0];
+  const last = ask.answers[ask.answers.length - 1];
+  const lastBox = last.box as NonNullable<typeof last.box>;
+  return (
+    boxes.every(
+      (box) =>
+        box !== null &&
+        box.y >= what.y + what.height - 0.5 &&
+        Math.abs(box.y - lastBox.y) <= 0.5,
+    ) &&
+    Math.abs(lastBox.x + lastBox.width - (what.x + what.width)) <= 1 &&
+    tinted({ ...ask, answers: ask.answers.slice(0, -1) }, radius) &&
+    first.fill !== mainFill &&
+    last.fill === mainFill &&
+    last.border === "0px" &&
+    last.radius === radius &&
+    !/rgba\(/.test(last.fill)
   );
 }
 
@@ -589,7 +619,7 @@ for (const [width, height, mode] of [
       .getByTestId("needs-you-details")
       .innerText();
     await permission.getByRole("button", { name: "Hide details" }).click();
-    // The proposal's long form, opened under its row: its Run is quiet.
+    // The proposal's long form, opened under its row.
     const proposal = page.getByTestId("runtime-task-proposal-row");
     await proposal.getByTestId("needs-you-proposal-change").click();
     const run = proposal.getByTestId("needs-you-proposal-run");
@@ -641,6 +671,14 @@ for (const [width, height, mode] of [
 
     const byTitle = (list: Ask[], title: string) =>
       list.find((each) => each.title === title);
+    // The room permission's main answer: the one fill every room yes/no
+    // ask's main answer shares.
+    const roomPermission = byTitle(room, "Run the release script");
+    const roomMain =
+      roomPermission?.answers[roomPermission.answers.length - 1]?.fill ?? "";
+    const roomRadius = roomPermission?.answers[0]?.radius ?? "";
+    expect(roomMain, "the room permission's main fill").not.toBe("");
+    expect(roomRadius, "the room permission's radius").not.toBe("");
     for (const title of [
       "Run the release script",
       "Should the Tidepool page say preview or beta?",
@@ -652,9 +690,19 @@ for (const [width, height, mode] of [
       expect(inNeeds, `needs you: ${title}`).toBeTruthy();
       if (!inRoom || !inNeeds) continue;
       expect(words(inRoom)).toEqual(words(inNeeds));
-      expect(underText(inRoom), `room answers under: ${title}`).toBe(true);
+      // In the room, a yes/no ask answers on the right, quiet then filled
+      // with the permission's own main fill; a question keeps its options
+      // under its words, on their left axis, quiet (WP-80b R2).
+      if (title === "Should the Tidepool page say preview or beta?") {
+        expect(underText(inRoom), `room answers under: ${title}`).toBe(true);
+        expect(tinted(inRoom, roomRadius), `room tint: ${title}`).toBe(true);
+      } else {
+        expect(
+          answersRight(inRoom, roomMain, roomRadius),
+          `room answers right: ${title}`,
+        ).toBe(true);
+      }
       expect(underText(inNeeds), `needs answers under: ${title}`).toBe(true);
-      expect(tinted(inRoom), `room tint: ${title}`).toBe(true);
       expect(tinted(inNeeds), `needs tint: ${title}`).toBe(true);
     }
     const question = byTitle(
@@ -676,7 +724,9 @@ for (const [width, height, mode] of [
     }
     expect(roomDetails).toContain("./scripts/release.sh --dry-run");
     expect(runStyle.border).toBe("0px");
-    expect(runStyle.fill).toMatch(/rgba\(\d+, \d+, \d+, 0\.08\)/);
+    // With its details open, the room's Run is still its main answer, filled
+    // as the permission's is (WP-80b R2).
+    expect(runStyle.fill).toBe(roomMain);
     expect(log).toEqual([]);
   });
 }

@@ -272,6 +272,7 @@ export function ProposalAsk({
   const send = proposal.operation === "send_message";
   const chosen = existing ? null : choice;
   const inStack = React.useContext(InRoomStack);
+  const shellFrame = useShellFrameEnabled();
   const folder = existing
     ? (proposal.targetWorkingFolder ?? null)
     : (draft?.workingFolder ?? null);
@@ -373,12 +374,13 @@ export function ProposalAsk({
     <PlaceAskRow
       {...common}
       answers={
-        // In a room's stack every ask answers one way (WP-80b round 2): on
-        // the right of its details line, the other answer first, the main
-        // one last and filled, as the permission ask there. Elsewhere the
-        // page's way: the main answer first. Keyboard order is the order
-        // drawn.
-        inStack ? (
+        // One order on every page (WP-80b): the declining answer first, the
+        // go-ahead last, as the permission's "Deny · Allow once". Keyboard
+        // order is the order drawn. How they are drawn is the page's: in a
+        // room's stack, on the right of the details line with the go-ahead
+        // filled, as the permission there. With the frame off nothing
+        // changes: the old order stays.
+        shellFrame ? (
           <>
             {notNow}
             {main}

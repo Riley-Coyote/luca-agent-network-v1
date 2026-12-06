@@ -1738,6 +1738,63 @@ for (const light of [false, true]) {
   });
 }
 
+test("Needs you: a permission, a send and a new task each decline first and go ahead last", async ({
+  page,
+}) => {
+  await raiseFace(page, sendProposal(THREE), {
+    permissions: [roomPermission()],
+  });
+  // A new task asked in another conversation.
+  await page.evaluate(
+    (request) => {
+      const state = window.__RUNTIME_TASK_CARD_TEST__;
+      if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
+        throw new Error("No host event boundary.");
+      state.proposals[request.proposalId] = request;
+      window.__BUZZ_E2E_EMIT_TAURI_EVENT__(
+        "luca://runtime-task-proposal",
+        request,
+      );
+    },
+    proposal({
+      proposalId: "runtime-task-proposal-2",
+      conversationId: ROOM_ID,
+    }),
+  );
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const card = page.getByTestId("needs-you-card");
+  await expect(card.locator("li.luca-ask")).toHaveCount(3);
+  const rows = await card.locator("li.luca-ask").evaluateAll((items) =>
+    items.map((item) => ({
+      kind: item.getAttribute("data-needs-kind"),
+      answers: [...item.querySelectorAll(".luca-ask-answers button")].map(
+        (button) => button.textContent?.trim(),
+      ),
+    })),
+  );
+  record80b("needs-you-order", rows);
+  const answers = (kind: string, title: RegExp) =>
+    card
+      .locator(`li[data-needs-kind="${kind}"]`)
+      .filter({ hasText: title })
+      .locator(".luca-ask-answers button")
+      .allTextContents();
+  expect(await answers("permission", /Edit settings\.json/)).toEqual([
+    "Deny",
+    "Allow once",
+  ]);
+  expect(await answers("proposal", /Tighten the release notes/)).toEqual([
+    "Not now",
+    "Send",
+  ]);
+  expect(await answers("proposal", /Update the release notes/)).toEqual([
+    "Not now",
+    "Run",
+  ]);
+  await shot80b(page, "NYO-needs-you-order-1311-dark");
+  expect(await responses(page)).toEqual([]);
+});
+
 test("Needs you: a new task's details cannot decline, and Run carries the picker", async ({
   page,
 }) => {

@@ -234,8 +234,8 @@ const WAITING = {
 const ANSWERS = {
   exchange: ["Stop here", "Let them go on"],
   permission: ["Deny", "Allow once"],
-  project: ["Create", "Not now"],
-  proposal: ["Run", "Not now"],
+  project: ["Not now", "Create"],
+  proposal: ["Not now", "Run"],
   question: ["Preview", "Beta", "Send", "Skip"],
 };
 

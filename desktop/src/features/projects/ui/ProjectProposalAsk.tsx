@@ -10,6 +10,7 @@ import {
   PlaceQuietButton,
 } from "@/app/shell/placeRails/PlaceAskRow";
 import { useRoomProjectCatalog } from "@/features/channels/lib/roomProjects";
+import { InRoomStack } from "@/features/channels/ui/roomStackNeedsSlot";
 import {
   type ProjectCreationCheckpoint,
   ProjectCreationFailure,
@@ -36,6 +37,7 @@ import {
   finishProjectProposal,
   type ProjectProposalV1,
 } from "@/shared/api/tauriProjectProposals";
+import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 
 const NO_CHANNELS: { id: string; name: string }[] = [];
 /** Telling the resident a project was made: tries, and the wait between. */
@@ -94,6 +96,8 @@ export function ProjectProposalAsk({
   const catalog = useRoomProjectCatalog(NO_CHANNELS, ownerPubkey, relayUrl);
   const create = useRoomProjectCreation({ navigate: false });
   const remember = useRememberSettledProject();
+  const framed = useShellFrameEnabled();
+  const inStack = React.useContext(InRoomStack);
   const [busy, setBusy] = React.useState<"create" | "decline" | null>(null);
   const [checkpoint, setCheckpoint] =
     React.useState<ProjectCreationCheckpoint | null>(null);
@@ -208,6 +212,8 @@ export function ProjectProposalAsk({
       busy={busy}
       common={common}
       duplicate={duplicate}
+      framed={framed}
+      inStack={inStack}
       joins={projectProposalJoins(names, proposal.chatName)}
       leaving={leaving}
       onCreate={() => void onCreate()}
@@ -233,6 +239,8 @@ export function ProjectProposalCard({
   busy,
   common,
   duplicate,
+  framed = false,
+  inStack = false,
   joins,
   leaving,
   onCreate,
@@ -247,6 +255,11 @@ export function ProjectProposalCard({
   busy: "create" | "decline" | null;
   common?: ProjectAskCommon;
   duplicate: string | null;
+  /** The shell's frame is drawn: the declining answer comes first, as on
+   *  every framed ask. With it off, the old order stays. */
+  framed?: boolean;
+  /** In a room's stack: answered on the right, the go-ahead filled. */
+  inStack?: boolean;
   joins: string;
   /** Something was made, so declining keeps it: "Leave it". */
   leaving: boolean;
@@ -260,27 +273,42 @@ export function ProjectProposalCard({
   summary: string;
   title: string;
 }) {
+  const create = (
+    <PlaceQuietButton
+      data-ask-main={framed && inStack ? "" : undefined}
+      data-testid="project-proposal-create"
+      disabled={busy !== null}
+      onClick={onCreate}
+    >
+      {busy === "create" ? "Creating…" : stopped ? "Try again" : "Create"}
+    </PlaceQuietButton>
+  );
+  const decline = (
+    <PlaceQuietButton
+      data-testid="project-proposal-not-now"
+      disabled={busy !== null}
+      onClick={onDecline}
+    >
+      {leaving ? "Leave it" : "Not now"}
+    </PlaceQuietButton>
+  );
   return (
     <PlaceAskRow
       {...common}
       answers={
-        <>
-          <PlaceQuietButton
-            data-testid="project-proposal-create"
-            disabled={busy !== null}
-            onClick={onCreate}
-          >
-            {busy === "create" ? "Creating…" : stopped ? "Try again" : "Create"}
-          </PlaceQuietButton>
-          <PlaceQuietButton
-            data-testid="project-proposal-not-now"
-            disabled={busy !== null}
-            onClick={onDecline}
-          >
-            {leaving ? "Leave it" : "Not now"}
-          </PlaceQuietButton>
-        </>
+        framed ? (
+          <>
+            {decline}
+            {create}
+          </>
+        ) : (
+          <>
+            {create}
+            {decline}
+          </>
+        )
       }
+      data-answers-right={framed && inStack ? "" : undefined}
       className="luca-project-ask"
       data-project-request={requestId}
       extra={
