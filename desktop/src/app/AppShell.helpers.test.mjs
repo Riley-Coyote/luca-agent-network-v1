@@ -93,3 +93,10 @@ test("deriveShellRoute_selectsArtifactLibraryWithoutAConversation", () => {
     selectedView: "artifacts",
   });
 });
+
+test("deriveShellRoute_selectsRemindersWithoutAConversation", () => {
+  assert.deepEqual(deriveShellRoute("/reminders"), {
+    selectedChannelId: null,
+    selectedView: "reminders",
+  });
+});

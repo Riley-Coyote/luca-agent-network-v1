@@ -54,6 +54,8 @@ export function shellFramePageName(view: AppView): string {
       return "Projects";
     case "needs-you":
       return "Needs you";
+    case "reminders":
+      return "Reminders";
     case "app":
       return "Apps";
     default:

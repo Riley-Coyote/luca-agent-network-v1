@@ -60,6 +60,7 @@ type PlacesView =
   | "pulse"
   | "projects"
   | "needs-you"
+  | "reminders"
   | "app"
   | "settings";
 
@@ -88,6 +89,7 @@ export function placeOfView(view: PlacesView): PlaceId | null {
     case "projects":
     case "workflows":
     case "needs-you":
+    case "reminders":
     case "app":
       return "conversations";
     case "artifacts":
