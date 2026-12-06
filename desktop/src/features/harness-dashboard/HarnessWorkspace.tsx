@@ -677,7 +677,7 @@ function HarnessWorkspaceScope({
             data.api.error ? null : (data.api.value?.connected ?? null)
           }
           onRefresh={data.refresh}
-          onSettings={() => void navigation.goSettings("mcp")}
+          onSettings={() => void navigation.goSettings("connections")}
         />
       )}
     </section>
