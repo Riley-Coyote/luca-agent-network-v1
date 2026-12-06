@@ -626,7 +626,7 @@ test("every row state says the mapping's tag, with its tone", async ({
     [
       "stopped",
       { nativeProgress: { step: "interrupted", at: Date.now() } },
-      "Stopped",
+      "Stopped in Claude Code",
       "unsure",
     ],
     [
@@ -665,7 +665,7 @@ test("every row state says the mapping's tag, with its tone", async ({
         nativeProgress: { step: "working", at: Date.now() },
         nativeFollowEnded: "lost_track",
       },
-      "Working · can't follow it",
+      "Working · lost track of it",
       "unsure",
     ],
     [
@@ -687,10 +687,15 @@ test("every row state says the mapping's tag, with its tone", async ({
   ];
   for (const [name, patch, text, tone] of states) {
     await change(page, WORKING, patch);
-    await expect(tag(WORKING)).toHaveText(text);
+    const said = tag(WORKING).locator(".luca-followed-tag__text");
+    await expect(said).toHaveText(text);
     await expect(tag(WORKING)).toHaveAttribute("data-tone", tone);
+    // A ring or a filled dot is said to a screen reader too; nothing else.
+    await expect(tag(WORKING).locator(".sr-only")).toHaveCount(
+      tone === "unsure" || tone === "failed" ? 1 : 0,
+    );
     seen[name] = {
-      text: (await tag(WORKING).innerText()).trim(),
+      text: (await said.innerText()).trim(),
       tone: await tag(WORKING).getAttribute("data-tone"),
     };
     await shot(page, `R-row-${name}`);
@@ -780,13 +785,15 @@ test("agreement: needs you, in the same words everywhere at once; needs-you wins
     list: "Needs you",
     foot: "Needs your OK",
   });
+  // In the room's stack the OK is drawn as a card above, so Luca's own row
+  // waits for it, calm, and never repeats its mark (WP-80b R3).
   expect(conversation).toEqual({
     followed: "Needs your OK in Claude Code",
-    own: "Needs your OK",
+    own: "Waiting for your OK",
   });
   expect(stages).toEqual([
     ["needs_you", "asks"],
-    ["needs_you", "asks"],
+    ["needs_you", "calm"],
   ]);
   expect(appOld).toEqual([]);
   expect(chatOld).toEqual([]);
@@ -1058,8 +1065,71 @@ for (const scheme of ["dark", "light"] as const)
     expect(type.ask?.weight).toBe("500");
     expect(type.where?.weight).toBe("400");
     expect(type.ownGap).not.toBeNull();
+    // WP-80b, Decided 11: no dot (every item here needs you), its words on
+    // the item's left edge, and its baseline under the meta line's baseline
+    // by what "Details" keeps in the own item.
+    const lines = await list.evaluate((plate) => {
+      const baseline = (element: Element | null | undefined) => {
+        if (!element) return null;
+        const probe = document.createElement("span");
+        probe.style.cssText =
+          "display:inline-block;width:0;height:0;vertical-align:baseline";
+        element.appendChild(probe);
+        const at = probe.getBoundingClientRect().bottom;
+        probe.remove();
+        return at;
+      };
+      const own = plate.querySelector('li[data-needs-kind="permission"]');
+      const mine = plate.querySelector('li[data-needs-kind="followed"]');
+      const ownMeta = baseline(own?.querySelector(".luca-place-row-summary"));
+      const details = [
+        ...(own?.querySelectorAll(".luca-ask-extra button") ?? []),
+      ].find((button) => button.textContent?.trim() === "Details");
+      const ownDetails = baseline(details);
+      const meta = baseline(mine?.querySelector(".luca-place-row-summary"));
+      const tag = mine?.querySelector(".luca-followed-tag");
+      const ask = baseline(tag?.querySelector(".luca-followed-tag__text"));
+      const title = mine?.querySelector(".luca-place-row-title");
+      return {
+        ownDistance:
+          ownMeta !== null && ownDetails !== null
+            ? Math.round((ownDetails - ownMeta) * 10) / 10
+            : null,
+        askDistance:
+          meta !== null && ask !== null
+            ? Math.round((ask - meta) * 10) / 10
+            : null,
+        dot: tag ? getComputedStyle(tag, "::before").content : null,
+        textLeft:
+          Math.round(
+            (tag
+              ?.querySelector(".luca-followed-tag__text")
+              ?.getBoundingClientRect().left ?? -1) * 10,
+          ) / 10,
+        itemLeft:
+          Math.round((title?.getBoundingClientRect().left ?? -1) * 10) / 10,
+        // The own item's answers: the gap between its two pills.
+        pillGap: (() => {
+          const pills = [
+            ...(own?.querySelectorAll(".luca-ask-answers button") ?? []),
+          ].map((button) => button.getBoundingClientRect());
+          return pills.length > 1
+            ? Math.round((pills[1].left - pills[0].right) * 10) / 10
+            : null;
+        })(),
+      };
+    });
+    record(`needs-you-ask-line-${scheme}`, lines);
+    // The ask's own gaps, as decided in round 2: "Details" 23 under the
+    // meta line, the pills 6 apart, whatever order the styles load in.
+    expect(lines.ownDistance).toBeGreaterThanOrEqual(22.5);
+    expect(lines.ownDistance).toBeLessThanOrEqual(23.5);
+    expect(lines.pillGap).toBe(6);
+    expect(lines.dot).toBe("none");
+    expect(Math.abs(lines.textLeft - lines.itemLeft)).toBeLessThanOrEqual(0.5);
+    expect(lines.ownDistance).not.toBeNull();
     expect(
-      Math.abs((type.askGap ?? 99) - (type.ownGap ?? 0)),
+      Math.abs((lines.askDistance ?? 99) - (lines.ownDistance ?? 0)),
     ).toBeLessThanOrEqual(0.5);
     // From the keyboard the whole item shows its ring (the row's ::after).
     await page.keyboard.press("Shift");
@@ -1159,10 +1229,11 @@ test("the folded stack counts what needs you", async ({ page }) => {
   await approvals(page, [chat]);
   await openChat(page, chat);
   await expect(page.getByTestId("room-stack-hide")).toBeVisible();
-  // Luca's own task asks through that same OK: one thing, counted once.
+  // Luca's own task asks through that same OK: one thing, counted once. Its
+  // row waits for the card above, calm (WP-80b R3).
   await expect(page.getByTestId(`own-task-row-${OWN}`)).toHaveAttribute(
     "data-handoff-tone",
-    "asks",
+    "calm",
   );
   await page.getByTestId("room-stack-hide").click();
   const fold = page.getByTestId("pending-held");
@@ -1223,4 +1294,252 @@ test("the classic layout: the same words, no engineering sentence", async ({
   });
   expect(await oldWordsShown(page)).toEqual([]);
   await shot(page, "K-classic-row-1311-dark");
+});
+
+// ── WP-80b ─────────────────────────────────────────────────────────────
+
+test("the opened stack's Needs you holds what its folded line counts", async ({
+  page,
+}) => {
+  const chat = await boot(page, "dark");
+  await approvals(page, [chat]);
+  await openChat(page, chat);
+  await page.getByTestId("room-stack-hide").click();
+  const fold = page.getByTestId("room-stack-fold-count");
+  await expect(fold).toHaveText("2 need you");
+  const folded = Number.parseInt((await fold.innerText()) ?? "", 10);
+  await page.getByTestId("pending-held").click();
+  const stack = page.getByTestId("room-stack");
+  // The same set, from the same function: the room's own ask, then the
+  // followed session that needs an OK, in "Needs you".
+  const section = await stack.evaluate((element) => {
+    const body = element.querySelector(".luca-room-stack__body");
+    const needs = [
+      ...(body?.querySelectorAll(
+        ".luca-room-stack__asks > .luca-ask, .luca-room-stack__followed .luca-handoff-item",
+      ) ?? []),
+    ];
+    const subhead = body?.querySelector(".luca-room-stack__subhead");
+    const subheadAt = subhead?.getBoundingClientRect().top ?? 0;
+    const work = [
+      ...(body?.querySelectorAll(
+        ".luca-activity-shelf .luca-handoff-item, .luca-activity-shelf .luca-runtime-task-item",
+      ) ?? []),
+    ].filter((item) => (item as HTMLElement).offsetParent !== null);
+    return {
+      heading: element
+        .querySelector(".luca-room-stack__head h2")
+        ?.textContent?.trim(),
+      needs: needs.map(
+        (item) =>
+          item.getAttribute("data-testid") ??
+          item.getAttribute("data-needs-key") ??
+          item.className,
+      ),
+      needsAboveWork: needs.every(
+        (item) => item.getBoundingClientRect().bottom <= subheadAt + 0.5,
+      ),
+      subhead: subhead?.textContent?.trim(),
+      work: [...new Set(work.map((item) => item.getAttribute("data-testid")))],
+    };
+  });
+  record("wp80b-needs-section", { folded, section });
+  expect(section.heading).toBe(`Needs you · ${folded}`);
+  expect(section.needs).toHaveLength(folded);
+  expect(section.needs).toContain(`handoff-row-${ASK}`);
+  expect(section.needsAboveWork).toBe(true);
+  // "Current work" counts only the rest: Luca's own task, the working
+  // session, the Codex chat and the finished one.
+  expect(section.work).toHaveLength(4);
+  expect(section.subhead).toBe(`Current work · ${section.work.length}`);
+  // Luca's own task waits on the OK drawn above it: the row says it waits,
+  // calmly, with no dot, and keeps its place; the rail keeps its own word
+  // (WP-80b round 2).
+  const own = page.getByTestId(`own-task-row-${OWN}`);
+  const ownTag = own.locator(".luca-followed-tag");
+  await expect(ownTag.locator(".luca-followed-tag__text")).toHaveText(
+    "Waiting for your OK",
+  );
+  await expect(ownTag).toHaveAttribute("data-tone", "calm");
+  const ownMark = await ownTag.evaluate(
+    (tag) => getComputedStyle(tag, "::before").content,
+  );
+  expect(ownMark).toBe("none");
+  expect(section.work[0]).toBe(`own-task-row-${OWN}`);
+  record("wp80b-own-under-ask", { ownMark, first: section.work[0] });
+  await shot(page, "F2-folded-line-opened-1311-dark");
+  await openApp(page);
+  await expect(railTag(page, OWN)).toHaveText("Needs you");
+});
+
+for (const scheme of ["dark", "light"] as const)
+  test(`a ring sorts with errors and keeps its word on the rail (${scheme})`, async ({
+    page,
+  }) => {
+    const chat = await boot(page, scheme);
+    await openChat(page, chat);
+    // A followed session that stopped, one with no news for a day, one Luca
+    // can't follow: each a ring.
+    await change(page, WORKING, {
+      nativeProgress: { step: "interrupted", at: Date.now() - 60_000 },
+    });
+    await change(page, DONE, {
+      nativeFollowEnded: "stopped_after_a_day",
+      nativeProgress: { step: "working", at: Date.now() - 26 * 3_600_000 },
+    });
+    await change(page, CODEX, { nativeFollowEnded: "lost_track" });
+    const rows = page.locator(
+      '[data-testid^="handoff-row-"], [data-testid^="own-task-row-"]',
+    );
+    await expect(page.getByTestId(`handoff-row-${WORKING}`)).toHaveAttribute(
+      "data-handoff-tone",
+      "unsure",
+    );
+    await expect
+      .poll(() =>
+        rows.evaluateAll((each) =>
+          each.map((row) => row.getAttribute("data-testid")),
+        ),
+      )
+      .toEqual([
+        `handoff-row-${ASK}`,
+        // What wants a look, oldest first, above what is working.
+        `handoff-row-${DONE}`,
+        `handoff-row-${WORKING}`,
+        `handoff-row-${CODEX}`,
+        `own-task-row-${OWN}`,
+      ]);
+    // Each says its word, with its ring.
+    const tags = await page.evaluate(
+      (ids) =>
+        ids.map((id) => {
+          const tag = document.querySelector(
+            `[data-testid="handoff-row-${id}"] .luca-followed-tag`,
+          );
+          return {
+            id,
+            text: tag?.querySelector(".luca-followed-tag__text")?.textContent,
+            spoken: tag?.textContent,
+            ring: tag ? getComputedStyle(tag, "::before").boxShadow : null,
+          };
+        }),
+      [WORKING, DONE, CODEX],
+    );
+    for (const tag of tags) expect(tag.ring, tag.id).toContain("inset");
+    // The same words with two marks never read alike (WP-80b round 2): a
+    // session's own stop says where; lost track is not "can't follow it".
+    expect(tags.map((tag) => tag.text)).toEqual([
+      "Stopped in Claude Code",
+      "Working · no news for a day",
+      "Delivered · lost track of it",
+    ]);
+    // What the ring says is said to a screen reader too.
+    for (const tag of tags)
+      expect(tag.spoken, tag.id).toBe(`${tag.text}, needs a look`);
+    await shot(page, `R-rings-stack-1311-${scheme}`);
+    // The rail keeps each with its short word, never a bare time.
+    await openApp(page);
+    const railWords = (taskId: string) =>
+      railTag(page, taskId).locator(".luca-followed-tag__text");
+    await expect(railWords(WORKING)).toHaveText("Stopped");
+    await expect(railWords(DONE)).toHaveText("No news");
+    await expect(railTag(page, WORKING)).toHaveText("Stopped, needs a look");
+    await expect(railTag(page, DONE)).toHaveText("No news, needs a look");
+    const rail = {
+      stopped: await railWords(WORKING).innerText(),
+      noNews: await railWords(DONE).innerText(),
+    };
+    // The Codex session's rail lives on Codex's page, which this fixture
+    // does not connect; railWork.test.mjs holds that can't-follow stays.
+    record(`wp80b-rings-${scheme}`, { tags, rail });
+    await shot(page, `R-rings-rail-1311-${scheme}`);
+  });
+
+test("every one-line work row is 44px, Luca's own included", async ({
+  page,
+}) => {
+  const chat = await boot(page, "dark");
+  await openChat(page, chat);
+  await expect(page.getByTestId(`own-task-row-${OWN}`)).toBeVisible();
+  const heights = await page
+    .getByTestId("room-stack")
+    .locator(".luca-handoff-item")
+    .evaluateAll((items) =>
+      items.map((item) => ({
+        id: item.getAttribute("data-testid"),
+        height: Math.round(item.getBoundingClientRect().height * 10) / 10,
+        lines: (() => {
+          const label = item.querySelector(".luca-activity-item__label");
+          if (!label) return null;
+          const line = Number.parseFloat(getComputedStyle(label).lineHeight);
+          return line > 0 ? Math.round(label.clientHeight / line) : null;
+        })(),
+      })),
+    );
+  record("wp80b-row-heights", heights);
+  expect(heights.map((row) => row.id)).toContain(`own-task-row-${OWN}`);
+  for (const row of heights) expect(row.height, String(row.id)).toBe(44);
+});
+
+test("the classic receipt: its summary is quieter than the state word", async ({
+  page,
+}) => {
+  const chat = await boot(page, "dark", { frame: false });
+  await openChat(page, chat);
+  const card = page.getByTestId("runtime-task-result-receipt").first();
+  await expect(card.getByTestId("receipt-asked")).toBeVisible();
+  const measured = await card.evaluate((receipt) => {
+    const parse = (value: string) => {
+      const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
+      return {
+        r: parts[0] ?? 0,
+        g: parts[1] ?? 0,
+        b: parts[2] ?? 0,
+        a: value.startsWith("rgba") ? (parts[3] ?? 1) : 1,
+      };
+    };
+    type Rgba = ReturnType<typeof parse>;
+    const over = (top: Rgba, under: Rgba) => ({
+      r: top.r * top.a + under.r * (1 - top.a),
+      g: top.g * top.a + under.g * (1 - top.a),
+      b: top.b * top.a + under.b * (1 - top.a),
+      a: 1,
+    });
+    const lum = (c: Rgba) => {
+      const lin = (v: number) => {
+        const x = v / 255;
+        return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    };
+    const contrast = (node: Element | null) => {
+      if (!node) return null;
+      const chain: Element[] = [];
+      for (let at: Element | null = node; at; at = at.parentElement)
+        chain.unshift(at);
+      let ground: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+      for (const each of chain) {
+        const bg = parse(getComputedStyle(each).backgroundColor);
+        if (bg.a > 0) ground = over(bg, ground);
+      }
+      const ink = over(parse(getComputedStyle(node).color), ground);
+      const [hi, lo] = [lum(ink), lum(ground)].sort((a, b) => b - a);
+      return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+    };
+    const tag = receipt.querySelector('[data-testid="receipt-followed-tag"]');
+    return {
+      word: tag?.textContent,
+      wordTone: tag?.getAttribute("data-tone"),
+      wordContrast: contrast(tag),
+      summaryContrast: contrast(
+        receipt.querySelector('[data-testid="receipt-asked"]'),
+      ),
+    };
+  });
+  record("wp80b-classic-receipt", measured);
+  expect(measured.summaryContrast).toBeGreaterThanOrEqual(4.5);
+  expect(measured.wordContrast ?? 0).toBeGreaterThan(
+    measured.summaryContrast ?? 99,
+  );
+  await shot(page, "K2-classic-receipt-1311-dark");
 });

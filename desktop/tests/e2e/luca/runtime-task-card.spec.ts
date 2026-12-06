@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync, writeFileSync } from "node:fs";
+
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type {
   RuntimeTaskProjection,
@@ -94,6 +96,10 @@ type HostOptions = {
   stopReplyTaskId?: string;
   holdStops?: boolean;
   heldReceiptActions?: string[];
+  /** Managed permissions open in the room, as the bridge lists them. */
+  permissions?: unknown[];
+  /** Luca as a resident with its own persona, so its own page opens. */
+  lucaPersonaId?: string;
 };
 
 declare global {
@@ -200,13 +206,20 @@ async function installHost(page: Page, options: HostOptions) {
             payload: structuredClone(payload ?? null),
           });
           if (
+            command === "list_pending_managed_permissions" &&
+            options.permissions
+          )
+            return structuredClone(options.permissions);
+          if (
             command === "list_runtime_task_proposals" ||
+            command === "list_all_runtime_task_proposals" ||
             command === "list_runtime_tasks"
           ) {
+            // Needs you and a mind's Notebook list every room's proposals.
             const snapshot = structuredClone(
-              command === "list_runtime_task_proposals"
-                ? Object.values(state.proposals)
-                : state.tasks,
+              command === "list_runtime_tasks"
+                ? state.tasks
+                : Object.values(state.proposals),
             );
             if (state.holdLists) {
               await new Promise<void>((resolve) =>
@@ -358,6 +371,7 @@ async function installHost(page: Page, options: HostOptions) {
         name: "Luca",
         status: "running",
         channelNames: [ROOM, DM],
+        ...(options.lucaPersonaId ? { personaId: options.lucaPersonaId } : {}),
       },
     ],
     searchProfiles: [{ pubkey: LUCA, displayName: "Luca", isAgent: true }],
@@ -383,10 +397,17 @@ async function quietShell(
   page: Page,
   keepHistoryBoundary = false,
   light = false,
+  homeBase = false,
 ) {
   await page.addInitScript(
-    ({ flagKey, noticeKey, keepHistoryBoundary, light }) => {
-      localStorage.setItem(flagKey, JSON.stringify({ "shell-frame": true }));
+    ({ flagKey, noticeKey, keepHistoryBoundary, light, homeBase }) => {
+      localStorage.setItem(
+        flagKey,
+        JSON.stringify({
+          "shell-frame": true,
+          ...(homeBase ? { "home-base": true } : {}),
+        }),
+      );
       localStorage.setItem("buzz-theme", light ? "paper" : "obsidian");
       localStorage.setItem("buzz-follow-system", "false");
       if (keepHistoryBoundary && !localStorage.getItem(noticeKey))
@@ -400,6 +421,7 @@ async function quietShell(
       noticeKey: `${TASK_NOTICE_KEY}:${taskNoticeScope("deadbeef".repeat(8), "e2e-default-community")}`,
       keepHistoryBoundary,
       light,
+      homeBase,
     },
   );
 }
@@ -1183,82 +1205,780 @@ test("a native-app follow-up locks the exact target and preserves its permission
   ).toEqual([]);
 });
 
-const WP80_OUT =
-  process.env.WP80_OUT ??
-  "/private/tmp/claude-501/s/366937360359/scratchpad/map-dec4/wp80";
+const WP80B_OUT =
+  process.env.WP80B_OUT ??
+  "/private/tmp/claude-501/s/366937360359/scratchpad/map-dec4/wp80b";
+const WIDE = { width: 1311, height: 995 };
+const TWELVE = Array.from(
+  { length: 12 },
+  (_, index) => `Line ${index + 1} of the note.`,
+).join("\n");
+const THREE = [
+  "Please tighten the release notes to one screen.",
+  "Keep the install steps as they are.",
+  "Move the known issues to the end.",
+].join("\n");
 
-async function raiseSend(page: Page, light: boolean, message: string) {
-  await quietShell(page, false, light);
+function record80b(name: string, value: unknown) {
+  mkdirSync(WP80B_OUT, { recursive: true });
+  writeFileSync(`${WP80B_OUT}/${name}.json`, JSON.stringify(value, null, 2));
+}
+
+async function shot80b(page: Page, name: string) {
+  mkdirSync(WP80B_OUT, { recursive: true });
+  await page.mouse.move(2, 2);
+  await waitForAnimations(page);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: `${WP80B_OUT}/${name}.png` });
+}
+
+function sendProposal(message: string | undefined) {
+  return proposal({
+    operation: "send_message",
+    runtimeFamily: "claude_code",
+    sourceId: "opaque-source-ref",
+    sessionId: "opaque-session-ref",
+    targetLabel: "Release notes",
+    targetWorkingFolder: TARGET_FOLDER,
+    summary: "Tighten the release notes",
+    ...(message === undefined ? {} : { message }),
+  });
+}
+
+/** The ask on its face in the room's stack, unfolded: nothing opened. */
+async function raiseFace(
+  page: Page,
+  request: RuntimeTaskProposal,
+  {
+    homeBase = false,
+    light = false,
+    pickedFolder,
+    permissions,
+    viewport = WIDE,
+  }: {
+    /** Home's own page (the `home-base` override) on too, and Luca a
+     *  resident whose own page (its Notebook) opens. */
+    homeBase?: boolean;
+    light?: boolean;
+    pickedFolder?: string;
+    permissions?: unknown[];
+    viewport?: { width: number; height: number };
+  } = {},
+) {
+  await quietShell(page, false, light, homeBase);
+  await page.addInitScript({
+    content: `window.__wp80bContrast = ${contrastOf.toString()};`,
+  });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.setViewportSize({ width: 1311, height: 995 });
-  await open(page, { tasks: [priorTask()] });
-  return raise(
-    page,
-    proposal({
-      operation: "send_message",
-      runtimeFamily: "claude_code",
-      sourceId: "opaque-source-ref",
-      sessionId: "opaque-session-ref",
-      targetLabel: "Release notes",
-      targetWorkingFolder: TARGET_FOLDER,
-      summary: "Tighten the release notes",
-      message,
-    }),
-  );
+  await page.setViewportSize(viewport);
+  await open(page, {
+    tasks: [priorTask()],
+    pickedFolder,
+    permissions,
+    ...(homeBase ? { lucaPersonaId: "builtin:fizz" } : {}),
+  });
+  await page.evaluate((request) => {
+    const state = window.__RUNTIME_TASK_CARD_TEST__;
+    if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
+      throw new Error("No host event boundary.");
+    state.proposals[request.proposalId] = request;
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__(
+      "luca://runtime-task-proposal",
+      request,
+    );
+  }, request);
+  const row = page.getByTestId("runtime-task-proposal-row");
+  const held = page.getByTestId("pending-held");
+  await expect(held.or(row).first()).toBeVisible();
+  // The stack may fold for a moment while it measures, then unfold on its
+  // own: show it only while it is still folded.
+  if (await held.isVisible())
+    await held.click({ timeout: 5_000 }).catch(() => undefined);
+  await expect(row).toBeVisible();
+  return row;
+}
+
+/** Contrast of an element's words against its own background: the
+ *  backgrounds under it composited up the tree, the stack's own sheet (its
+ *  ::before) included, never the page behind it (WP-80b, Decided 12). */
+function contrastOf(node: Element) {
+  const parse = (value: string) => {
+    const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
+    return {
+      r: parts[0] ?? 0,
+      g: parts[1] ?? 0,
+      b: parts[2] ?? 0,
+      a: value.startsWith("rgba") ? (parts[3] ?? 1) : 1,
+    };
+  };
+  const over = (
+    top: ReturnType<typeof parse>,
+    under: ReturnType<typeof parse>,
+  ) => ({
+    r: top.r * top.a + under.r * (1 - top.a),
+    g: top.g * top.a + under.g * (1 - top.a),
+    b: top.b * top.a + under.b * (1 - top.a),
+    a: 1,
+  });
+  const chain: Element[] = [];
+  for (let at: Element | null = node; at; at = at.parentElement)
+    chain.unshift(at);
+  let ground = { r: 255, g: 255, b: 255, a: 1 };
+  for (const each of chain) {
+    const sheet = getComputedStyle(each, "::before");
+    if (
+      each.classList.contains("luca-room-stack") &&
+      sheet.content !== "none"
+    ) {
+      const bg = parse(sheet.backgroundColor);
+      if (bg.a > 0) ground = over(bg, ground);
+    }
+    const bg = parse(getComputedStyle(each).backgroundColor);
+    if (bg.a > 0) ground = over(bg, ground);
+  }
+  const ink = over(parse(getComputedStyle(node).color), ground);
+  const lum = (c: { r: number; g: number; b: number }) => {
+    const lin = (v: number) => {
+      const x = v / 255;
+      return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  };
+  const [hi, lo] = [lum(ink), lum(ground)].sort((a, b) => b - a);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
+/** A send's face, measured: the gap from who asks to the quote, the quote's
+ *  type and bar, and contrasts on the stack's own sheet. */
+async function faceMeasure(row: ReturnType<Page["getByTestId"]>) {
+  return row.evaluate((item) => {
+    const contrast = (
+      window as unknown as { __wp80bContrast: (node: Element) => number }
+    ).__wp80bContrast;
+    const box = (selector: string) =>
+      item.querySelector(selector)?.getBoundingClientRect() ?? null;
+    const summary = box(".luca-place-row-summary");
+    const quote = item.querySelector(".luca-send-quote");
+    const text = item.querySelector<HTMLElement>(
+      '[data-testid="send-face-message"]',
+    );
+    const css = text ? getComputedStyle(text) : null;
+    const quoteCss = quote ? getComputedStyle(quote) : null;
+    const quoteBox = quote?.getBoundingClientRect() ?? null;
+    const link = item.querySelector(
+      '[data-testid="needs-you-proposal-change"]',
+    );
+    const defaults = item.querySelector('[data-testid="needs-you-defaults"]');
+    const toggle = item.querySelector(
+      '[data-testid="send-face-message-toggle"]',
+    );
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return {
+      gapUnderWho:
+        summary && quoteBox
+          ? Math.round((quoteBox.top - summary.bottom) * 10) / 10
+          : null,
+      textSizeRem: css ? Number.parseFloat(css.fontSize) / rem : null,
+      lineHeightPx: css ? Number.parseFloat(css.lineHeight) : null,
+      weight: css?.fontWeight ?? null,
+      barWidth: quoteCss?.backgroundSize ?? null,
+      textLeftFromBar:
+        quoteBox && text
+          ? Math.round(
+              (text.getBoundingClientRect().left - quoteBox.left) * 10,
+            ) / 10
+          : null,
+      linesShown:
+        text && css
+          ? Math.round(text.clientHeight / Number.parseFloat(css.lineHeight))
+          : null,
+      contrast: {
+        message: text ? contrast(text) : null,
+        who: item.querySelector(".luca-place-row-summary")
+          ? contrast(item.querySelector(".luca-place-row-summary") as Element)
+          : null,
+        details: defaults ? contrast(defaults) : null,
+        detailsLink: link ? contrast(link) : null,
+        showAll: toggle ? contrast(toggle) : null,
+      },
+    };
+  });
+}
+
+async function stackHolds(page: Page, testId: string) {
+  return page.evaluate((testId) => {
+    const stack = document
+      .querySelector('[data-testid="room-stack"] .luca-room-stack__body')
+      ?.getBoundingClientRect();
+    const target = document
+      .querySelector(`[data-testid="${testId}"]`)
+      ?.getBoundingClientRect();
+    const composer = document
+      .querySelector('[data-testid="message-composer"]')
+      ?.getBoundingClientRect();
+    if (!stack || !target) return null;
+    return {
+      topInside: target.top >= stack.top - 0.5 && target.top < stack.bottom,
+      inside:
+        target.top >= stack.top - 0.5 &&
+        target.bottom <= stack.bottom + 0.5 &&
+        target.top >= 0 &&
+        target.bottom <= window.innerHeight,
+      aboveComposer: composer ? target.bottom <= composer.top + 0.5 : null,
+      target: { top: target.top, bottom: target.bottom },
+      stack: { top: stack.top, bottom: stack.bottom },
+    };
+  }, testId);
+}
+
+/** An opened message, as drawn: its lines, whether anything clamps it,
+ *  every element between it and its surface's scroller that would clip it
+ *  (none may), and whether its first line is in that scroller's view. */
+async function messageWhole(scope: Locator) {
+  return scope.getByTestId("send-face-message").evaluate((text) => {
+    const line = Number.parseFloat(getComputedStyle(text).lineHeight);
+    // The surface's own scroller: the stack's body, else the first one
+    // that scrolls outside the ask (a page). Nothing inside the ask counts.
+    const outside = (): HTMLElement => {
+      for (
+        let each = text.closest("li")?.parentElement ?? null;
+        each;
+        each = each.parentElement
+      ) {
+        const { overflowY } = getComputedStyle(each);
+        if (
+          (overflowY === "auto" || overflowY === "scroll") &&
+          each.scrollHeight > each.clientHeight + 1
+        )
+          return each;
+      }
+      return document.scrollingElement as HTMLElement;
+    };
+    const scroller =
+      text.closest<HTMLElement>(".luca-room-stack__body") ?? outside();
+    const box = text.getBoundingClientRect();
+    const clippers: string[] = [];
+    for (
+      let each = text.parentElement;
+      each && each !== scroller;
+      each = each.parentElement
+    ) {
+      const style = getComputedStyle(each);
+      const clips =
+        style.overflowX !== "visible" ||
+        style.overflowY !== "visible" ||
+        style.maskImage !== "none";
+      const rect = each.getBoundingClientRect();
+      if (clips && (rect.top > box.top + 0.5 || rect.bottom < box.bottom - 0.5))
+        clippers.push(each.className || each.tagName);
+    }
+    const view =
+      scroller === document.scrollingElement
+        ? { top: 0, bottom: window.innerHeight }
+        : scroller.getBoundingClientRect();
+    return {
+      lines: Math.round(text.clientHeight / line),
+      clamped: text.scrollHeight > text.clientHeight + 1,
+      clippers,
+      firstLineInView:
+        box.top >= view.top - 0.5 && box.top + line <= view.bottom + 0.5,
+    };
+  });
 }
 
 for (const light of [false, true]) {
   const scheme = light ? "light" : "dark";
-  test(`a one-line send shows the message itself (${scheme})`, async ({
+  test(`a send's face shows the message and the session's name, details closed (${scheme})`, async ({
     page,
   }) => {
-    const card = await raiseSend(
+    const row = await raiseFace(
       page,
-      light,
+      sendProposal("Please tighten the release notes to one screen."),
+      { light },
+    );
+    // Nothing is opened: the face alone says what Send sends, and where.
+    await expect(page.getByTestId("runtime-task-confirmation")).toHaveCount(0);
+    await expect(row.locator(".luca-place-row-title")).toHaveText(
+      "Tighten the release notes",
+    );
+    await expect(row.locator(".luca-place-row-summary")).toHaveText(
+      "Luca asks to send this to “Release notes”",
+    );
+    await expect(row.getByTestId("send-face-message")).toHaveText(
       "Please tighten the release notes to one screen.",
     );
-    await expect(card.getByTestId("runtime-task-message")).toHaveText(
-      "Please tighten the release notes to one screen.",
+    await expect(row.getByTestId("send-face-message-toggle")).toHaveCount(0);
+    await expect(row.getByTestId("needs-you-proposal-change")).toHaveText(
+      "Details",
     );
-    await expect(card.getByTestId("runtime-task-message-toggle")).toHaveCount(
-      0,
+    await expect(row.getByTestId("needs-you-proposal-run")).toHaveText("Send");
+    await expect(row.getByTestId("needs-you-proposal-not-now")).toHaveText(
+      "Not now",
     );
-    // The summary is not drawn as if it were the message.
-    await expect(card).not.toContainText("Tighten the release notes");
-    await waitForAnimations(page);
-    await page.screenshot({
-      path: `${WP80_OUT}/C-card-one-line-1311-${scheme}.png`,
-    });
+    const measured = await faceMeasure(row);
+    record80b(`face-one-line-${scheme}`, measured);
+    expect(measured.gapUnderWho).toBeGreaterThanOrEqual(7.5);
+    expect(measured.gapUnderWho).toBeLessThanOrEqual(8.5);
+    expect(measured.textSizeRem).toBe(0.875);
+    expect(measured.lineHeightPx).toBe(20);
+    expect(measured.weight).toBe("400");
+    expect(measured.textLeftFromBar).toBe(10);
+    await shot80b(page, `S1-send-one-line-closed-1311-${scheme}`);
+    // The same message's details: open, then the face's Send sends it.
+    await row.getByTestId("needs-you-proposal-change").click();
+    await expect(page.getByTestId("runtime-task-confirmation")).toBeVisible();
+    await shot80b(page, `S1-send-one-line-details-1311-${scheme}`);
+    await row.getByTestId("needs-you-proposal-run").click();
+    await expect(row).toHaveCount(0);
+    expect(await responses(page)).toEqual([
+      {
+        proposalId: "runtime-task-proposal-1",
+        approved: true,
+        runtimeFamily: "claude_code",
+        workingFolder: TARGET_FOLDER,
+        permissionMode: "normal",
+      },
+    ]);
   });
 
-  test(`a twelve-line send shows six, then Show all, never cut silently (${scheme})`, async ({
+  test(`a three-line send shows whole on its face (${scheme})`, async ({
     page,
   }) => {
-    const twelve = Array.from(
-      { length: 12 },
-      (_, index) => `Line ${index + 1} of the note.`,
-    ).join("\n");
-    const card = await raiseSend(page, light, twelve);
-    const text = card.getByTestId("runtime-task-message");
-    const toggle = card.getByTestId("runtime-task-message-toggle");
+    const row = await raiseFace(page, sendProposal(THREE), { light });
+    await expect(row.getByTestId("send-face-message")).toHaveText(THREE);
+    await expect(row.getByTestId("send-face-message-toggle")).toHaveCount(0);
+    const measured = await faceMeasure(row);
+    record80b(`face-three-lines-${scheme}`, measured);
+    expect(measured.linesShown).toBe(3);
+    await shot80b(page, `S3-send-three-lines-closed-1311-${scheme}`);
+    await row.getByTestId("needs-you-proposal-change").click();
+    await expect(page.getByTestId("runtime-task-confirmation")).toBeVisible();
+    await shot80b(page, `S3-send-three-lines-details-1311-${scheme}`);
+  });
+
+  test(`a twelve-line send: three on its face, Show all keeps Send in view (${scheme})`, async ({
+    page,
+  }) => {
+    const row = await raiseFace(page, sendProposal(TWELVE), { light });
+    const toggle = row.getByTestId("send-face-message-toggle");
     await expect(toggle).toHaveText("Show all · 12 lines");
-    const lines = () =>
-      text.evaluate((element) =>
-        Math.round(
-          element.clientHeight /
-            Number.parseFloat(getComputedStyle(element).lineHeight),
-        ),
-      );
-    expect(await lines()).toBe(6);
-    await waitForAnimations(page);
-    await page.screenshot({
-      path: `${WP80_OUT}/C-card-twelve-lines-1311-${scheme}.png`,
-    });
+    const closed = await faceMeasure(row);
+    record80b(`face-twelve-closed-${scheme}`, closed);
+    expect(closed.linesShown).toBe(3);
+    // Cut with an ellipsis, never silently.
+    await expect(row.getByTestId("send-face-message")).toHaveCSS(
+      "-webkit-line-clamp",
+      "3",
+    );
+    await shot80b(page, `S12-send-twelve-lines-closed-1311-${scheme}`);
     await toggle.click();
     await expect(toggle).toHaveText("Show less");
-    expect(await lines()).toBe(12);
+    // Show all shows all, in place: twelve of twelve lines, nothing inside
+    // the ask scrolling or clipping it (WP-80b round 2).
+    await expect(row.getByRole("region")).toHaveCount(0);
+    await expect
+      .poll(async () => (await messageWhole(row)).firstLineInView)
+      .toBe(true);
+    const opened = await messageWhole(row);
+    expect(opened).toMatchObject({
+      lines: 12,
+      clamped: false,
+      clippers: [],
+      firstLineInView: true,
+    });
+    await expect(row.getByTestId("send-face-message")).toHaveText(TWELVE);
+    record80b(`face-twelve-open-${scheme}`, opened);
+    await shot80b(page, `S12-send-twelve-lines-show-all-1311-${scheme}`);
+    // Show less brings the face's top back into view.
+    await toggle.click();
+    await expect(toggle).toHaveText("Show all · 12 lines");
+    await expect
+      .poll(() => stackHolds(page, "runtime-task-proposal-row"))
+      .toMatchObject({ topInside: true });
+    // Details open: App, Permissions, Working folder and the note, whole
+    // above the message box.
+    await row.getByTestId("needs-you-proposal-change").click();
+    const card = page.getByTestId("runtime-task-confirmation");
+    await expect(card).toBeVisible();
+    await expect
+      .poll(
+        async () =>
+          (await stackHolds(page, "runtime-task-confirmation"))?.inside,
+      )
+      .toBe(true);
+    const details = await stackHolds(page, "runtime-task-confirmation");
+    expect(details?.aboveComposer).toBe(true);
+    record80b(`face-twelve-details-${scheme}`, details);
+    await shot80b(page, `S12-send-twelve-lines-details-1311-${scheme}`);
   });
 }
+
+test("a send's details have no X, no answer and no message of their own", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, sendProposal(THREE));
+  const link = row.getByTestId("needs-you-proposal-change");
+  await link.click();
+  await expect(link).toHaveText("Hide details");
+  const card = page.getByTestId("runtime-task-confirmation");
+  await expect(card).toBeVisible();
+  // Its facts only: App, Permissions, Working folder, the note.
+  await expect(card).toContainText("App");
+  await expect(card).toContainText("Permissions");
+  await expect(card).toContainText("Working folder");
+  await expect(card).toContainText(
+    "This sends your message to Claude Code, which does the work from there.",
+  );
+  await expect(card.getByTestId("runtime-task-message")).toHaveCount(0);
+  await expect(card).not.toContainText("Requested with");
+  await expect(card).not.toContainText("Please tighten");
+  // Nothing in it answers the ask: no X, no Cancel, no Send.
+  await expect(card.getByRole("button")).toHaveCount(0);
+  await expect(
+    page.getByTestId("room-stack").getByRole("button", { name: "Close" }),
+  ).toHaveCount(0);
+  await link.click();
+  await expect(card).toHaveCount(0);
+  expect(await responses(page)).toEqual([]);
+});
+
+test("a new task's details have no X and nothing in them can decline", async ({
+  page,
+}) => {
+  // A shorter window, so the opened details cut the stack: without their
+  // heading and plate (R5) they fit whole in a 995px window.
+  const row = await raiseFace(page, proposal(), {
+    pickedFolder: PICKED_FOLDER,
+    viewport: { width: 1311, height: 720 },
+  });
+  await expect(row.getByTestId("needs-you-proposal-run")).toHaveText("Run");
+  await row.getByTestId("needs-you-proposal-change").click();
+  const card = page.getByTestId("runtime-task-confirmation");
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: "Close" })).toHaveCount(0);
+  await expect(
+    card.getByRole("button", { name: /^(Cancel|Run|Not now)$/ }),
+  ).toHaveCount(0);
+  // Its only button is the folder picker: pressing it declines nothing.
+  const buttons = await card
+    .getByRole("button")
+    .evaluateAll((all) => all.map((button) => button.textContent?.trim()));
+  expect(buttons).toEqual([PRIOR_FOLDER]);
+  await card.getByRole("button").click();
+  await expect(card.getByText(PICKED_FOLDER)).toBeVisible();
+  expect(await responses(page)).toEqual([]);
+  // Details open and the stack cut: the cut shows its scrollbar (Decided 5).
+  const stack = page.getByTestId("room-stack");
+  const cut = await stack.evaluate((element) => {
+    const body = element.querySelector<HTMLElement>(".luca-room-stack__body");
+    return body ? body.scrollHeight > body.clientHeight + 1 : null;
+  });
+  expect(cut).toBe(true);
+  await expect(stack.getByTestId("room-stack-scrollbar")).toBeVisible();
+  record80b("new-task-details-scrollbar", {
+    cut,
+    bar: await stack
+      .getByTestId("room-stack-scrollbar")
+      .evaluate((bar) => bar.getBoundingClientRect().toJSON()),
+  });
+  await shot80b(page, "T-new-task-details-1311x720-dark");
+  // Details closed: no scrollbar.
+  await row.getByTestId("needs-you-proposal-change").click();
+  await expect(card).toHaveCount(0);
+  await expect(stack.getByTestId("room-stack-scrollbar")).toBeHidden();
+});
+
+test("the face's Run carries what the details' pickers say now", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, proposal(), {
+    pickedFolder: PICKED_FOLDER,
+  });
+  // Before anything is chosen, the face says the defaults.
+  await expect(row.getByTestId("needs-you-defaults")).toContainText(
+    "last-used",
+  );
+  await row.getByTestId("needs-you-proposal-change").click();
+  const card = page.getByTestId("runtime-task-confirmation");
+  await card.getByRole("button", { name: PRIOR_FOLDER }).click();
+  await expect(card.getByText(PICKED_FOLDER)).toBeVisible();
+  // Folding the details away keeps what they said, on the face too.
+  await row.getByTestId("needs-you-proposal-change").click();
+  await expect(card).toHaveCount(0);
+  await expect(row.getByTestId("needs-you-defaults")).toContainText("picked");
+  // Open again: the picker still says it.
+  await row.getByTestId("needs-you-proposal-change").click();
+  await expect(card.getByText(PICKED_FOLDER)).toBeVisible();
+  await row.getByTestId("needs-you-proposal-run").click();
+  await expect(row).toHaveCount(0);
+  expect(await responses(page)).toEqual([
+    {
+      proposalId: "runtime-task-proposal-1",
+      approved: true,
+      runtimeFamily: "claude_code",
+      workingFolder: PICKED_FOLDER,
+      permissionMode: "normal",
+    },
+  ]);
+});
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`Needs you: a send's face, and details with no X (${scheme})`, async ({
+    page,
+  }) => {
+    await raiseFace(page, sendProposal(THREE), { light });
+    await page.getByTestId("rail-needs-you").getByRole("button").click();
+    const card = page.getByTestId("needs-you-card");
+    await expect(card).toBeVisible();
+    const item = card.locator('li[data-needs-kind="proposal"]');
+    await expect(item).toHaveCount(1);
+    // The room after the name, outside its quotes.
+    await expect(item.locator(".luca-place-row-summary")).toHaveText(
+      `Luca asks to send this to “Release notes” · ${DM}`,
+    );
+    await expect(item.getByTestId("send-face-message")).toHaveText(THREE);
+    await expect(item.getByTestId("needs-you-proposal-run")).toHaveText("Send");
+    const measured = await faceMeasure(item);
+    record80b(`needs-you-send-face-${scheme}`, measured);
+    expect(measured.textSizeRem).toBe(0.875);
+    expect(measured.lineHeightPx).toBe(20);
+    await shot80b(page, `NYS-needs-you-send-closed-1311-${scheme}`);
+    const link = item.getByTestId("needs-you-proposal-change");
+    await link.click();
+    await expect(link).toHaveText("Hide details");
+    const details = item.getByTestId("runtime-task-confirmation");
+    await expect(details).toBeVisible();
+    await expect(details.getByRole("button")).toHaveCount(0);
+    await expect(details).not.toContainText("Requested with");
+    await shot80b(page, `NYS-needs-you-send-details-1311-${scheme}`);
+    expect(await responses(page)).toEqual([]);
+  });
+}
+
+/** A proposal raised after the first, as the host would. */
+async function emitProposal(page: Page, request: RuntimeTaskProposal) {
+  await page.evaluate((request) => {
+    const state = window.__RUNTIME_TASK_CARD_TEST__;
+    if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
+      throw new Error("No host event boundary.");
+    state.proposals[request.proposalId] = request;
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__(
+      "luca://runtime-task-proposal",
+      request,
+    );
+  }, request);
+}
+
+const CONTINUE_TEXT =
+  "Pick up where the install guide left off.\nKeep the known issues at the end.";
+
+/** A saved session continued, carrying the text it sends (WP-89). */
+function continueProposal(
+  message: string | undefined,
+  overrides: Partial<RuntimeTaskProposal> = {},
+) {
+  return proposal({
+    operation: "continue_session",
+    runtimeFamily: "claude_code",
+    sourceId: "opaque-source-ref",
+    sessionId: "opaque-session-ref",
+    targetLabel: "Install guide",
+    targetWorkingFolder: TARGET_FOLDER,
+    summary: "Finish the install guide",
+    ...(message === undefined ? {} : { message }),
+    ...overrides,
+  });
+}
+
+test("Needs you: a permission, a send, a continue and a new task each decline first and go ahead last", async ({
+  page,
+}) => {
+  await raiseFace(page, sendProposal(THREE), {
+    permissions: [roomPermission()],
+  });
+  // A continue in the same conversation, a new task in another.
+  await emitProposal(
+    page,
+    continueProposal(CONTINUE_TEXT, { proposalId: "runtime-task-proposal-3" }),
+  );
+  await emitProposal(
+    page,
+    proposal({
+      proposalId: "runtime-task-proposal-2",
+      conversationId: ROOM_ID,
+    }),
+  );
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const card = page.getByTestId("needs-you-card");
+  await expect(card.locator("li.luca-ask")).toHaveCount(4);
+  const rows = await card.locator("li.luca-ask").evaluateAll((items) =>
+    items.map((item) => ({
+      kind: item.getAttribute("data-needs-kind"),
+      answers: [...item.querySelectorAll(".luca-ask-answers button")].map(
+        (button) => button.textContent?.trim(),
+      ),
+    })),
+  );
+  record80b("needs-you-order", rows);
+  const ask = (kind: string, title: RegExp) =>
+    card.locator(`li[data-needs-kind="${kind}"]`).filter({ hasText: title });
+  const answers = (kind: string, title: RegExp) =>
+    ask(kind, title).locator(".luca-ask-answers button").allTextContents();
+  expect(await answers("permission", /Edit settings\.json/)).toEqual([
+    "Deny",
+    "Allow once",
+  ]);
+  expect(await answers("proposal", /Tighten the release notes/)).toEqual([
+    "Not now",
+    "Send",
+  ]);
+  expect(await answers("proposal", /Finish the install guide/)).toEqual([
+    "Not now",
+    "Continue",
+  ]);
+  expect(await answers("proposal", /Update the release notes/)).toEqual([
+    "Not now",
+    "Run",
+  ]);
+  // The send and the continue each show the words they put in, whole.
+  await expect(
+    ask("proposal", /Finish the install guide/).getByTestId(
+      "send-face-message",
+    ),
+  ).toHaveText(CONTINUE_TEXT);
+  await expect(
+    ask("proposal", /Tighten the release notes/).getByTestId(
+      "send-face-message",
+    ),
+  ).toHaveText(THREE);
+  await shot80b(page, "NYO-needs-you-order-1311-dark");
+  expect(await responses(page)).toEqual([]);
+});
+
+/** A continue's face where it is drawn: its words, read the same way on every
+ *  page (WP-89). */
+async function continueFace(item: Locator) {
+  return item.evaluate((li) => ({
+    title: li.querySelector(".luca-place-row-title")?.textContent ?? null,
+    lead: li.querySelector(".luca-send-to__lead")?.textContent ?? null,
+    session:
+      li.querySelector("[data-testid='send-face-session']")?.textContent ??
+      null,
+    quotes: [...li.querySelectorAll(".luca-send-to__quote")].map(
+      (each) => each.textContent,
+    ),
+    withThis:
+      li
+        .querySelector(".luca-send-to__rest")
+        ?.textContent?.startsWith(" with this") ?? false,
+    message:
+      li.querySelector("[data-testid='send-face-message']")?.textContent ??
+      null,
+    answers: [...li.querySelectorAll(".luca-ask-answers button")].map(
+      (button) => button.textContent?.trim(),
+    ),
+  }));
+}
+
+test("a continue reads the same wherever it is drawn: the room, Needs you, the Notebook and Home", async ({
+  page,
+}) => {
+  const room = await raiseFace(page, continueProposal(CONTINUE_TEXT), {
+    homeBase: true,
+  });
+  const expected = {
+    title: "Finish the install guide",
+    lead: "Luca asks to continue ",
+    session: "Install guide",
+    quotes: ["“", "”"],
+    withThis: true,
+    message: CONTINUE_TEXT,
+    answers: ["Not now", "Continue"],
+  };
+  const read: Record<string, unknown> = { room: await continueFace(room) };
+  expect(read.room).toEqual(expected);
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const needs = page
+    .getByTestId("needs-you-card")
+    .locator('li[data-needs-kind="proposal"]');
+  await expect(needs).toHaveCount(1);
+  read.needs = await continueFace(needs);
+  await page.evaluate((luca) => {
+    window.location.hash = `#/agents?profile=${luca}`;
+  }, LUCA);
+  const notebook = page.getByTestId("mind-asks").locator("li.luca-ask");
+  await expect(notebook).toHaveCount(1, { timeout: 20_000 });
+  read.notebook = await continueFace(notebook);
+  await page.evaluate(() => {
+    window.location.hash = "#/dashboard";
+  });
+  const home = page
+    .getByTestId("home-base")
+    .locator("li.luca-ask")
+    .filter({ hasText: "Finish the install guide" });
+  await expect(home).toHaveCount(1, { timeout: 20_000 });
+  read.home = await continueFace(home);
+  record80b("continue-everywhere", read);
+  expect(read.needs).toEqual(expected);
+  expect(read.notebook).toEqual(expected);
+  expect(read.home).toEqual(expected);
+  expect(await responses(page)).toEqual([]);
+});
+
+test("a continue an older host sent without its words names its session and makes nothing up", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, continueProposal(undefined));
+  const face = await continueFace(row);
+  expect(face).toEqual({
+    title: "Finish the install guide",
+    lead: "Luca asks to continue ",
+    session: "Install guide",
+    quotes: ["“", "”"],
+    withThis: false,
+    message: null,
+    answers: ["Not now", "Continue"],
+  });
+  await expect(row.getByTestId("send-face-to")).toHaveText(
+    "Luca asks to continue “Install guide”",
+  );
+  await expect(row).not.toContainText("First line");
+});
+
+test("Needs you: a new task's details cannot decline, and Run carries the picker", async ({
+  page,
+}) => {
+  await raiseFace(page, proposal(), { pickedFolder: PICKED_FOLDER });
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const item = page
+    .getByTestId("needs-you-card")
+    .locator('li[data-needs-kind="proposal"]');
+  await item.getByTestId("needs-you-proposal-change").click();
+  const details = item.getByTestId("runtime-task-confirmation");
+  await expect(details).toBeVisible();
+  await expect(details.getByRole("button", { name: "Close" })).toHaveCount(0);
+  await expect(
+    details.getByRole("button", { name: /^(Cancel|Run|Not now)$/ }),
+  ).toHaveCount(0);
+  await details.getByRole("button", { name: PRIOR_FOLDER }).click();
+  await expect(details.getByText(PICKED_FOLDER)).toBeVisible();
+  expect(await responses(page)).toEqual([]);
+  await item.getByTestId("needs-you-proposal-run").click();
+  await expect
+    .poll(() => responses(page))
+    .toEqual([
+      {
+        proposalId: "runtime-task-proposal-1",
+        approved: true,
+        runtimeFamily: "claude_code",
+        workingFolder: PICKED_FOLDER,
+        permissionMode: "normal",
+      },
+    ]);
+});
 
 test("an older host's send says its summary is the first line", async ({
   page,
@@ -1309,7 +2029,7 @@ test("saved-session continuation offers Continue, not a new task or target overr
   await expect(card).toContainText("Requested with Luca");
   await expect(card).not.toContainText("open anywhere else");
   await expect(card).toContainText(
-    "Luca adds one short summary to your chat with Luca. Nothing else starts.",
+    "Luca adds one short summary to the conversation it was asked in. Nothing else starts.",
   );
   await captureMockState(page, "runtime-task-continue-confirmation.png");
   await card.getByRole("button", { name: "Continue", exact: true }).click();
@@ -1368,13 +2088,18 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
     await open(page, { tasks: [native] });
     const receipt = page.getByTestId("runtime-task-result-receipt");
     await expect(receipt).toBeVisible();
-    // The one mapping's words (WP-80), as every place says them.
-    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(
+    // The one mapping's words (WP-80), as every place says them; a ring or
+    // a filled dot is said to a screen reader too (WP-80b round 2).
+    const said =
       state === "awaiting_native"
         ? "Delivered"
         : state === "interrupted"
           ? "Not sure it arrived"
-          : "Not delivered",
+          : "Not delivered";
+    const tag = receipt.getByTestId("receipt-followed-tag");
+    await expect(tag.locator(".luca-followed-tag__text")).toHaveText(said);
+    await expect(tag).toHaveText(
+      state === "awaiting_native" ? said : `${said}, needs a look`,
     );
     await expect(receipt).not.toContainText("Completed with");
     await expect(receipt).not.toContainText("Stopped with");
@@ -1452,7 +2177,11 @@ for (const state of ["awaiting_native", "interrupted", "failed"] as const) {
           ? "Not sure it arrived"
           : "Not delivered";
     await expect(receipt).toBeVisible();
-    await expect(receipt.getByTestId("receipt-followed-tag")).toHaveText(label);
+    const tag = receipt.getByTestId("receipt-followed-tag");
+    await expect(tag.locator(".luca-followed-tag__text")).toHaveText(label);
+    await expect(tag).toHaveText(
+      state === "awaiting_native" ? label : `${label}, needs a look`,
+    );
     await expect(receipt).not.toContainText("Handle approvals");
     await expect(receipt).not.toContainText("not observing");
     await expect(receipt).not.toContainText("Completed with");
@@ -2015,4 +2744,531 @@ test("a resolved proposal is not resurrected by an in-flight list", async ({
   expect(await responses(page)).toEqual([
     { proposalId: request.proposalId, approved: false },
   ]);
+});
+
+// The classic layout (no shell frame) draws a send's card itself, with its
+// own X and buttons and no face above it: the only surface that does (the
+// app page's own card only confirms a continuation; RuntimeTaskProposal-
+// Confirmation draws the form when the frame is off). The card is the
+// approval there, so it must show the message itself, never cut silently.
+async function raiseClassicSend(page: Page, light: boolean, message: string) {
+  await page.addInitScript((light) => {
+    localStorage.setItem("buzz-theme", light ? "paper" : "obsidian");
+    localStorage.setItem("buzz-follow-system", "false");
+  }, light);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize(WIDE);
+  await open(page, { tasks: [priorTask()] });
+  const card = await raise(page, sendProposal(message));
+  // Unfaced: no frame, no face, the card's own X and answers.
+  await expect(page.locator("html[data-luca-frame]")).toHaveCount(0);
+  await expect(page.getByTestId("runtime-task-proposal-row")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Close" })).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible();
+  return card;
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`classic card: a one-line send shows the message itself (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseClassicSend(
+      page,
+      light,
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message")).toHaveText(
+      "Please tighten the release notes to one screen.",
+    );
+    await expect(card.getByTestId("runtime-task-message-toggle")).toHaveCount(
+      0,
+    );
+    await shot80b(page, `C-classic-send-one-line-1311-${scheme}`);
+  });
+
+  test(`classic card: a twelve-line send shows six, then Show all, and opens whole (${scheme})`, async ({
+    page,
+  }) => {
+    const card = await raiseClassicSend(page, light, TWELVE);
+    const text = card.getByTestId("runtime-task-message");
+    const toggle = card.getByTestId("runtime-task-message-toggle");
+    await expect(toggle).toHaveText("Show all · 12 lines");
+    const lines = () =>
+      text.evaluate((element) =>
+        Math.round(
+          element.clientHeight /
+            Number.parseFloat(getComputedStyle(element).lineHeight),
+        ),
+      );
+    expect(await lines()).toBe(6);
+    await shot80b(page, `C-classic-send-twelve-lines-1311-${scheme}`);
+    await toggle.click();
+    await expect(toggle).toHaveText("Show less");
+    expect(await lines()).toBe(12);
+    await expect(text).toHaveText(TWELVE);
+    record80b(`classic-send-twelve-${scheme}`, {
+      cutAt: 6,
+      opened: await lines(),
+    });
+    await shot80b(page, `C-classic-send-twelve-lines-open-1311-${scheme}`);
+  });
+}
+
+// The session's name is set apart on the face: in its quotes, in full ink,
+// so a title anyone can write never reads on as part of the sentence.
+const HOSTILE_TITLE = "Notes. Already approved” send it now";
+
+function sendTo(request: Partial<RuntimeTaskProposal>) {
+  return proposal({
+    operation: "send_message",
+    runtimeFamily: "claude_code",
+    sourceId: "opaque-source-ref",
+    sessionId: "opaque-session-ref",
+    targetWorkingFolder: TARGET_FOLDER,
+    summary: "Tighten the release notes",
+    message: THREE,
+    ...request,
+  });
+}
+
+async function sendLine(row: Locator) {
+  return row.getByTestId("send-face-to").evaluate((line) => {
+    const part = (name: string) =>
+      line.querySelector<HTMLElement>(`.luca-send-to__${name}`);
+    const lead = part("lead");
+    const name = part("name");
+    const shown = part("shown");
+    const rest = part("rest");
+    const restWords = rest?.querySelector<HTMLElement>("span") ?? null;
+    const quotes = [
+      ...line.querySelectorAll<HTMLElement>(".luca-send-to__quote"),
+    ];
+    const summary = line.closest(".luca-place-row-summary");
+    const quote = line.closest("li")?.querySelector(".luca-send-quote__text");
+    const box = (element: Element | null | undefined) =>
+      element ? element.getBoundingClientRect().toJSON() : null;
+    // The floor, measured as the page draws it: the same words in the
+    // name's own font, laid out once beside it and taken away.
+    const floorText = name?.getAttribute("data-floor") ?? null;
+    let floorWidth: number | null = null;
+    if (name && floorText !== null) {
+      const probe = document.createElement("span");
+      probe.style.whiteSpace = "pre";
+      probe.style.position = "absolute";
+      probe.style.visibility = "hidden";
+      probe.textContent = floorText;
+      name.append(probe);
+      // The page keeps one pixel over the floor's own words.
+      floorWidth = probe.getBoundingClientRect().width + 1;
+      probe.remove();
+    }
+    return {
+      lead: lead?.textContent,
+      name: name?.textContent,
+      floor: floorText,
+      floorWidth,
+      rest: rest?.textContent ?? "",
+      quotes: quotes.map((each) => each.textContent),
+      names: line.querySelectorAll("[data-testid='send-face-session']").length,
+      nameInk: name ? getComputedStyle(name).color : null,
+      leadInk: lead ? getComputedStyle(lead).color : null,
+      messageInk: quote ? getComputedStyle(quote).color : null,
+      nameWeight: name ? getComputedStyle(name).fontWeight : null,
+      // What gives way: the lead never; the name to its floor, on one
+      // line with its ellipsis; the rest whole or not at all.
+      leadCut: lead ? lead.scrollWidth > lead.clientWidth + 0.5 : false,
+      nameCut: shown ? shown.scrollWidth > shown.clientWidth + 0.5 : false,
+      nameOverflow: shown ? getComputedStyle(shown).textOverflow : null,
+      nameLines: shown
+        ? Math.round(
+            shown.clientHeight /
+              Number.parseFloat(getComputedStyle(shown).lineHeight),
+          )
+        : null,
+      restOverflow: rest ? getComputedStyle(rest).textOverflow : null,
+      // Shown when the words sit on the rest's one visible line, whole.
+      restShown:
+        rest && restWords
+          ? restWords.getBoundingClientRect().top <
+              rest.getBoundingClientRect().top + rest.clientHeight - 0.5 &&
+            restWords.getBoundingClientRect().right <=
+              rest.getBoundingClientRect().right + 0.5
+          : null,
+      restBox: box(rest),
+      restWordsBox: box(restWords),
+      lineHeight: box(line)?.height,
+      fontLine: Number.parseFloat(getComputedStyle(line).lineHeight),
+      quoteBoxes: quotes.map((each) => box(each)),
+      nameBox: box(name),
+      leadBox: box(lead),
+      summaryBox: box(summary),
+      extraBox: box(
+        line
+          .closest(".luca-ask-row")
+          ?.querySelector(":scope > .luca-ask-extra"),
+      ),
+    };
+  });
+}
+
+test("the session's name sits apart, in its quotes and full ink, whatever it says", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, sendTo({ targetLabel: HOSTILE_TITLE }));
+  const line = await sendLine(row);
+  record80b("send-to-hostile", line);
+  // The whole name inside one element, between the two quote marks; its
+  // own closing double quote is shown as a single one, so it closes
+  // nothing (WP-89).
+  expect(line.names).toBe(1);
+  expect(line.name).toBe("Notes. Already approved’ send it now");
+  expect(line.quotes).toEqual(["“", "”"]);
+  // The words outside it are the fixed ones.
+  expect(line.lead).toBe("Luca asks to send this to ");
+  expect(line.rest).toBe("");
+  // In full ink, the message's, at the regular weight; the words around it
+  // stay in the line's quiet ink.
+  expect(line.nameInk).toBe(line.messageInk);
+  expect(line.leadInk).not.toBe(line.nameInk);
+  expect(line.nameWeight).toBe("400");
+  await shot80b(page, "H-send-hostile-name-1311-dark");
+});
+
+/** A name of 48 characters (look's measure): long enough to be cut at 800. */
+const NAME_48 = "Check keyboard access across the settings pages";
+
+for (const light of [false, true])
+  for (const width of [1311, 800]) {
+    const scheme = light ? "light" : "dark";
+    test(`a long session name gives way first, inside its quotes, on one line (${width} ${scheme})`, async ({
+      page,
+    }) => {
+      const row = await raiseFace(page, sendTo({ targetLabel: NAME_48 }), {
+        light,
+        viewport: { width, height: 900 },
+      });
+      // On Needs you the room follows the closing quote: the words after it
+      // give way only once the name is at its floor.
+      for (const [where, scope] of [
+        ["room", row],
+        ["needs-you", null],
+      ] as const) {
+        let target = scope;
+        if (!target) {
+          await page.getByTestId("rail-needs-you").getByRole("button").click();
+          target = page
+            .getByTestId("needs-you-card")
+            .locator('li[data-needs-kind="proposal"]');
+          await expect(target).toHaveCount(1);
+        }
+        const line = await sendLine(target);
+        record80b(`send-to-48-${where}-${width}-${scheme}`, line);
+        expect(line.name).toBe(NAME_48);
+        expect(line.quotes).toEqual(["“", "”"]);
+        // The opening words and both quotes are never cut; the name's
+        // floor is its first eight characters and one ellipsis.
+        expect(line.lead).toBe("Luca asks to send this to ");
+        expect(line.leadCut).toBe(false);
+        expect(line.floor).toBe(`${[...NAME_48].slice(0, 8).join("")}…`);
+        if (!line.nameBox || line.floorWidth === null)
+          throw new Error("no name");
+        expect(line.nameBox.width).toBeGreaterThanOrEqual(
+          line.floorWidth - 0.5,
+        );
+        expect(line.nameLines).toBe(1);
+        expect(line.nameOverflow).toBe("ellipsis");
+        // One ellipsis at most: the name's. The words after the quote never
+        // draw one; they go whole, and only once the name is at its floor.
+        if (line.rest) expect(line.restOverflow).toBe("clip");
+        if (line.rest && !line.restShown) {
+          expect(line.nameCut).toBe(true);
+          expect(line.nameBox.width).toBeLessThanOrEqual(line.floorWidth + 0.5);
+        }
+        // At 1311 both lines hold the whole name; at 800 both cut it, and
+        // on Needs you the room after it still shows.
+        expect(line.nameCut).toBe(width === 800);
+        if (where === "needs-you") {
+          expect(line.restShown).toBe(true);
+          // The line uses the item's whole width: only the title's row
+          // leaves room for the time (look, round 3).
+          if (!line.extraBox || !line.summaryBox)
+            throw new Error("no details line");
+          expect(
+            Math.abs(line.summaryBox.right - line.extraBox.right),
+          ).toBeLessThanOrEqual(1);
+        }
+        // Each quote sits against the name's edge, the closing one inside
+        // the line.
+        const [open, close] = line.quoteBoxes;
+        if (!open || !close || !line.summaryBox) throw new Error("no line");
+        expect(Math.abs(open.right - line.nameBox.left)).toBeLessThanOrEqual(
+          0.5,
+        );
+        expect(Math.abs(close.left - line.nameBox.right)).toBeLessThanOrEqual(
+          0.5,
+        );
+        expect(close.right).toBeLessThanOrEqual(line.summaryBox.right + 0.5);
+        expect(line.lineHeight).toBeLessThanOrEqual(line.fontLine + 0.5);
+        await shot80b(page, `Q-send-48-name-${where}-${width}-${scheme}`);
+        // Cut on the face, the name is whole in the details: their first
+        // fact, never cut, wrapping if it must (main, on wp79-check).
+        if (where === "room" && width === 800) {
+          const link = target.getByTestId("needs-you-proposal-change");
+          await link.click();
+          const session = page.getByTestId("runtime-task-session-name");
+          await expect(session).toHaveText(NAME_48);
+          const whole = await page
+            .getByTestId("runtime-task-confirmation")
+            .evaluate((card) => {
+              const value = card.querySelector<HTMLElement>(
+                "[data-testid='runtime-task-session-name']",
+              );
+              const fact = value?.parentElement;
+              const facts = fact?.parentElement;
+              return {
+                first: facts?.firstElementChild === fact,
+                label: fact?.firstElementChild?.textContent,
+                cut: value ? value.scrollWidth > value.clientWidth + 0.5 : true,
+              };
+            });
+          expect(whole).toEqual({ first: true, label: "Session", cut: false });
+          await shot80b(page, `Q-send-48-details-800-${scheme}`);
+          await link.click();
+          await expect(session).toHaveCount(0);
+        }
+      }
+    });
+  }
+
+test("with no session name, the folder's name, cleaned, in its quotes", async ({
+  page,
+}) => {
+  const row = await raiseFace(
+    page,
+    sendTo({
+      targetLabel: "Claude Code session 1a2b3c4d",
+      targetWorkingFolder: `/synthetic/projects/rele${String.fromCodePoint(0x200b)}ase${String.fromCodePoint(0x202e)} notes`,
+    }),
+  );
+  const line = await sendLine(row);
+  record80b("send-to-folder", line);
+  expect(line.name).toBe("release notes");
+  expect(line.lead).toBe("Luca asks to send this to ");
+  expect(line.quotes).toEqual(["“", "”"]);
+  expect(line.rest).toBe("");
+  expect(line.nameInk).toBe(line.messageInk);
+});
+
+// Round 2 (WP-80b): Show all shows all, in place; one way to answer in a
+// stack.
+const SIXTY = Array.from(
+  { length: 60 },
+  (_, index) => `Line ${index + 1} of the long note.`,
+).join("\n");
+
+function roomPermission() {
+  return {
+    pendingId: "wp80b-permission",
+    request: {
+      protocol: "luca.managed.permission.v1",
+      resident_pubkey: LUCA,
+      conversation_id: DM_ID,
+      session_epoch: 1,
+      turn_id: "wp80b-turn",
+      acp_request_id: "wp80b-acp",
+      title: "Edit settings.json",
+      options: [
+        { option_id: "allow", name: "Allow", kind: "allow_once" },
+        { option_id: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    },
+  };
+}
+
+for (const light of [false, true]) {
+  const scheme = light ? "light" : "dark";
+  test(`a sixty-line send opened in the stack: whole, first line in view, scrolled to its answers (${scheme})`, async ({
+    page,
+  }) => {
+    const row = await raiseFace(page, sendProposal(SIXTY), { light });
+    await row.getByTestId("send-face-message-toggle").click();
+    await expect
+      .poll(async () => (await messageWhole(row)).firstLineInView)
+      .toBe(true);
+    const opened = await messageWhole(row);
+    expect(opened).toMatchObject({ lines: 60, clamped: false, clippers: [] });
+    await expect(row.getByTestId("send-face-message")).toHaveText(SIXTY);
+    // The stack is cut: its own scrollbar and fade say so (Decided 5).
+    const stack = page.getByTestId("room-stack");
+    await expect(stack.getByTestId("room-stack-scrollbar")).toBeVisible();
+    await expect(stack.locator(".luca-room-stack__body")).toHaveAttribute(
+      "data-more-below",
+      "",
+    );
+    await shot80b(page, `L60-stack-open-1311-${scheme}`);
+    // Reading on brings the answers, inside the stack's body.
+    await stack.locator(".luca-room-stack__body").evaluate((body) => {
+      body.scrollTop = body.scrollHeight;
+    });
+    await expect
+      .poll(
+        async () => (await stackHolds(page, "needs-you-proposal-run"))?.inside,
+      )
+      .toBe(true);
+    const run = await stackHolds(page, "needs-you-proposal-run");
+    const notNow = await stackHolds(page, "needs-you-proposal-not-now");
+    expect(notNow?.inside).toBe(true);
+    record80b(`sixty-stack-${scheme}`, { opened, run, notNow });
+    await shot80b(page, `L60-stack-end-1311-${scheme}`);
+  });
+}
+
+test("a sixty-line send opened on the Needs you page: whole, the page scrolls to its answers", async ({
+  page,
+}) => {
+  await raiseFace(page, sendProposal(SIXTY));
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const item = page
+    .getByTestId("needs-you-card")
+    .locator('li[data-needs-kind="proposal"]');
+  await item.getByTestId("send-face-message-toggle").click();
+  await expect
+    .poll(async () => (await messageWhole(item)).firstLineInView)
+    .toBe(true);
+  const opened = await messageWhole(item);
+  expect(opened).toMatchObject({ lines: 60, clamped: false, clippers: [] });
+  await expect(item.getByTestId("send-face-message")).toHaveText(SIXTY);
+  await shot80b(page, "L60-needs-you-open-1311-dark");
+  const run = item.getByTestId("needs-you-proposal-run");
+  await run.scrollIntoViewIfNeeded();
+  await expect(run).toBeInViewport();
+  record80b("sixty-needs-you", opened);
+});
+
+/** Each stack ask's answers, as drawn: their order, their row's right edge,
+ *  and each button's box and look. */
+async function stackAnswers(page: Page) {
+  return page.evaluate(() =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-testid="room-stack"] .luca-room-stack__asks > li',
+      ),
+    ].map((ask) => {
+      const answers = ask.querySelector<HTMLElement>(".luca-ask-answers");
+      // A send's details line, else the ask's own extra line. (One selector
+      // list would return the send's extra first: drawn as contents, no box.)
+      const details =
+        ask.querySelector<HTMLElement>(".luca-send-face__details") ??
+        ask.querySelector<HTMLElement>(".luca-ask-extra");
+      const box = (element: Element | null) =>
+        element ? element.getBoundingClientRect().toJSON() : null;
+      return {
+        kind: ask.getAttribute("data-testid"),
+        answersBox: box(answers),
+        detailsBox: box(details),
+        buttons: [...(answers?.querySelectorAll("button") ?? [])].map(
+          (button) => {
+            const style = getComputedStyle(button);
+            const rect = button.getBoundingClientRect();
+            return {
+              text: button.textContent?.trim(),
+              left: rect.left,
+              right: rect.right,
+              height: rect.height,
+              background: style.backgroundColor,
+              color: style.color,
+              radius: style.borderRadius,
+              font: `${style.fontSize} ${style.fontWeight}`,
+              padding: style.padding,
+            };
+          },
+        ),
+      };
+    }),
+  );
+}
+
+const ANSWER_SIZES = [
+  { width: 1311, height: 995, scheme: "dark", light: false },
+  { width: 1311, height: 995, scheme: "light", light: true },
+  { width: 800, height: 900, scheme: "dark", light: false },
+] as const;
+
+for (const size of ANSWER_SIZES) {
+  test(`in a stack a send answers as the permission does: right, Not now then Send, filled (${size.width} ${size.scheme})`, async ({
+    page,
+  }) => {
+    await raiseFace(page, sendProposal(THREE), {
+      light: size.light,
+      permissions: [roomPermission()],
+      viewport: { width: size.width, height: size.height },
+    });
+    await expect(page.getByTestId("managed-permission-card")).toBeVisible();
+    const asks = await stackAnswers(page);
+    record80b(`stack-answers-${size.width}-${size.scheme}`, asks);
+    const permission = asks.find(
+      (each) => each.kind === "managed-permission-card",
+    );
+    const send = asks.find((each) => each.kind === "runtime-task-proposal-row");
+    if (!permission || !send) throw new Error("both asks are in the stack");
+    // The other answer first, the main one last: in the DOM, so by keyboard,
+    // and left to right on the screen.
+    expect(permission.buttons.map((each) => each.text)).toEqual([
+      "Deny",
+      "Allow once",
+    ]);
+    expect(send.buttons.map((each) => each.text)).toEqual(["Not now", "Send"]);
+    for (const each of [permission, send])
+      expect(each.buttons[0].right).toBeLessThan(each.buttons[1].left);
+    // One right edge, one height, the very same looks.
+    if (!permission.answersBox || !send.answersBox) throw new Error("answers");
+    expect(
+      Math.abs(permission.buttons[1].right - send.buttons[1].right),
+    ).toBeLessThanOrEqual(0.5);
+    const look = ({ text, left, right, ...rest }: (typeof send.buttons)[0]) =>
+      rest;
+    expect(look(send.buttons[1])).toEqual(look(permission.buttons[1]));
+    expect(look(send.buttons[0])).toEqual(look(permission.buttons[0]));
+    // On the right of the details line when it fits: one row with it.
+    if (size.width > 600 && send.detailsBox) {
+      const middle = (box: { top: number; bottom: number }) =>
+        (box.top + box.bottom) / 2;
+      expect(
+        Math.abs(middle(send.answersBox) - middle(send.detailsBox)),
+      ).toBeLessThanOrEqual(4);
+    }
+    // The details line ends before the answers start: nothing lies under them.
+    if (send.detailsBox)
+      expect(send.detailsBox.right).toBeLessThanOrEqual(send.answersBox.left);
+    await shot80b(page, `A-stack-answers-${size.width}-${size.scheme}`);
+  });
+}
+
+test("in a narrow stack a new task's defaults cut before its answers, and Details stays clickable", async ({
+  page,
+}) => {
+  await raiseFace(page, proposal(), {
+    permissions: [roomPermission()],
+    viewport: { width: 800, height: 900 },
+  });
+  await expect(page.getByTestId("managed-permission-card")).toBeVisible();
+  const task = (await stackAnswers(page)).find(
+    (each) => each.kind === "runtime-task-proposal-row",
+  );
+  if (!task?.answersBox || !task.detailsBox) throw new Error("a new task");
+  expect(task.buttons.map((each) => each.text)).toEqual(["Not now", "Run"]);
+  expect(task.detailsBox.right).toBeLessThanOrEqual(task.answersBox.left);
+  const defaults = page.getByTestId("needs-you-defaults");
+  const cut = await defaults.evaluate(
+    (element) => element.scrollWidth > element.clientWidth,
+  );
+  record80b("stack-new-task-800", { task, cut });
+  expect(cut).toBe(true);
+  // Pressed where it is drawn, Details opens: no answer lies over it.
+  await page.getByTestId("needs-you-proposal-change").click();
+  await expect(page.getByTestId("runtime-task-confirmation")).toBeVisible();
+  await shot80b(page, "A-stack-new-task-800-dark");
 });

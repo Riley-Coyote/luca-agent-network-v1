@@ -246,13 +246,13 @@ describe("runtime task presentation", () => {
     });
     assert.match(
       continued,
-      /When it’s done, Iris adds one short summary to your chat with Iris\. Nothing else starts\./,
+      /When it’s done, Iris adds one short summary to the conversation it was asked in\. Nothing else starts\./,
     );
     // Iris asked: the card says so (only the person's own draft leaves it out).
     assert.match(continued, /Requested with Iris/);
     assert.match(
       confirmation({ operation: "continue_session", residentName: "" }),
-      /When it’s done, one short summary is added to this chat\. Nothing else starts\./,
+      /When it’s done, one short summary is added to the conversation it was asked in\. Nothing else starts\./,
     );
   });
 
@@ -379,7 +379,7 @@ describe("runtime task presentation", () => {
     const continued = confirmation({ operation: "continue_session" });
     assert.match(
       continued,
-      /When it’s done, Luca adds one short summary to your chat with Luca\./,
+      /When it’s done, Luca adds one short summary to the conversation it was asked in\./,
     );
     assert.match(continued, /Nothing else starts/);
     const queued = confirmation({ operation: "send_message" });

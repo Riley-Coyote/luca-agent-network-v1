@@ -7,7 +7,10 @@ import {
   RuntimeTaskConfirmationCard,
   privateAskAccessSelection,
 } from "./RuntimeTaskConfirmationCard.tsx";
-import { runtimeTaskProposalDefaultResponse } from "./RuntimeTaskProposalConfirmation.tsx";
+import {
+  runtimeTaskProposalDefaultResponse,
+  runtimeTaskProposalDefaultsLine,
+} from "./RuntimeTaskProposalConfirmation.tsx";
 
 const draft = {
   conversationId: "private-chat",
@@ -173,5 +176,254 @@ test("the compact review cannot send to a folder or label instead of the exact n
       false,
     ).approved,
     false,
+  );
+});
+
+test("the face's Run carries what the details' pickers say now (WP-80b, Decided 3)", () => {
+  const proposal = { ...draft, proposalId: "chosen", options: undefined };
+  const chosen = {
+    runtimeFamily: "codex",
+    workingFolder: "/picked",
+    permissionMode: "full_access",
+  };
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(proposal, "/default", true, chosen),
+    {
+      approved: true,
+      permissionMode: "full_access",
+      proposalId: "chosen",
+      runtimeFamily: "codex",
+      workingFolder: "/picked",
+    },
+  );
+  // API access chosen in the details travels as chosen, never implied.
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(
+      { ...proposal, canRememberPrivateAsk: true },
+      "/default",
+      true,
+      {
+        runtimeFamily: "claude_code",
+        workingFolder: "/scratch",
+        permissionMode: "normal",
+        useClaudeApi: true,
+        rememberAccess: false,
+      },
+    ),
+    {
+      approved: true,
+      permissionMode: "normal",
+      proposalId: "chosen",
+      runtimeFamily: "claude_code",
+      workingFolder: "/scratch",
+      useClaudeApi: true,
+      rememberAccess: false,
+    },
+  );
+  // Not now ignores any choice; an empty chosen folder starts nothing.
+  assert.deepEqual(
+    runtimeTaskProposalDefaultResponse(proposal, "/default", false, chosen),
+    { approved: false, proposalId: "chosen" },
+  );
+  assert.throws(
+    () =>
+      runtimeTaskProposalDefaultResponse(proposal, "/default", true, {
+        ...chosen,
+        workingFolder: " ",
+      }),
+    /Nothing was started/,
+  );
+  // An existing session's target is fixed: a choice cannot move it.
+  const native = {
+    ...proposal,
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetWorkingFolder: "/exact",
+  };
+  assert.equal(
+    runtimeTaskProposalDefaultResponse(native, "/exact", true, chosen)
+      .workingFolder,
+    "/exact",
+  );
+});
+
+function renderFaced(fields = {}) {
+  const client = new QueryClient();
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(RuntimeTaskConfirmationCard, {
+        draft: { ...draft, options: undefined, ...fields },
+        faced: { onChange() {} },
+        onCancel() {},
+        onConfirm: async () => {},
+        onConfirmed() {},
+      }),
+    ),
+  );
+}
+
+test("under a face the details have no X and no answer of their own (WP-80b, Decided 3)", () => {
+  for (const fields of [
+    {},
+    {
+      operation: "send_message",
+      sourceId: "source",
+      sessionId: "session",
+      targetLabel: "Release notes",
+      targetWorkingFolder: "/exact",
+      message: "Please tighten the release notes.",
+    },
+  ]) {
+    const html = renderFaced(fields);
+    assert.doesNotMatch(html, /aria-label="Close"/);
+    assert.doesNotMatch(html, />Cancel</);
+    assert.doesNotMatch(html, />(Run|Send|Continue|Ask)</);
+    assert.doesNotMatch(html, /<button[^>]*runtime-task-confirm/);
+  }
+  // The classic card keeps its own X and buttons.
+  const classic = render({ options: undefined });
+  assert.match(classic, /aria-label="Close"/);
+  assert.match(classic, />Cancel</);
+});
+
+test("a send's details are App, Permissions, Working folder and the note (WP-80b, Decided 4)", () => {
+  const html = renderFaced({
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Please tighten the release notes.",
+  });
+  assert.match(html, />App</);
+  assert.match(html, />Permissions</);
+  assert.match(html, />Working folder</);
+  assert.match(html, /This sends your message to Claude Code/);
+  assert.doesNotMatch(html, /Please tighten the release notes/);
+  assert.doesNotMatch(html, /Requested with/);
+  assert.doesNotMatch(html, /runtime-task-message/);
+});
+
+test("with no face above it, a send's card shows the message itself", () => {
+  const html = render({
+    operation: "send_message",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Please tighten the release notes.",
+  });
+  assert.match(html, /data-testid="runtime-task-message"/);
+  assert.match(html, /Please tighten the release notes\./);
+  assert.match(html, /aria-label="Close"/);
+});
+
+test("the faint line says a lasting grant whenever Run sends one", () => {
+  const proposal = {
+    ...draft,
+    proposalId: "remembered",
+    options: undefined,
+    canRememberPrivateAsk: true,
+  };
+  const api = (rememberAccess) => ({
+    runtimeFamily: "claude_code",
+    workingFolder: "/synthetic/picked",
+    permissionMode: "normal",
+    useClaudeApi: true,
+    rememberAccess,
+  });
+  for (const rememberAccess of [true, false]) {
+    const chosen = api(rememberAccess);
+    const sent = runtimeTaskProposalDefaultResponse(
+      proposal,
+      "/default",
+      true,
+      chosen,
+    );
+    const line = runtimeTaskProposalDefaultsLine(proposal, "/default", chosen);
+    assert.equal(sent.rememberAccess, rememberAccess);
+    assert.equal(line.includes("Claude API, remembered"), rememberAccess);
+    assert.equal(line.startsWith("Claude API"), true);
+    assert.equal(line.endsWith("picked"), true);
+  }
+});
+
+test("a new task's details under a face say nothing the face says: pickers and the note", () => {
+  const html = renderFaced({});
+  assert.doesNotMatch(html, />Run task</);
+  assert.doesNotMatch(html, /Nothing starts until you confirm/);
+  assert.doesNotMatch(html, /Requested with/);
+  assert.doesNotMatch(html, new RegExp(`>${draft.summary}<`));
+  assert.match(html, />Working folder</);
+  assert.match(html, /Nothing else starts\./);
+  // The unfaced card keeps all of it.
+  const classic = render({ options: undefined });
+  assert.match(classic, />Run task</);
+  assert.match(classic, /Nothing starts until you confirm/);
+  assert.match(classic, /Requested with/);
+});
+
+test("a continue's words are drawn wherever a send's are, and only when the host gave them (WP-89)", () => {
+  const continued = {
+    operation: "continue_session",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Pick up where the install guide left off.",
+  };
+  // The classic card shows them whole, as a send's.
+  const classic = render(continued);
+  assert.match(classic, /data-testid="runtime-task-message"/);
+  assert.match(classic, /Pick up where the install guide left off\./);
+  // Under a face the face shows them; the details do not repeat them.
+  const faced = renderFaced(continued);
+  assert.doesNotMatch(faced, /Pick up where the install guide left off/);
+  assert.doesNotMatch(faced, /runtime-task-message/);
+  // An older host gave none: nothing is made up in their place.
+  const old = render({ ...continued, message: undefined });
+  assert.doesNotMatch(old, /runtime-task-message/);
+  assert.doesNotMatch(old, /First line:/);
+  assert.match(old, new RegExp(`>${draft.summary}<`));
+});
+
+test("under a face the details name the session whole, as their first fact", () => {
+  const name = "Check keyboard access across the settings pages";
+  for (const operation of ["send_message", "continue_session"]) {
+    const faced = renderFaced({
+      operation,
+      sourceId: "source",
+      sessionId: "session",
+      targetLabel: `${name.slice(0, 20)}\u201d${name.slice(20)}`,
+      targetWorkingFolder: "/exact",
+      message: "Pick up where the install guide left off.",
+    });
+    const shown = `${name.slice(0, 20)}\u2019${name.slice(20)}`;
+    assert.match(
+      faced,
+      new RegExp(
+        `^[^]*?<span>Session</span><span class="break-words text-ink" data-testid="runtime-task-session-name">${shown}</span>`,
+      ),
+    );
+    // It comes before every other fact.
+    assert.ok(faced.indexOf("Session</span>") < faced.indexOf("App</span>"));
+  }
+  // A new task has no session to name.
+  assert.doesNotMatch(renderFaced({}), /runtime-task-session-name/);
+});
+
+test("under a face a new task's note says what happens, as an existing session's does", () => {
+  assert.match(
+    renderFaced({}),
+    /When it’s done, Luca adds one short summary to the conversation it was asked in\. Nothing else starts\./,
+  );
+  assert.doesNotMatch(renderFaced({}), /Confirming authorizes/);
+  // The classic card keeps its sentence.
+  assert.match(
+    render({ options: undefined }),
+    /Confirming authorizes this exact task/,
   );
 });

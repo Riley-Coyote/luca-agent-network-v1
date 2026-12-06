@@ -4,6 +4,7 @@ import type { ThreadActivityItem } from "@/features/channels/useUnreadChannels";
 import type { FeedItemState } from "@/features/home/useFeedItemState";
 import type { FeedItem } from "@/shared/api/types";
 import type { SettingsSection } from "@/features/settings/ui/SettingsPanels";
+import { ShellFrameDrawn } from "@/shared/features/shellFrameDrawn";
 
 const EMPTY_SET = new Set<string>();
 
@@ -94,14 +95,20 @@ const AppShellContext = React.createContext<AppShellContextValue>({
 
 export function AppShellProvider({
   children,
+  framed = false,
   value,
 }: {
   children: React.ReactNode;
+  /** Whether the shell's frame is drawn, as the shell decided it: shared
+   *  without a subscription of its own (`ShellFrameDrawn`). */
+  framed?: boolean;
   value: AppShellContextValue;
 }) {
   return (
     <AppShellContext.Provider value={value}>
-      {children}
+      <ShellFrameDrawn.Provider value={framed}>
+        {children}
+      </ShellFrameDrawn.Provider>
     </AppShellContext.Provider>
   );
 }

@@ -153,6 +153,27 @@ export function needsYouWords(
   });
 }
 
+/**
+ * An own task's words in a room's stack, where the ask it waits on is drawn
+ * above it: the ask is the signal, so the work row never repeats its mark
+ * (WP-80b round 2). "Waiting for your OK" or "Waiting for your answer", in
+ * the calm ink, with no dot; its place in the order does not change. Other
+ * words, and every other place (the rail keeps its own), are untouched.
+ */
+export function ownWordsUnderAsk(
+  said: FollowedWords | null,
+  kind: NeedsYouKind | null,
+): FollowedWords | null {
+  if (said?.stage !== "needs_you") return said;
+  if (kind !== "permission" && kind !== "question") return said;
+  return words(
+    "needs_you",
+    kind === "permission" ? "Waiting for your OK" : "Waiting for your answer",
+    "calm",
+    { needsYouKind: kind, short: said.short },
+  );
+}
+
 /** A session at work. */
 export function workingWords(): FollowedWords {
   return words("working", "Working", "calm", { alive: true });
@@ -208,7 +229,12 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
     case "finished":
       return finishedWords(progress.at, now);
     case "interrupted":
-      return words("interrupted", "Stopped", "unsure", {
+      // The session stopped in its own app: said where, as an ask is
+      // (WP-80b round 2), so it never reads as a stop made here.
+      return words("interrupted", `Stopped in ${app}`, "unsure", {
+        short: "Stopped",
+        shortTag: "Stopped",
+        where: ` in ${app}`,
         endedAt: endedAtOf(progress.at),
       });
     case "failed":
@@ -225,7 +251,9 @@ function stepWords(task: FollowedTask, now: Date): FollowedWords | null {
  *  a day with no news, or a session file that shrank or was replaced. */
 const FOLLOW_ENDED_WORDS: Readonly<Record<string, string>> = {
   stopped_after_a_day: "no news for a day",
-  lost_track: "can't follow it",
+  // Followed for a while, then lost: not the calm "can't follow it" of a
+  // session that could never be followed (WP-80b round 2).
+  lost_track: "lost track of it",
 };
 
 /** An ending: once said, the follow has nothing more to wait for. */
@@ -334,7 +362,8 @@ export function runtimeTaskWords(
     case "succeeded":
       return finishedWords(Date.parse(task.completedAt ?? task.updatedAt), now);
     case "stopped":
-      return words("stopped", "Stopped", "unsure", { endedAt: ended });
+      // A stop the person made here is at rest, not a ring (WP-80b).
+      return words("stopped", "Stopped", "calm", { endedAt: ended });
     case "interrupted":
       return words("interrupted", "Stopped when the app closed", "unsure", {
         short: "Stopped",
@@ -401,14 +430,15 @@ export function needsYouCount(count: number): string {
 }
 
 /**
- * What wants a look: a send or a session that went wrong, or a send not
- * known to have arrived. One definition, read by the stack's order and by
- * the rail, which keeps such a message until it is dismissed.
+ * What wants a look: every tag with a ring or a filled dot (WP-80b, Decided
+ * 7). An ending nobody here chose or can vouch for: an error, a message not
+ * delivered or not known to have arrived, a followed session that stopped,
+ * no news for a day, can't follow it, a run cut off when the app closed. One
+ * definition, read by the stack's order, the rail (which keeps such a row,
+ * with its word, until it is dismissed or its day is over) and the notices.
  */
-export function wantsALook(
-  words: Pick<FollowedWords, "stage" | "tone">,
-): boolean {
-  return words.tone === "failed" || words.stage === "not_confirmed";
+export function wantsALook(words: Pick<FollowedWords, "tone">): boolean {
+  return words.tone === "failed" || words.tone === "unsure";
 }
 
 /** The order a stack sorts its rows in, lower first: what needs the person,

@@ -288,3 +288,28 @@ test("a project already so named stays the one note under the answers", () => {
     [...at].sort((a, b) => a - b),
   );
 });
+
+test("with the frame drawn, the declining answer comes first, as on every framed ask", () => {
+  const buttons = (html) =>
+    [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(
+      (match) => match[1],
+    );
+  assert.deepEqual(buttons(drawCard({ framed: true })), ["Not now", "Create"]);
+  assert.deepEqual(
+    buttons(drawCard({ framed: true, leaving: true, stopped: true })),
+    ["Leave it", "Try again"],
+  );
+  // Without the frame, the old order stays.
+  assert.deepEqual(buttons(drawCard()), ["Create", "Not now"]);
+  // In a room's stack it answers on the right, its go-ahead filled.
+  const stacked = drawCard({ framed: true, inStack: true });
+  assert.match(stacked, /<li[^>]*data-answers-right=""/);
+  assert.match(
+    stacked,
+    /data-ask-main=""[^>]*data-testid="project-proposal-create"/,
+  );
+  assert.doesNotMatch(
+    drawCard({ framed: true }),
+    /data-answers-right|data-ask-main/,
+  );
+});

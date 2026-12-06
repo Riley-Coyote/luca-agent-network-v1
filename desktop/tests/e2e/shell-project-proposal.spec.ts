@@ -871,6 +871,48 @@ async function stoppedOrder(row: Locator) {
   return shape;
 }
 
+/** The same card in a room's stack (WP-80b R2): read top to bottom as
+ *  everywhere (`stoppedOrder`), its sentence whole with the answers under
+ *  it; Leave it then Try again at the row's right edge, Try again filled
+ *  with the room's main fill (the ink token, as the permission's Allow once
+ *  there), Leave it not. */
+async function stoppedOrderInRoom(row: Locator) {
+  const order = await stoppedOrder(row);
+  const shape = await row.evaluate((li) => {
+    const box = (selector: string) => {
+      const found = li.querySelector(selector)?.getBoundingClientRect();
+      return found ? { left: found.left, right: found.right } : null;
+    };
+    const fill = (selector: string) => {
+      const found = li.querySelector(selector);
+      return found ? getComputedStyle(found).backgroundColor : null;
+    };
+    // The room's main fill, read from the token it is drawn with.
+    const probe = document.createElement("span");
+    probe.style.background = "hsl(var(--mn-ink))";
+    li.appendChild(probe);
+    const mainFill = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      leave: box('[data-testid="project-proposal-not-now"]'),
+      leaveFill: fill('[data-testid="project-proposal-not-now"]'),
+      mainFill,
+      tryAgain: box('[data-testid="project-proposal-create"]'),
+      tryAgainFill: fill('[data-testid="project-proposal-create"]'),
+      what: box(".luca-place-row-what"),
+    };
+  });
+  const { leave, tryAgain, what } = shape;
+  if (!leave || !tryAgain || !what)
+    throw new Error(`a box is missing: ${JSON.stringify(shape)}`);
+  expect(leave.right).toBeLessThanOrEqual(tryAgain.left);
+  expect(Math.abs(tryAgain.right - what.right)).toBeLessThanOrEqual(1);
+  expect(shape.mainFill).toMatch(/^rgb\(/);
+  expect(shape.tryAgainFill).toBe(shape.mainFill);
+  expect(shape.leaveFill).not.toBe(shape.mainFill);
+  return { ...order, ...shape };
+}
+
 test("(iii) a Create that stopped part-way: one sentence, Try again or Leave it", async ({
   page,
 }) => {
@@ -901,8 +943,21 @@ test("(iii) a Create that stopped part-way: one sentence, Try again or Leave it"
   await expect(card(page).getByTestId("project-proposal-not-now")).toHaveText(
     "Leave it",
   );
-  measure("partly_order_chat", await stoppedOrder(card(page)));
+  // In the room's stack (WP-80b R2), at 1440 and at 800.
+  measure("partly_order_chat", await stoppedOrderInRoom(card(page)));
   await shotInPlace(page, "12-partly-made-dark");
+  await page.setViewportSize({ height: 900, width: 800 });
+  await waitForAnimations(page);
+  measure("partly_order_chat_800", await stoppedOrderInRoom(card(page)));
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({
+    animations: "disabled",
+    caret: "hide",
+    path: `${SHOTS}/12-partly-made-800-dark.png`,
+  });
+  keep(`${SHOTS}/12-partly-made-800-dark.png`, "12-partly-made-800-dark");
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await waitForAnimations(page);
 
   await card(page).getByTestId("project-proposal-not-now").click();
   const settled = page.getByTestId("project-proposal-settled");

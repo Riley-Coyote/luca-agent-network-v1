@@ -63,7 +63,7 @@ it("keeps routine outcomes and acknowledged native handoffs quiet", () => {
   );
 });
 
-it("a followed session that hit an error wants a look; one that stopped does not", () => {
+it("a followed session that hit an error or stopped wants a look (WP-80b)", () => {
   const followed = (step) =>
     issue({
       state: "awaiting_native",
@@ -72,8 +72,11 @@ it("a followed session that hit an error wants a look; one that stopped does not
       error: null,
       nativeProgress: { step, at: since + 1 },
     });
+  // The ring means "wants a look" (WP-80b, Decided 7): a followed session
+  // that stopped is one, as an error is.
   assert.equal(taskNeedsAttention(followed("failed")), true);
-  for (const step of ["interrupted", "finished", "working", "needs_you"])
+  assert.equal(taskNeedsAttention(followed("interrupted")), true);
+  for (const step of ["finished", "working", "needs_you"])
     assert.equal(taskNeedsAttention(followed(step)), false, step);
   // A new error after one was dismissed is a new issue.
   assert.notEqual(

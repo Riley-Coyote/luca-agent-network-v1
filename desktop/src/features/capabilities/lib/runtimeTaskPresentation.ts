@@ -12,6 +12,16 @@ export function isExistingRuntimeTask(
   return operation === "continue_session" || operation === "send_message";
 }
 
+/** An ask that puts words into a session the person already has (a send, or
+ *  a saved session continued): its card shows the whole text it sends
+ *  (WP-89). Not the same as a hand-off row: a continue is still Polyphonic's
+ *  own run. */
+export function putsWordsIntoSession(
+  operation: RuntimeTaskOperation | null | undefined,
+): boolean {
+  return operation === "send_message" || operation === "continue_session";
+}
+
 /** A folder or a display label alone never identifies a native session. */
 export function hasExactRuntimeTaskTarget(target: {
   sourceId?: string | null;

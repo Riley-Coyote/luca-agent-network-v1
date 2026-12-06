@@ -438,7 +438,7 @@ test("needs you: every kind, answered in place, counted", async ({ page }) => {
   ).toEqual(["Preview", "Beta", "Send", "Skip"]);
   expect(
     kinds.find((each) => each.kind === "proposal")?.answers.map((a) => a.label),
-  ).toEqual(["Run", "Not now"]);
+  ).toEqual(["Not now", "Run"]);
   expect(kinds.find((each) => each.kind === "proposal")?.extra).toContain(
     "Claude Code · ask when needed",
   );

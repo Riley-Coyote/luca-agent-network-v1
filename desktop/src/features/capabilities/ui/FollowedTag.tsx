@@ -1,6 +1,6 @@
 import "./followedTag.css";
 
-import type { FollowedWords } from "../lib/followedWords";
+import { type FollowedWords, wantsALook } from "../lib/followedWords";
 
 /**
  * A session's state as the small tag after its name: the one drawing every
@@ -60,6 +60,11 @@ export function FollowedTag({
           <span className="luca-followed-tag__time">{after}</span>
         ) : null}
       </span>
+      {/* What the ring (or the filled dot) says, said to a screen reader
+          too: the mark alone is silent (WP-80b round 2). */}
+      {wantsALook(words) ? (
+        <span className="sr-only">, needs a look</span>
+      ) : null}
     </span>
   );
 }

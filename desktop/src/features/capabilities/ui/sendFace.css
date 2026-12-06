@@ -1,0 +1,327 @@
+/* A send's face (WP-80b, Decided 1 and 2; ProposalAsk in
+ * RuntimeTaskProposalConfirmation.tsx): under who asks, 8 below it, the
+ * message itself, drawn as the conversation draws a quote (QuotedParent.tsx:
+ * a 2px bar at its left, 8 to the words, no box) but in full ink at the
+ * regular weight, 14 on a 20 line, cut at three lines; then "Show all · N
+ * lines" in the details line's quiet link; then the faint details line.
+ * Wherever the face draws: the stack, Needs you, a mind's Notebook. */
+/* The ask row's own gap between who asks and this line is 10
+ * (shell-activity.css): 2 back brings the quote 8 under who asks. */
+.luca-ask-extra:has(> .luca-send-face) {
+  display: block;
+  margin-top: -2px;
+  width: 100%;
+}
+
+.luca-send-face {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+
+.luca-send-quote-block {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  min-width: 0;
+  width: 100%;
+}
+
+.luca-send-quote {
+  background:
+    linear-gradient(
+      hsl(var(--muted-foreground) / 0.25),
+      hsl(var(--muted-foreground) / 0.25)
+    )
+    left top / 2px 100% no-repeat;
+  min-width: 0;
+  padding-left: 10px;
+  width: 100%;
+}
+
+.luca-send-quote__text {
+  color: hsl(var(--mn-ink, var(--foreground)));
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.25rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.luca-send-quote__text[data-cut] {
+  -webkit-box-orient: vertical;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.luca-send-quote__first {
+  color: hsl(var(--mn-ink-muted, var(--muted-foreground)));
+}
+
+.luca-send-face__details {
+  align-items: baseline;
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* "{who} asks to send this to “{session}”" (or "to continue … with this"):
+ * one line, the line's quiet ink around a name in full ink at the regular
+ * weight. What gives way, and in what order, is below. */
+.luca-place-row-summary:has(> .luca-send-to) {
+  display: block;
+  max-width: none;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.luca-send-to {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  white-space: pre;
+}
+
+/* What gives way, in order (WP-80b round 3): the name, down to its first
+ * eight characters and one ellipsis; then the words after its closing quote,
+ * which go whole, so the line never shows two ellipses. The words before it
+ * and both quotes never give way. Flex shares a shortfall by shrink factor
+ * times width, so the name's factor is large enough that the words after it
+ * give up less than a layout unit until the name is at its floor. */
+.luca-send-to__lead,
+.luca-send-to__quote {
+  flex: none;
+}
+
+/* The name's cell is sized by two invisible copies drawn in it: the whole
+ * name, which may break anywhere (`data-name`: at its widest the whole name,
+ * at its narrowest one character), and the floor, its first eight characters
+ * and an ellipsis (`data-floor`, set only when at least four characters
+ * would go). So the cell shrinks no narrower than the floor and grows no
+ * wider than the name; the name shown fills it, on one line, cut with an
+ * ellipsis. */
+.luca-send-to__name {
+  display: inline-grid;
+  flex: 0 1000000 auto;
+}
+
+.luca-send-to__name > *,
+.luca-send-to__name::before,
+.luca-send-to__name::after {
+  grid-area: 1 / 1;
+}
+
+.luca-send-to__name::before,
+.luca-send-to__name::after {
+  block-size: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+
+.luca-send-to__name::before {
+  content: attr(data-name);
+  white-space: normal;
+  word-break: break-all;
+}
+
+/* A pixel over: the ellipsis is fitted in whole layout units, and without
+ * it the floor's eighth character would go too. */
+.luca-send-to__name::after {
+  content: attr(data-floor);
+  padding-inline-end: 1px;
+  white-space: pre;
+}
+
+.luca-send-to__name[data-quoted] {
+  color: hsl(var(--mn-ink, var(--foreground)));
+  font-weight: 400;
+}
+
+.luca-send-to__shown {
+  contain: inline-size;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The words after the quote show whole or not at all: when they no longer
+ * fit beside the empty first item they wrap onto a second line, which is
+ * clipped. */
+.luca-send-to__rest {
+  block-size: 1lh;
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.luca-send-to__rest::before {
+  block-size: 1lh;
+  content: "";
+}
+
+/* In a room's stack a proposal answers as the permission ask does there
+ * (WP-80b round 2; temporary-surfaces.css, "One-time approval is visually
+ * primary"): its answers on the right of its details line, 8 apart, the
+ * other answer first and quiet, the main one last and filled. A send's
+ * quote spans the row above them. Below 600 the answers take the row under
+ * the details line, still on the right, as the permission's do. */
+:root[data-luca-frame] .luca-room-stack [data-answers-right] .luca-ask-row {
+  column-gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-ask-row
+  > .luca-place-row-what {
+  grid-column: 1 / -1;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-ask-row
+  > .luca-ask-extra {
+  align-self: center;
+  grid-column: 1;
+  grid-row: 2;
+  /* Centred on the answers' row: the line's own -4 under its title is the
+   * row's gap here. */
+  margin-top: 0;
+  /* Its own width stays fit to its words, but never past its column: the
+   * defaults cut before they reach the answers. */
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* A send: its quote and its details line take their own rows. */
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-ask-row
+  > .luca-ask-extra:has(> .luca-send-face),
+:root[data-luca-frame] .luca-room-stack [data-answers-right] .luca-send-face {
+  display: contents;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-send-quote-block {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin-top: -2px;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-send-face__details {
+  align-self: center;
+  grid-column: 1;
+  grid-row: 3;
+  margin-top: -4px;
+  overflow: hidden;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right]
+  .luca-ask-row
+  > .luca-ask-answers {
+  align-self: center;
+  gap: 8px;
+  grid-column: 2;
+  grid-row: 2;
+  justify-content: flex-end;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right][data-send-face]
+  .luca-ask-row
+  > .luca-ask-answers {
+  grid-row: 3;
+  margin-top: -4px;
+}
+
+/* A sentence that says what happened (a stopped Create) is read whole: it
+ * takes the full row, and its answers sit under it on the right. */
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right][data-answers-under]
+  .luca-ask-row
+  > .luca-ask-extra {
+  grid-column: 1 / -1;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right][data-answers-under]
+  .luca-ask-row
+  > .luca-ask-answers {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+/* The main answer drawn as the permission's "Allow once" there: solid ink,
+ * the surface's colour for its word, lighter under the pointer. */
+:root[data-luca-frame] .luca-room-stack .luca-quiet-button[data-ask-main] {
+  background: hsl(var(--mn-ink));
+  color: hsl(var(--mn-surface));
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  .luca-quiet-button[data-ask-main]:hover:not(:disabled) {
+  background: hsl(var(--mn-ink));
+  opacity: 0.86;
+}
+
+@media (max-width: 600px) {
+  :root[data-luca-frame] .luca-room-stack [data-answers-right] .luca-ask-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-luca-frame]
+    .luca-room-stack
+    [data-answers-right]
+    .luca-ask-row
+    > .luca-ask-answers {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  :root[data-luca-frame]
+    .luca-room-stack
+    [data-answers-right][data-send-face]
+    .luca-ask-row
+    > .luca-ask-answers {
+    grid-row: 4;
+    margin-top: 0;
+  }
+}
+
+/* On a page's plate that line uses the item's whole width: only the title's
+ * row leaves room for the time (its 84px column and the 12px gap). */
+.luca-place-plate > .luca-ask
+  > .luca-ask-row[data-faced][data-noted]:has(.luca-send-to)
+  > .luca-place-row-what {
+  grid-column: 2 / -1;
+}
+
+.luca-place-plate
+  > .luca-ask
+  > .luca-ask-row[data-faced][data-noted]:has(.luca-send-to)
+  > .luca-place-row-what
+  > .luca-place-row-title {
+  padding-inline-end: 96px;
+}

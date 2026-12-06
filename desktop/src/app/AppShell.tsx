@@ -1106,6 +1106,7 @@ export function AppShell() {
     <PreventSleepProvider>
       <ChannelNavigationProvider channels={channels}>
         <AppShellProvider
+          framed={shellFrame}
           value={{
             markAllChannelsRead,
             markChannelRead,

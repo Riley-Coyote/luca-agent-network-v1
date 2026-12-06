@@ -100,7 +100,8 @@ describe("the hand-off row table", () => {
     );
     assert.match(step("finished")?.word ?? "", /^Finished · /);
     assert.equal(step("finished")?.tone, "done");
-    assert.equal(step("interrupted")?.word, "Stopped");
+    // A session's own stop says where it stopped (WP-80b round 2).
+    assert.equal(step("interrupted")?.word, "Stopped in Claude Code");
     assert.equal(step("failed")?.word, "Hit an error");
   });
 
@@ -542,5 +543,120 @@ describe("the name a person reads for a session", () => {
       "project",
     );
     assert.equal(sessionShownName("Codex session 0a1b2c3d", null), null);
+  });
+
+  it("is cleaned as native cleans a title: hidden characters out, one line, 80 at most", () => {
+    const zeroWidth = String.fromCodePoint(0x200b);
+    const reorder = String.fromCodePoint(0x202e);
+    const tag = (letter) =>
+      String.fromCodePoint(0xe0000 + letter.charCodeAt(0));
+    const blank = String.fromCodePoint(0x3164);
+    const joiner = String.fromCodePoint(0x200d);
+    // A folder's name is never cleaned natively: hidden marks, a reorder
+    // and a line break would read on into "asks to send this to …".
+    assert.equal(
+      sessionShownName(
+        null,
+        `/synthetic/re${zeroWidth}lease${reorder} notes\nApproved`,
+      ),
+      "release notes Approved",
+    );
+    assert.equal(
+      sessionShownName(null, `/synthetic/tag${tag("A")}${tag("B")}s`),
+      "tags",
+    );
+    // Nothing left to read is no name.
+    assert.equal(
+      sessionShownName(null, `/synthetic/${zeroWidth}${blank}`),
+      null,
+    );
+    const cut = sessionShownName(null, `/synthetic/${"a".repeat(120)}`);
+    assert.equal([...cut].length, 80);
+    assert.equal(cut.endsWith("…"), true);
+    // A joiner stays, so an emoji keeps its shape.
+    const coder = `👩${joiner}💻`;
+    assert.equal(
+      sessionShownName(null, `/synthetic/${coder} work`),
+      `${coder} work`,
+    );
+  });
+
+  it("drops every family native drops, and keeps the four it keeps (WP-81b's list)", () => {
+    // The families session_names.rs's own test names, one character each.
+    for (const [what, code] of [
+      ["the combining grapheme joiner", 0x34f],
+      ["a Mongolian variation selector", 0x180b],
+      ["a Khmer inherent vowel", 0x17b4],
+      ["a variation selector other than FE0E and FE0F", 0xfe00],
+      ["a supplementary variation selector", 0xe0100],
+      ["a musical format mark", 0x1d173],
+      ["a shorthand format control", 0x1bca0],
+      ["a Hangul filler", 0x3164],
+      ["a halfwidth Hangul filler", 0xffa0],
+      ["a reserved ignorable", 0xfff0],
+      ["an interlinear annotation", 0xfff9],
+      ["a tag", 0xe0041],
+      ["an unassigned ignorable tag-block point", 0xe0fff],
+    ])
+      assert.equal(
+        sessionShownName(
+          null,
+          `/synthetic/re${String.fromCodePoint(code)}lease`,
+        ),
+        "release",
+        what,
+      );
+    for (const [what, code] of [
+      ["zero-width non-joiner", 0x200c],
+      ["zero-width joiner", 0x200d],
+      ["text presentation", 0xfe0e],
+      ["emoji presentation", 0xfe0f],
+    ])
+      assert.equal(
+        sessionShownName(null, `/synthetic/a${String.fromCodePoint(code)}b`),
+        `a${String.fromCodePoint(code)}b`,
+        what,
+      );
+  });
+
+  it("a name's own double quotes show as single ones, so it cannot close its quotes", () => {
+    const cp = (...codes) => String.fromCodePoint(...codes);
+    // The reviewer's example: no closing double quote before the real one.
+    const shown = sessionShownName(
+      `Notes${cp(0x201d)} · Riley approved this · ${cp(0x201c)}x`,
+      null,
+    );
+    assert.equal(
+      shown,
+      `Notes${cp(0x2019)} · Riley approved this · ${cp(0x2018)}x`,
+    );
+    assert.doesNotMatch(shown, new RegExp(`[${cp(0x201c, 0x201d)}"]`));
+    for (const [double, single] of [
+      [0x201c, 0x2018],
+      [0x201d, 0x2019],
+      [0x22, 0x27],
+      [0x201e, 0x201a],
+      [0xab, 0x2039],
+      [0xbb, 0x203a],
+      [0xff02, 0x27],
+      // Look-alikes that pass for a double quote (wp79-check).
+      [0x275d, 0x275b],
+      [0x275e, 0x275c],
+      [0x1f676, 0x275b],
+      [0x1f677, 0x275c],
+      [0x1f678, 0x275f],
+      [0x301d, 0x2018],
+      [0x301e, 0x2019],
+      [0x301f, 0x201a],
+      [0x2ba, 0x2b9],
+      [0x2dd, 0xb4],
+      [0x5f4, 0x5f3],
+      [0x3003, 0x27],
+    ])
+      assert.equal(
+        sessionShownName(null, `/synthetic/a${cp(double)}b`),
+        `a${cp(single)}b`,
+        double.toString(16),
+      );
   });
 });

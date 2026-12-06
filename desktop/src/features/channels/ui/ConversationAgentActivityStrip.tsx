@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { WorkPlan } from "@/shared/ui/WorkPlan";
 import { ChevronDown, ChevronUp, RotateCcw, Square, X } from "lucide-react";
@@ -35,9 +36,13 @@ import {
 } from "@/features/capabilities/ui/RuntimeTaskHandoffRows";
 import {
   followedAppName,
+  followedRank,
   runtimeTaskWords,
   taskNeedsYou,
+  workingWords,
 } from "@/features/capabilities/lib/followedWords";
+import type { HandoffRow } from "@/features/capabilities/lib/runtimeTaskHandoff";
+import { followedNeeds } from "@/features/notifications/lib/followedNotifications";
 import {
   RuntimeTaskElapsed,
   RuntimeTaskOwnLine,
@@ -71,6 +76,7 @@ import {
   nextActivityWaitChangeMs,
   reconcileActivityShelfSlots,
 } from "./conversationAgentActivityShelf";
+import { RoomStackNeedsSlot } from "./roomStackNeedsSlot";
 import { useResidentStopControl } from "./useResidentStopControl";
 import "./conversationAgentActivityShelf.css";
 
@@ -668,6 +674,7 @@ function ConversationAgentActivityStripBody({
   );
   const handoffNames = useHandoffAccessibleNames(handoffRows);
   const openCards = useOpenCards();
+  const needsSlot = React.useContext(RoomStackNeedsSlot);
   const visibleRuntimeTasks = runtimeTasks.filter(
     (task) =>
       (!quietRuntimeTasks ||
@@ -898,6 +905,36 @@ function ConversationAgentActivityStripBody({
     visibleRuntimeTasks.length > 0 ||
     handoffRows.length > 0 ||
     permissionActive;
+  // The followed sessions that need the person, by the one set's own
+  // function (`followedNeeds`); then what wants a look; then the rest, in
+  // the rows' own order (visibleHandoffRows, by `followedRank`).
+  const needing = new Set(
+    followedNeeds(runtimeTasks).map((need) => need.taskId),
+  );
+  const needsRows = handoffRows.filter((row) => needing.has(row.taskId));
+  const lookRows = handoffRows.filter(
+    (row) => !needing.has(row.taskId) && followedRank(row) <= 1,
+  );
+  const restRows = handoffRows.filter(
+    (row) => !needing.has(row.taskId) && followedRank(row) > 1,
+  );
+  const ownTask = visibleRuntimeTasks[0];
+  const ownRank = ownTask
+    ? followedRank(
+        runtimeTaskWords(ownTask, {
+          needsYou: taskNeedsYou(ownTask, openCards),
+        }) ?? workingWords(),
+      )
+    : null;
+  const handoffLines = (rows: readonly HandoffRow[]) =>
+    rows.map((row) => (
+      <RuntimeTaskHandoffLine
+        key={row.taskId}
+        {...handoffNames.of(row)}
+        onDismiss={dismissHandoff}
+        row={row}
+      />
+    ));
   // With only hand-offs in the panel there is no line of its own to hold.
   const innerEmpty =
     !permissionContent &&
@@ -980,17 +1017,17 @@ function ConversationAgentActivityStripBody({
       }
       data-testid="conversation-activity-shelf"
     >
-      {/* What wants the person leads the stack (WP-80, Decided 2). */}
-      {handoffRows
-        .filter((row) => row.tone === "asks")
-        .map((row) => (
-          <RuntimeTaskHandoffLine
-            key={row.taskId}
-            {...handoffNames.of(row)}
-            onDismiss={dismissHandoff}
-            row={row}
-          />
-        ))}
+      {/* What needs the person is the stack's "Needs you", after the room's
+       * own asks: the same set its folded line counts (WP-80b, Decided 6).
+       * Outside a stack it leads the strip. */}
+      {needsSlot
+        ? createPortal(handoffLines(needsRows), needsSlot)
+        : handoffLines(needsRows)}
+      {/* One order (WP-80b, Decided 8): what wants a look, then working,
+       * Luca's own task first among it (in the line below), then what is on
+       * its way, then the rest. Luca's own task asking for the person leads
+       * even what wants a look. */}
+      {ownRank === 0 ? null : handoffLines(lookRows)}
       <div
         className="luca-activity-shelf__inner"
         hidden={innerEmpty && handoffRows.length > 0}
@@ -1105,16 +1142,8 @@ function ConversationAgentActivityStripBody({
           </div>
         ) : null}
       </div>
-      {handoffRows
-        .filter((row) => row.tone !== "asks")
-        .map((row) => (
-          <RuntimeTaskHandoffLine
-            key={row.taskId}
-            {...handoffNames.of(row)}
-            onDismiss={dismissHandoff}
-            row={row}
-          />
-        ))}
+      {ownRank === 0 ? handoffLines(lookRows) : null}
+      {handoffLines(restRows)}
       {expanded ? (
         <div
           className="luca-work-tray__expanded"

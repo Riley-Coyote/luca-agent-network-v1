@@ -19,8 +19,8 @@ export function taskNoticeScope(owner: string, community: string): string {
 /** Only failures and blocked result returns interrupt the conversation. */
 export function taskNeedsAttention(task: RuntimeTaskProjection): boolean {
   if (task.state === "failed" || task.state === "interrupted") return true;
-  // A followed message whose session hit an error wants a look too (WP-80):
-  // the one rule the stack's order reads.
+  // A followed message that wants a look (a ring or an error, WP-80b) is a
+  // notice too: the one rule the stack's order and the rail read.
   if (runtimeTaskNativeHandoff(task)) {
     const words = followedMessageWords(task);
     return words !== null && wantsALook(words);

@@ -14,15 +14,18 @@ import {
   roomStackTooSmall,
   roomStackWhole,
 } from "./conversationAgentActivityShelf";
+import { InRoomStack, RoomStackNeedsSlot } from "./roomStackNeedsSlot";
 import { useWorkColumns } from "./useWorkColumns";
 import { needsYouCount } from "@/features/capabilities/lib/followedWords";
 import { useAllRuntimeTasks } from "@/features/capabilities/useAllRuntimeTasks";
 import { followedNeeds } from "@/features/notifications/lib/followedNotifications";
 
 /** A form an ask opens under its row: a question's fields, a proposal's
- *  details (PlaceAskRow's panel). A permission's Details is not a form. */
+ *  details (PlaceAskRow's panel). A permission's Details is not a form. A
+ *  send's whole message, opened on its face, counts as one: its answers
+ *  must stay in view under it (WP-80b, Decided 2). */
 const FORM_SELECTOR =
-  '.luca-ask-panel :is(.luca-ask-form, [data-testid="runtime-task-confirmation"])';
+  '.luca-ask-panel :is(.luca-ask-form, [data-testid="runtime-task-confirmation"]), .luca-ask-row [data-send-message-open]';
 
 /** The rows in the stack's body, each one thing to read: an ask, the work
  *  line, a hand-off, a receipt, a notice, an opened run. */
@@ -43,16 +46,19 @@ function workCountIn(body: HTMLElement): number {
   return [...body.querySelectorAll<HTMLElement>(WORK_ITEM)].filter(
     (item) =>
       item.offsetParent !== null &&
-      !item.closest(".luca-room-stack__asks") &&
+      !item.closest(".luca-room-stack__asks, .luca-room-stack__followed") &&
       !item.parentElement?.closest(WORK_ITEM),
   ).length;
 }
 
 /** A panel heading's count: " · 3" when it holds two or more, else nothing.
  *  The figures line up with the words (conversationAgentActivityShelf.css). */
-function HeadingCount({ count }: { count: number }) {
+function HeadingCount({ count, testId }: { count: number; testId?: string }) {
   return count > 1 ? (
-    <span className="luca-room-stack__count"> · {count}</span>
+    <span className="luca-room-stack__count" data-testid={testId}>
+      {" "}
+      · {count}
+    </span>
   ) : null;
 }
 
@@ -173,6 +179,12 @@ export function ConversationRoomStack({
     [resetKey, tasks],
   );
   const needing = askCount + followedHere;
+  // The followed sessions' rows are drawn by the strip into this section.
+  const [followedSlot, setFollowedSlot] = React.useState<HTMLElement | null>(
+    null,
+  );
+  const scrollbarRef = React.useRef<HTMLDivElement>(null);
+  const edgesRef = React.useRef<() => void>(() => undefined);
   useWorkColumns(bodyRef, true);
   const [formOpen, setFormOpen] = React.useState(false);
 
@@ -272,7 +284,26 @@ export function ConversationRoomStack({
       const below = body.scrollTop + body.clientHeight < body.scrollHeight - 1;
       body.toggleAttribute("data-more-above", above);
       body.toggleAttribute("data-more-below", below);
+      // While a form is open and the stack is cut, the cut also shows its
+      // scrollbar, so it reads as a scroll edge (WP-80b, Decided 5).
+      const bar = scrollbarRef.current;
+      if (!bar) return;
+      const cut =
+        stack.hasAttribute("data-whole") &&
+        body.offsetParent !== null &&
+        (above || below);
+      bar.hidden = !cut;
+      if (!cut) return;
+      const track = body.clientHeight;
+      const thumb = Math.max(24, (track * track) / body.scrollHeight);
+      const travel = body.scrollHeight - track;
+      bar.style.height = `${thumb}px`;
+      bar.style.top = `${
+        body.offsetTop +
+        (travel > 0 ? (body.scrollTop / travel) * (track - thumb) : 0)
+      }px`;
     };
+    edgesRef.current = edges;
     measure();
     const resize = new ResizeObserver(measure);
     for (const each of [section, stack, parent]) resize.observe(each);
@@ -313,6 +344,13 @@ export function ConversationRoomStack({
       body?.removeEventListener("scroll", edges);
     };
   }, [askCount]);
+
+  // The stack's whole height comes and goes with a form: the bar follows.
+  React.useLayoutEffect(() => {
+    void whole;
+    void folded;
+    edgesRef.current();
+  }, [folded, whole]);
 
   // Opening a form brings it, with its ask, into view inside the stack.
   React.useEffect(() => {
@@ -369,7 +407,7 @@ export function ConversationRoomStack({
 
   return (
     <section
-      aria-label={askCount > 0 ? "Needs you" : "Current work"}
+      aria-label={needing > 0 ? "Needs you" : "Current work"}
       className="luca-measure pointer-events-auto luca-room-stack"
       data-folded={folded ? "" : undefined}
       data-has-asks={askCount > 0 ? "" : undefined}
@@ -405,7 +443,7 @@ export function ConversationRoomStack({
     >
       <div
         className="luca-room-stack__head"
-        data-kind={askCount > 0 ? "asks" : "work"}
+        data-kind={needing > 0 ? "asks" : "work"}
         ref={headRef}
       >
         {folded ? (
@@ -439,9 +477,14 @@ export function ConversationRoomStack({
           </button>
         ) : (
           <>
+            {/* The same set the folded line counts: the room's own asks,
+                then the followed sessions that need you (WP-80b, 6). */}
             <h2 className="type-eyebrow">
-              {askCount > 0 ? "Needs you" : "Current work"}
-              <HeadingCount count={askCount > 0 ? askCount : workCount} />
+              {needing > 0 ? "Needs you" : "Current work"}
+              <HeadingCount
+                count={needing > 0 ? needing : workCount}
+                testId="room-stack-heading-count"
+              />
             </h2>
             {askCount > 0 ? (
               <button
@@ -469,18 +512,36 @@ export function ConversationRoomStack({
         ref={bodyRef}
       >
         {askCount > 0 ? (
-          <ul className="luca-ask-list luca-room-stack__asks">{asks}</ul>
+          <InRoomStack.Provider value>
+            <ul className="luca-ask-list luca-room-stack__asks">{asks}</ul>
+          </InRoomStack.Provider>
         ) : null}
-        {/* Shown only while work rows sit under the asks
+        <div
+          className="luca-room-stack__followed"
+          data-testid="room-stack-followed"
+          ref={setFollowedSlot}
+        />
+        {/* Shown only while work rows sit under what needs you
          * (conversationAgentActivityShelf.css). */}
-        {askCount > 0 ? (
+        {needing > 0 ? (
           <h2 className="type-eyebrow luca-room-stack__subhead">
             Current work
             <HeadingCount count={workCount} />
           </h2>
         ) : null}
-        {children}
+        <InRoomStack.Provider value>
+          <RoomStackNeedsSlot.Provider value={followedSlot}>
+            {children}
+          </RoomStackNeedsSlot.Provider>
+        </InRoomStack.Provider>
       </div>
+      <div
+        aria-hidden
+        className="luca-room-stack__scrollbar"
+        data-testid="room-stack-scrollbar"
+        hidden
+        ref={scrollbarRef}
+      />
     </section>
   );
 }

@@ -35,9 +35,10 @@ export function runtimeTaskRailVisible(
   currentIssue: boolean,
   now = new Date(),
 ): boolean {
-  // A followed message that wants a look (an error, or a send not known to
-  // have arrived) stays, with its short word, until it is dismissed or the
-  // day it ended is over; with no ending time known, until it is dismissed.
+  // A followed message that wants a look (a ring or an error: Stopped, no
+  // news for a day, can't follow it, Not sent, Hit an error) stays, with its
+  // short word, until it is dismissed or the day it ended is over; with no
+  // ending time known, until it is dismissed.
   if (runtimeTaskNativeHandoff(task)) {
     const words = followedMessageWords(task, now);
     if (words && wantsALook(words))
