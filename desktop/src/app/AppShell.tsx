@@ -1062,9 +1062,7 @@ export function AppShell() {
         onSelectDashboard: () => void goDashboard(),
         onSelectAgents: () => void goAgents(),
         onSelectArtifacts: () => void goArtifacts(),
-        onSelectBrain: () => void goBrain(),
         onSelectMnemos: () => void goMnemos(),
-        onSelectPulse: () => void goPulse(),
         // In Settings already: pressing it keeps your place.
         onSelectSettings: settingsOpen ? () => {} : handleOpenSettings,
       }}

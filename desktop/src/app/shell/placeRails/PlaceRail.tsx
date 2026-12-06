@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { Plus } from "lucide-react";
+import { ArrowLeft, Plus } from "lucide-react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 
 import "@/app/shell/shell-rail.css";
@@ -166,6 +166,26 @@ function PlaceRailBody({
         onKeyDown={railKeys}
       >
         {place === "mnemos" ? <MnemosRailMind /> : null}
+        {place === "activity" ? (
+          <section aria-label="Back to Home" className="luca-rail-section">
+            <button
+              className="luca-rail-row"
+              data-rail-focus=""
+              data-sidebar="menu-button"
+              data-testid="activity-back-to-home"
+              onClick={() => {
+                void navigate({ to: "/dashboard" });
+                onPicked?.();
+              }}
+              type="button"
+            >
+              <span aria-hidden className="luca-rail-face">
+                <ArrowLeft />
+              </span>
+              <span className="luca-rail-row-name">Home</span>
+            </button>
+          </section>
+        ) : null}
         {sections.map((section) => (
           <RailSection
             key={section.key}

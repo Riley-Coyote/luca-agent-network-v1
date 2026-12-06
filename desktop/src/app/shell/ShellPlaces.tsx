@@ -1,8 +1,6 @@
 import * as React from "react";
 import {
-  Activity,
   Bot,
-  Brain,
   House,
   Library,
   MessagesSquare,
@@ -11,10 +9,8 @@ import {
 } from "lucide-react";
 
 import {
-  preloadActivitySurface,
   preloadAgentsSurface,
   preloadArtifactsSurface,
-  preloadBrainSurface,
   preloadMnemosSurface,
   preloadSettingsSurface,
 } from "@/app/navigation/preloadPrimarySurfaces";
@@ -67,19 +63,18 @@ type PlaceId =
   | "home"
   | "conversations"
   | "agents"
-  | "activity"
-  | "library"
-  | "brain"
   | "mnemos"
+  | "library"
   | "settings";
 
-/** Which place a view belongs to (SHELL_BUILD.md WP-10, Decided 2): Chats
- *  holds conversations, New conversation, projects and workflows; Brain is
- *  its own place again (WP-38). The Inbox has left the column and belongs to
- *  no place. */
+/** Which place a view belongs to: five primary places (Home, Chats, Agents,
+ *  Mnemos, Library) plus Settings at the foot. Activity (`/pulse`) opens from
+ *  Home and shares its seat; Brain (`/brain`) lives in Settings under "What
+ *  they can read" and shares Settings' seat. */
 export function placeOfView(view: PlacesView): PlaceId | null {
   switch (view) {
     case "dashboard":
+    case "pulse":
       return "home";
     case "home":
     case "channel":
@@ -94,12 +89,9 @@ export function placeOfView(view: PlacesView): PlaceId | null {
       return "library";
     case "agents":
       return "agents";
-    case "brain":
-      return "brain";
     case "mnemos":
       return "mnemos";
-    case "pulse":
-      return "activity";
+    case "brain":
     case "settings":
       return "settings";
     default:
@@ -269,12 +261,10 @@ export type ShellPlacesProps = {
   hasUnread: boolean;
   onSelectAgents: () => void;
   onSelectArtifacts: () => void;
-  onSelectBrain: () => void;
   onSelectConversations: () => void;
   onSelectDashboard?: () => void;
   /** Mnemos, the notebook of a mind, its own place (WP-45). */
   onSelectMnemos?: () => void;
-  onSelectPulse: () => void;
   onSelectSettings: () => void;
   search: {
     channelLabels: Record<string, string>;
@@ -297,11 +287,9 @@ export function ShellPlaces({
   hasUnread,
   onSelectAgents,
   onSelectArtifacts,
-  onSelectBrain,
   onSelectConversations,
   onSelectDashboard,
   onSelectMnemos,
-  onSelectPulse,
   onSelectSettings,
   search,
   selectedView,
@@ -381,33 +369,6 @@ export function ShellPlaces({
         >
           <Bot />
         </PlaceTile>
-        <PlaceTile
-          current={here === "activity"}
-          label="Activity"
-          onClick={onSelectPulse}
-          onPreload={() => void preloadActivitySurface()}
-          testId="open-activity-view"
-        >
-          <Activity />
-        </PlaceTile>
-        <PlaceTile
-          current={here === "library"}
-          label="Library"
-          onClick={onSelectArtifacts}
-          onPreload={() => void preloadArtifactsSurface()}
-          testId="open-artifacts-view"
-        >
-          <Library />
-        </PlaceTile>
-        <PlaceTile
-          current={here === "brain"}
-          label="Brain"
-          onClick={onSelectBrain}
-          onPreload={() => void preloadBrainSurface()}
-          testId="open-brain-setup"
-        >
-          <Brain />
-        </PlaceTile>
         {onSelectMnemos ? (
           <PlaceTile
             current={here === "mnemos"}
@@ -419,6 +380,15 @@ export function ShellPlaces({
             <NotebookText />
           </PlaceTile>
         ) : null}
+        <PlaceTile
+          current={here === "library"}
+          label="Library"
+          onClick={onSelectArtifacts}
+          onPreload={() => void preloadArtifactsSurface()}
+          testId="open-artifacts-view"
+        >
+          <Library />
+        </PlaceTile>
       </div>
       <div className="luca-places-group luca-places-end">
         <PlaceTile

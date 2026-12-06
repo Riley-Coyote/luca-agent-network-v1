@@ -45,29 +45,27 @@ const RAIL_ORDER: NavOrder = {
 };
 
 /**
- * Under the shell's frame the places column is the geography
- * (docs/luca/rail-system/SHELL_SPEC.md, "The places column", as NAVIGATION.md
- * amended it): Search (a dialog, not a page), Chats (home, with New
- * conversation in it), Agents (with Brain in it), Activity, Library, then
- * Settings at the foot. Moving down the column moves the page the same way.
- * The Inbox, out of the column, sits with Activity, where its list goes.
- * A conversation and a project are Chats' own pages, so arriving at one from
- * another place drifts by the column as Agents, Activity and Library do
- * (SHELL_BUILD.md WP-19); within Chats they stay deeper, shallower or still.
+ * Under the shell's frame the places column is the geography: Search (a
+ * dialog, not a page), then five primary places — Home (with Activity /
+ * signed record `/pulse` and Inbox seated with it), Chats (conversations,
+ * New conversation, projects, Needs you), Agents, Mnemos, Library — and
+ * Settings (with Brain `/brain` seated with it) at the foot.
  */
 const PLACES_ORDER: NavOrder = {
   home: 1,
   sections: [
+    ["/dashboard", 0],
+    ["/pulse", 0],
+    ["/inbox", 0],
     ["/channels", 1],
     ["/projects", 1],
     ["/messages/new", 1],
+    ["/needs-you", 1],
     ["/agents", 2],
-    ["/brain", 2],
-    ["/pulse", 3],
-    ["/inbox", 3],
+    ["/mnemos", 3],
     ["/artifacts", 4],
-    ["/mnemos", 4],
     ["/settings", 5],
+    ["/brain", 5],
   ],
 };
 
