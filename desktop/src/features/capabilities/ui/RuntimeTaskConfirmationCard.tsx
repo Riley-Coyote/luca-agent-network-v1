@@ -357,6 +357,20 @@ export function RuntimeTaskConfirmationCard({
                 : "mt-4 grid gap-3 sm:grid-cols-2"
             }
           >
+            {/* Under a face the line may cut the session's name to its
+                floor; here, the first fact, it is whole, so two sessions
+                that begin alike can be told apart (wp79-check). */}
+            {existingSession && faced && targetName ? (
+              <div className="grid min-w-0 gap-1 text-xs text-ink-muted sm:col-span-2">
+                <span>Session</span>
+                <span
+                  className="break-words text-ink"
+                  data-testid="runtime-task-session-name"
+                >
+                  {targetName}
+                </span>
+              </div>
+            ) : null}
             {existingSession ? (
               // Fixed for a session that already exists: said, not offered.
               <div className="grid gap-1 text-xs text-ink-muted">
@@ -516,14 +530,15 @@ export function RuntimeTaskConfirmationCard({
             )
           ) : existingSession || faced ? (
             // Under a face a new task's note says what an existing session's
-            // does: the face's Run is its confirm (WP-80b round 3).
+            // does: the face's Run is its confirm (WP-80b round 3). The summary
+            // goes to the conversation the ask was raised in, a room or a chat.
             draft.residentName.trim() ? (
               <>
-                When it’s done, {asker} adds one short summary to your chat with{" "}
-                {asker}. Nothing else starts.
+                When it’s done, {asker} adds one short summary to the
+                conversation it was asked in. Nothing else starts.
               </>
             ) : (
-              "When it’s done, one short summary is added to this chat. Nothing else starts."
+              "When it’s done, one short summary is added to the conversation it was asked in. Nothing else starts."
             )
           ) : (
             <>

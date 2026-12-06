@@ -171,6 +171,19 @@ const SINGLE_FOR_DOUBLE = new Map<number, string>([
   [0xbb, String.fromCodePoint(0x203a)],
   [0x2033, String.fromCodePoint(0x2032)],
   [0x2036, String.fromCodePoint(0x2035)],
+  // Look-alikes that pass for a double quote at body size (wp79-check).
+  [0x275d, String.fromCodePoint(0x275b)],
+  [0x275e, String.fromCodePoint(0x275c)],
+  [0x1f676, String.fromCodePoint(0x275b)],
+  [0x1f677, String.fromCodePoint(0x275c)],
+  [0x1f678, String.fromCodePoint(0x275f)],
+  [0x301d, String.fromCodePoint(0x2018)],
+  [0x301e, String.fromCodePoint(0x2019)],
+  [0x301f, String.fromCodePoint(0x201a)],
+  [0x2ba, String.fromCodePoint(0x2b9)],
+  [0x2dd, String.fromCodePoint(0xb4)],
+  [0x5f4, String.fromCodePoint(0x5f3)],
+  [0x3003, "'"],
 ]);
 
 const MAX_NAME_CHARS = 80;

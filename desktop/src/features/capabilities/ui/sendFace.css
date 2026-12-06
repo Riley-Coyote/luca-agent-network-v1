@@ -69,10 +69,9 @@
   min-width: 0;
 }
 
-/* "{who} asks to send this to “{session}”": one line, the line's quiet ink
- * around a name in full ink at the regular weight. The name gives way first
- * (its ellipsis inside the quotes), then the words before it; the closing
- * quote and the room after it always show. */
+/* "{who} asks to send this to “{session}”" (or "to continue … with this"):
+ * one line, the line's quiet ink around a name in full ink at the regular
+ * weight. What gives way, and in what order, is below. */
 .luca-place-row-summary:has(> .luca-send-to) {
   display: block;
   max-width: none;
@@ -309,4 +308,20 @@
     grid-row: 4;
     margin-top: 0;
   }
+}
+
+/* On a page's plate that line uses the item's whole width: only the title's
+ * row leaves room for the time (its 84px column and the 12px gap). */
+.luca-place-plate > .luca-ask
+  > .luca-ask-row[data-faced][data-noted]:has(.luca-send-to)
+  > .luca-place-row-what {
+  grid-column: 2 / -1;
+}
+
+.luca-place-plate
+  > .luca-ask
+  > .luca-ask-row[data-faced][data-noted]:has(.luca-send-to)
+  > .luca-place-row-what
+  > .luca-place-row-title {
+  padding-inline-end: 96px;
 }

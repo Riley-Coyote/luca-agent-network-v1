@@ -390,10 +390,35 @@ test("a continue's words are drawn wherever a send's are, and only when the host
   assert.match(old, new RegExp(`>${draft.summary}<`));
 });
 
+test("under a face the details name the session whole, as their first fact", () => {
+  const name = "Check keyboard access across the settings pages";
+  for (const operation of ["send_message", "continue_session"]) {
+    const faced = renderFaced({
+      operation,
+      sourceId: "source",
+      sessionId: "session",
+      targetLabel: `${name.slice(0, 20)}\u201d${name.slice(20)}`,
+      targetWorkingFolder: "/exact",
+      message: "Pick up where the install guide left off.",
+    });
+    const shown = `${name.slice(0, 20)}\u2019${name.slice(20)}`;
+    assert.match(
+      faced,
+      new RegExp(
+        `^[^]*?<span>Session</span><span class="break-words text-ink" data-testid="runtime-task-session-name">${shown}</span>`,
+      ),
+    );
+    // It comes before every other fact.
+    assert.ok(faced.indexOf("Session</span>") < faced.indexOf("App</span>"));
+  }
+  // A new task has no session to name.
+  assert.doesNotMatch(renderFaced({}), /runtime-task-session-name/);
+});
+
 test("under a face a new task's note says what happens, as an existing session's does", () => {
   assert.match(
     renderFaced({}),
-    /When it’s done, Luca adds one short summary to your chat with\s*(<!-- -->)?\s*Luca\. Nothing else starts\./,
+    /When it’s done, Luca adds one short summary to the conversation it was asked in\. Nothing else starts\./,
   );
   assert.doesNotMatch(renderFaced({}), /Confirming authorizes/);
   // The classic card keeps its sentence.

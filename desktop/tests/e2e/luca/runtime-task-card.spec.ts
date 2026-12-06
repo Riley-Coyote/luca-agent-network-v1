@@ -2029,7 +2029,7 @@ test("saved-session continuation offers Continue, not a new task or target overr
   await expect(card).toContainText("Requested with Luca");
   await expect(card).not.toContainText("open anywhere else");
   await expect(card).toContainText(
-    "Luca adds one short summary to your chat with Luca. Nothing else starts.",
+    "Luca adds one short summary to the conversation it was asked in. Nothing else starts.",
   );
   await captureMockState(page, "runtime-task-continue-confirmation.png");
   await card.getByRole("button", { name: "Continue", exact: true }).click();
@@ -2905,6 +2905,11 @@ async function sendLine(row: Locator) {
       nameBox: box(name),
       leadBox: box(lead),
       summaryBox: box(summary),
+      extraBox: box(
+        line
+          .closest(".luca-ask-row")
+          ?.querySelector(":scope > .luca-ask-extra"),
+      ),
     };
   });
 }
@@ -2982,11 +2987,19 @@ for (const light of [false, true])
           expect(line.nameCut).toBe(true);
           expect(line.nameBox.width).toBeLessThanOrEqual(line.floorWidth + 0.5);
         }
-        // Both stages are seen: at 1311 the room's line holds the whole
-        // name and Needs you cuts it but keeps the room; at 800 both cut
-        // it, and on Needs you the room has gone.
-        expect(line.nameCut).toBe(!(where === "room" && width === 1311));
-        if (where === "needs-you") expect(line.restShown).toBe(width === 1311);
+        // At 1311 both lines hold the whole name; at 800 both cut it, and
+        // on Needs you the room after it still shows.
+        expect(line.nameCut).toBe(width === 800);
+        if (where === "needs-you") {
+          expect(line.restShown).toBe(true);
+          // The line uses the item's whole width: only the title's row
+          // leaves room for the time (look, round 3).
+          if (!line.extraBox || !line.summaryBox)
+            throw new Error("no details line");
+          expect(
+            Math.abs(line.summaryBox.right - line.extraBox.right),
+          ).toBeLessThanOrEqual(1);
+        }
         // Each quote sits against the name's edge, the closing one inside
         // the line.
         const [open, close] = line.quoteBoxes;
@@ -3000,6 +3013,32 @@ for (const light of [false, true])
         expect(close.right).toBeLessThanOrEqual(line.summaryBox.right + 0.5);
         expect(line.lineHeight).toBeLessThanOrEqual(line.fontLine + 0.5);
         await shot80b(page, `Q-send-48-name-${where}-${width}-${scheme}`);
+        // Cut on the face, the name is whole in the details: their first
+        // fact, never cut, wrapping if it must (main, on wp79-check).
+        if (where === "room" && width === 800) {
+          const link = target.getByTestId("needs-you-proposal-change");
+          await link.click();
+          const session = page.getByTestId("runtime-task-session-name");
+          await expect(session).toHaveText(NAME_48);
+          const whole = await page
+            .getByTestId("runtime-task-confirmation")
+            .evaluate((card) => {
+              const value = card.querySelector<HTMLElement>(
+                "[data-testid='runtime-task-session-name']",
+              );
+              const fact = value?.parentElement;
+              const facts = fact?.parentElement;
+              return {
+                first: facts?.firstElementChild === fact,
+                label: fact?.firstElementChild?.textContent,
+                cut: value ? value.scrollWidth > value.clientWidth + 0.5 : true,
+              };
+            });
+          expect(whole).toEqual({ first: true, label: "Session", cut: false });
+          await shot80b(page, `Q-send-48-details-800-${scheme}`);
+          await link.click();
+          await expect(session).toHaveCount(0);
+        }
       }
     });
   }
