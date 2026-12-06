@@ -871,6 +871,71 @@ async function stoppedOrder(row: Locator) {
   return shape;
 }
 
+/** The same card in a room's stack (WP-80b R2): the question, who asks and
+ *  what exists top to bottom; the answers right-aligned, never above the
+ *  sentence's top, never over it, Leave it then Try again, Try again filled
+ *  with the room's main fill (the ink token, as the permission's Allow once
+ *  there). */
+async function stoppedOrderInRoom(row: Locator) {
+  const shape = await row.evaluate((li) => {
+    const box = (selector: string) => {
+      const found = li.querySelector(selector)?.getBoundingClientRect();
+      return found
+        ? {
+            bottom: found.bottom,
+            left: found.left,
+            right: found.right,
+            top: found.top,
+          }
+        : null;
+    };
+    const fill = (selector: string) => {
+      const found = li.querySelector(selector);
+      return found ? getComputedStyle(found).backgroundColor : null;
+    };
+    // The room's main fill, read from the token it is drawn with.
+    const probe = document.createElement("span");
+    probe.style.background = "hsl(var(--mn-ink))";
+    li.appendChild(probe);
+    const mainFill = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      leave: box('[data-testid="project-proposal-not-now"]'),
+      leaveFill: fill('[data-testid="project-proposal-not-now"]'),
+      mainFill,
+      problem: box('[data-testid="project-proposal-problem"]'),
+      purpose: box('[data-testid="project-proposal-purpose"]'),
+      joins: box('[data-testid="project-proposal-joins"]'),
+      row: box(".luca-ask-row"),
+      summary: box(".luca-place-row-summary"),
+      title: box(".luca-place-row-title"),
+      tryAgain: box('[data-testid="project-proposal-create"]'),
+      tryAgainFill: fill('[data-testid="project-proposal-create"]'),
+      what: box(".luca-place-row-what"),
+    };
+  });
+  const { leave, problem, summary, title, tryAgain, what } = shape;
+  expect(shape.purpose).toBeNull();
+  expect(shape.joins).toBeNull();
+  if (!title || !summary || !problem || !tryAgain || !leave || !what)
+    throw new Error(`a box is missing: ${JSON.stringify(shape)}`);
+  expect(title.bottom).toBeLessThanOrEqual(summary.top + 0.5);
+  expect(summary.bottom).toBeLessThanOrEqual(problem.top + 0.5);
+  for (const answer of [leave, tryAgain]) {
+    // On the sentence's first row or below, never above it.
+    expect(answer.top).toBeGreaterThanOrEqual(problem.top - 0.5);
+    // Beside the sentence: never over it.
+    if (answer.top < problem.bottom - 0.5)
+      expect(problem.right).toBeLessThanOrEqual(leave.left + 0.5);
+  }
+  expect(leave.right).toBeLessThanOrEqual(tryAgain.left);
+  expect(Math.abs(tryAgain.right - what.right)).toBeLessThanOrEqual(1);
+  expect(shape.mainFill).toMatch(/^rgb\(/);
+  expect(shape.tryAgainFill).toBe(shape.mainFill);
+  expect(shape.leaveFill).not.toBe(shape.mainFill);
+  return shape;
+}
+
 test("(iii) a Create that stopped part-way: one sentence, Try again or Leave it", async ({
   page,
 }) => {
@@ -901,8 +966,21 @@ test("(iii) a Create that stopped part-way: one sentence, Try again or Leave it"
   await expect(card(page).getByTestId("project-proposal-not-now")).toHaveText(
     "Leave it",
   );
-  measure("partly_order_chat", await stoppedOrder(card(page)));
+  // In the room's stack (WP-80b R2), at 1440 and at 800.
+  measure("partly_order_chat", await stoppedOrderInRoom(card(page)));
   await shotInPlace(page, "12-partly-made-dark");
+  await page.setViewportSize({ height: 900, width: 800 });
+  await waitForAnimations(page);
+  measure("partly_order_chat_800", await stoppedOrderInRoom(card(page)));
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({
+    animations: "disabled",
+    caret: "hide",
+    path: `${SHOTS}/12-partly-made-800-dark.png`,
+  });
+  keep(`${SHOTS}/12-partly-made-800-dark.png`, "12-partly-made-800-dark");
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await waitForAnimations(page);
 
   await card(page).getByTestId("project-proposal-not-now").click();
   const settled = page.getByTestId("project-proposal-settled");
