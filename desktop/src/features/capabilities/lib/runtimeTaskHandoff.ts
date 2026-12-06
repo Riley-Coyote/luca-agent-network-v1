@@ -114,23 +114,29 @@ export function sessionShownName(
 }
 
 /** Characters a person can't see but a model reads, or that reorder the
- *  words around them: native's list (session_names.rs `is_hidden_format`).
- *  The zero-width joiner is not in it, so an emoji keeps its shape. */
+ *  words around them: native's list exactly (session_names.rs
+ *  `is_hidden_format`: Default_Ignorable less U+200C, U+200D, U+FE0E and
+ *  U+FE0F, plus U+FFF9..FFFB). The joiners stay, so an emoji keeps its shape. */
 function isHiddenFormat(code: number) {
   return (
     code === 0xad ||
+    code === 0x34f ||
     code === 0x61c ||
-    code === 0x180e ||
+    (code >= 0x115f && code <= 0x1160) ||
+    (code >= 0x17b4 && code <= 0x17b5) ||
+    (code >= 0x180b && code <= 0x180f) ||
     code === 0x200b ||
-    code === 0x200e ||
-    code === 0x200f ||
+    (code >= 0x200e && code <= 0x200f) ||
     (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x2064) ||
-    (code >= 0x2066 && code <= 0x206f) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0d) ||
     code === 0xfeff ||
-    (code >= 0xfff9 && code <= 0xfffb) ||
-    (code >= 0xe0000 && code <= 0xe007f) ||
-    (code >= 0xe0100 && code <= 0xe01ef)
+    code === 0xffa0 ||
+    (code >= 0xfff0 && code <= 0xfffb) ||
+    (code >= 0x1bca0 && code <= 0x1bca3) ||
+    (code >= 0x1d173 && code <= 0x1d17a) ||
+    (code >= 0xe0000 && code <= 0xe0fff)
   );
 }
 
@@ -150,6 +156,23 @@ function isControl(code: number) {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f);
 }
 
+/** Double quotation marks of any kind, each shown as its single
+ *  counterpart (WP-89): the shown name sits inside curly double quotes, so
+ *  a name's own can never close them and go on in the app's voice. Display
+ *  only; the session keeps its own title. */
+const SINGLE_FOR_DOUBLE = new Map<number, string>([
+  [0x22, "'"],
+  [0xff02, "'"],
+  [0x201c, String.fromCodePoint(0x2018)],
+  [0x201d, String.fromCodePoint(0x2019)],
+  [0x201e, String.fromCodePoint(0x201a)],
+  [0x201f, String.fromCodePoint(0x201b)],
+  [0xab, String.fromCodePoint(0x2039)],
+  [0xbb, String.fromCodePoint(0x203a)],
+  [0x2033, String.fromCodePoint(0x2032)],
+  [0x2036, String.fromCodePoint(0x2035)],
+]);
+
 const MAX_NAME_CHARS = 80;
 
 /** A name as native cleans a title (session_names.rs `clean_name`): one
@@ -162,6 +185,7 @@ function cleanShownName(raw: string): string | null {
       const code = char.codePointAt(0) ?? 0;
       return !isControl(code) && !isHiddenFormat(code);
     })
+    .map((char) => SINGLE_FOR_DOUBLE.get(char.codePointAt(0) ?? 0) ?? char)
     .join("")
     .split(" ")
     .filter(Boolean)

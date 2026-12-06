@@ -110,8 +110,8 @@ export type RuntimeTaskProposal = {
   runtimeFamily: "codex" | "claude_code";
   summary: string;
   operation?: RuntimeTaskOperation;
-  /** For `send_message`: the whole text exactly as it will be sent. Absent
-   *  for other operations, and from an older host. */
+  /** For `send_message` and `continue_session`: the whole text exactly as it
+   *  will be sent (WP-89). Absent for a new task, and from an older host. */
   message?: string | null;
   /** Native-owned opaque references, not user-entered provider session UUIDs. */
   sourceId?: string | null;

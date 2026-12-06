@@ -17,6 +17,7 @@ import { SentMessagePreview } from "./SentMessagePreview";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
+  putsWordsIntoSession,
   type RuntimeTaskTarget,
 } from "@/features/capabilities/lib/runtimeTaskPresentation";
 
@@ -36,8 +37,8 @@ export type RuntimeTaskDraft = {
   runtimeFamily: RuntimeTarget;
   summary: string;
   prompt: string;
-  /** For `send_message`: the whole text as it will be sent, when the host
-   *  gives it (`RuntimeTaskProposal.message`). */
+  /** For a send or a continue: the whole text as it will be sent, when the
+   *  host gives it (`RuntimeTaskProposal.message`). */
   message?: string | null;
   workingFolder?: string | null;
   operation?: RuntimeTaskOperation;
@@ -119,6 +120,11 @@ export function RuntimeTaskConfirmationCard({
   // Whoever asked for this card, by name; "them" when no name is in hand.
   const asker = draft.residentName.trim() || "them";
   const isSend = draft.operation === "send_message";
+  // The words this ask puts into the session, drawn whole: always for a send
+  // (its first line when an older host gave none), for a continue when the
+  // host gave them (WP-89), never made up.
+  const showsText =
+    isSend || (putsWordsIntoSession(draft.operation) && draft.message != null);
   const operationLabel = isSend ? "Send" : "Continue";
   const runtimeQuery = useQuery({
     queryKey: ["runtime-task-targets"],
@@ -462,8 +468,8 @@ export function RuntimeTaskConfirmationCard({
 
       {/* What is being asked, read-only: on the app page (asked by you) it is
           plain ink text; elsewhere it sits on its plate with who asked. Under
-          a face the face already says it: its title, who asks, a send's
-          message and session. */}
+          a face the face already says it: its title, who asks, and for a
+          send or a continue its words and session. */}
       {faced ? null : (
         <div
           className={
@@ -475,7 +481,7 @@ export function RuntimeTaskConfirmationCard({
               {targetName}
             </p>
           ) : null}
-          {draft.operation === "send_message" ? (
+          {showsText ? (
             <SentMessagePreview
               message={draft.message}
               summary={draft.summary}
@@ -508,7 +514,9 @@ export function RuntimeTaskConfirmationCard({
             ) : (
               "This approves one answer in this private chat."
             )
-          ) : existingSession ? (
+          ) : existingSession || faced ? (
+            // Under a face a new task's note says what an existing session's
+            // does: the face's Run is its confirm (WP-80b round 3).
             draft.residentName.trim() ? (
               <>
                 When it’s done, {asker} adds one short summary to your chat with{" "}

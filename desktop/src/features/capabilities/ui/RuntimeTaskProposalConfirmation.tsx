@@ -20,6 +20,7 @@ import { InRoomStack } from "@/features/channels/ui/roomStackNeedsSlot";
 import {
   hasExactRuntimeTaskTarget,
   isExistingRuntimeTask,
+  putsWordsIntoSession,
 } from "../lib/runtimeTaskPresentation";
 import { useRuntimeTasks } from "../useRuntimeTasks";
 import {
@@ -271,6 +272,13 @@ export function ProposalAsk({
   );
   const existing = isExistingRuntimeTask(proposal.operation);
   const send = proposal.operation === "send_message";
+  const continued = proposal.operation === "continue_session";
+  // A send or a continue puts words into a session the person has: its face
+  // names that session and shows the words (WP-80b, WP-89). A continue from
+  // an older host carries no text: its line still names the session, with
+  // no quote and nothing made up in its place.
+  const intoSession = putsWordsIntoSession(proposal.operation);
+  const showsText = send || (continued && proposal.message != null);
   const chosen = existing ? null : choice;
   const inStack = React.useContext(InRoomStack);
   const shellFrame = React.useContext(ShellFrameDrawn);
@@ -316,15 +324,18 @@ export function ProposalAsk({
     folder,
     chosen?.details ?? null,
   );
-  // A send names where it goes in the line under its title, the session's
-  // name set apart in quotes (WP-80b): a title is a label anyone can write,
-  // so it never reads on as part of the sentence.
+  // A send or a continue names where it goes in the line under its title,
+  // the session's name set apart in quotes (WP-80b): a title is a label
+  // anyone can write, so it never reads on as part of the sentence.
   const asks = `${who} asks`;
   const target = sessionShownName(
     proposal.targetLabel,
     proposal.targetWorkingFolder,
   );
-  const lead = `${who} asks to send this to `;
+  const lead = send
+    ? `${who} asks to send this to `
+    : `${who} asks to continue `;
+  const after = continued && showsText ? " with this" : "";
   // Where the line is who asks (and where), the send's line takes its
   // place and keeps the rest; Home's bare name is said by it already.
   const rest = summary.startsWith(asks)
@@ -332,11 +343,11 @@ export function ProposalAsk({
     : summary && summary !== who
       ? ` · ${summary}`
       : "";
-  const said = !send
+  const said = !intoSession
     ? summary
     : target
-      ? `${lead}“${target}”${rest}`
-      : `${lead}${runtimeLabel(proposal.runtimeFamily)}${rest}`;
+      ? `${lead}“${target}”${after}${rest}`
+      : `${lead}${runtimeLabel(proposal.runtimeFamily)}${after}${rest}`;
   const detailsLine = (
     <>
       <span className="luca-ask-defaults" data-testid="needs-you-defaults">
@@ -359,7 +370,7 @@ export function ProposalAsk({
       onClick={() => void respond(true)}
       title={canRun ? undefined : "Choose its details under Details"}
     >
-      {send ? "Send" : "Run"}
+      {send ? "Send" : continued ? "Continue" : "Run"}
     </PlaceQuietButton>
   );
   const notNow = (
@@ -394,9 +405,9 @@ export function ProposalAsk({
         )
       }
       data-answers-right={inStack ? "" : undefined}
-      data-send-face={send ? "" : undefined}
+      data-send-face={showsText ? "" : undefined}
       extra={
-        send ? (
+        showsText ? (
           <div className="luca-send-face">
             <SentMessageQuote
               message={proposal.message}
@@ -422,8 +433,9 @@ export function ProposalAsk({
         ) : null
       }
       summary={
-        send ? (
+        intoSession ? (
           <SendTo
+            after={after}
             lead={lead}
             rest={rest}
             target={target ?? runtimeLabel(proposal.runtimeFamily)}
@@ -438,41 +450,62 @@ export function ProposalAsk({
   );
 }
 
-/** A send's line: "{who} asks to send this to “{session}”", the name in
- *  full ink inside its quotes, cut there first when the line runs out, the
- *  closing quote and the room after it always shown. With no session name,
- *  the app's own name, unquoted. */
+/** A send's or a continue's line: "{who} asks to send this to “{session}”"
+ *  or "{who} asks to continue “{session}” with this", the name in full ink
+ *  inside its quotes. What gives way when the line runs out, in order: the
+ *  name, down to its first eight characters and one ellipsis; then the words
+ *  after its closing quote. The words before it and both quotes never: the
+ *  opening quote stays with the name's first character, the closing quote
+ *  with its last one shown. With no session name, the app's own name,
+ *  unquoted. */
 function SendTo({
+  after,
   lead,
   quoted,
   rest,
   target,
 }: {
+  after: string;
   lead: string;
   quoted: boolean;
   rest: string;
   target: string;
 }) {
+  const chars = [...target];
   return (
     <span className="luca-send-to" data-testid="send-face-to">
-      <span className="luca-send-to__lead">
-        {lead}
-        {quoted ? "“" : null}
-      </span>
+      <span className="luca-send-to__lead">{lead}</span>
+      {quoted ? <span className="luca-send-to__quote">“</span> : null}
       <span
         className="luca-send-to__name"
+        data-floor={
+          chars.length >= NAME_FLOOR + 4
+            ? `${chars.slice(0, NAME_FLOOR).join("")}…`
+            : target
+        }
+        data-name={target}
         data-quoted={quoted ? "" : undefined}
         data-testid="send-face-session"
       >
-        {target}
+        <span className="luca-send-to__shown">{target}</span>
       </span>
-      <span className="luca-send-to__rest">
-        {quoted ? "”" : null}
-        {rest}
-      </span>
+      {quoted ? <span className="luca-send-to__quote">”</span> : null}
+      {after || rest ? (
+        <span className="luca-send-to__rest">
+          <span>
+            {after}
+            {rest}
+          </span>
+        </span>
+      ) : null}
     </span>
   );
 }
+
+/** The characters of a session's name always shown, however short the
+ *  line; a name is cut only when at least four more would go, since fewer
+ *  are no wider than the ellipsis that would replace them. */
+const NAME_FLOOR = 8;
 
 /** The faint line's words for a proposal: what Run sends, said. A lasting
  *  grant is said too ("Claude API, remembered"): it is sent. */

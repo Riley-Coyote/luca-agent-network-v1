@@ -88,28 +88,83 @@
   white-space: pre;
 }
 
-.luca-send-to__lead {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* What gives way, in order (WP-80b round 3): the name, down to its first
+ * eight characters and one ellipsis; then the words after its closing quote,
+ * which go whole, so the line never shows two ellipses. The words before it
+ * and both quotes never give way. Flex shares a shortfall by shrink factor
+ * times width, so the name's factor is large enough that the words after it
+ * give up less than a layout unit until the name is at its floor. */
+.luca-send-to__lead,
+.luca-send-to__quote {
+  flex: none;
 }
 
+/* The name's cell is sized by two invisible copies drawn in it: the whole
+ * name, which may break anywhere (`data-name`: at its widest the whole name,
+ * at its narrowest one character), and the floor, its first eight characters
+ * and an ellipsis (`data-floor`, set only when at least four characters
+ * would go). So the cell shrinks no narrower than the floor and grows no
+ * wider than the name; the name shown fills it, on one line, cut with an
+ * ellipsis. */
 .luca-send-to__name {
-  flex: 0 1000 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: inline-grid;
+  flex: 0 1000000 auto;
+}
+
+.luca-send-to__name > *,
+.luca-send-to__name::before,
+.luca-send-to__name::after {
+  grid-area: 1 / 1;
+}
+
+.luca-send-to__name::before,
+.luca-send-to__name::after {
+  block-size: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+
+.luca-send-to__name::before {
+  content: attr(data-name);
+  white-space: normal;
+  word-break: break-all;
+}
+
+/* A pixel over: the ellipsis is fitted in whole layout units, and without
+ * it the floor's eighth character would go too. */
+.luca-send-to__name::after {
+  content: attr(data-floor);
+  padding-inline-end: 1px;
+  white-space: pre;
 }
 
 .luca-send-to__name[data-quoted] {
   color: hsl(var(--mn-ink, var(--foreground)));
   font-weight: 400;
-  min-width: 2ch;
 }
 
+.luca-send-to__shown {
+  contain: inline-size;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The words after the quote show whole or not at all: when they no longer
+ * fit beside the empty first item they wrap onto a second line, which is
+ * clipped. */
 .luca-send-to__rest {
-  flex: none;
+  block-size: 1lh;
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.luca-send-to__rest::before {
+  block-size: 1lh;
+  content: "";
 }
 
 /* In a room's stack a proposal answers as the permission ask does there
@@ -139,6 +194,9 @@
   align-self: center;
   grid-column: 1;
   grid-row: 2;
+  /* Centred on the answers' row: the line's own -4 under its title is the
+   * row's gap here. */
+  margin-top: 0;
   /* Its own width stays fit to its words, but never past its column: the
    * defaults cut before they reach the answers. */
   max-width: 100%;
@@ -194,6 +252,25 @@
   > .luca-ask-answers {
   grid-row: 3;
   margin-top: -4px;
+}
+
+/* A sentence that says what happened (a stopped Create) is read whole: it
+ * takes the full row, and its answers sit under it on the right. */
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right][data-answers-under]
+  .luca-ask-row
+  > .luca-ask-extra {
+  grid-column: 1 / -1;
+}
+
+:root[data-luca-frame]
+  .luca-room-stack
+  [data-answers-right][data-answers-under]
+  .luca-ask-row
+  > .luca-ask-answers {
+  grid-column: 1 / -1;
+  grid-row: 3;
 }
 
 /* The main answer drawn as the permission's "Allow once" there: solid ink,

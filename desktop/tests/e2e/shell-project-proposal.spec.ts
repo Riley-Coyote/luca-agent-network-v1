@@ -871,23 +871,17 @@ async function stoppedOrder(row: Locator) {
   return shape;
 }
 
-/** The same card in a room's stack (WP-80b R2): the question, who asks and
- *  what exists top to bottom; the answers right-aligned, never above the
- *  sentence's top, never over it, Leave it then Try again, Try again filled
+/** The same card in a room's stack (WP-80b R2): read top to bottom as
+ *  everywhere (`stoppedOrder`), its sentence whole with the answers under
+ *  it; Leave it then Try again at the row's right edge, Try again filled
  *  with the room's main fill (the ink token, as the permission's Allow once
- *  there). */
+ *  there), Leave it not. */
 async function stoppedOrderInRoom(row: Locator) {
+  const order = await stoppedOrder(row);
   const shape = await row.evaluate((li) => {
     const box = (selector: string) => {
       const found = li.querySelector(selector)?.getBoundingClientRect();
-      return found
-        ? {
-            bottom: found.bottom,
-            left: found.left,
-            right: found.right,
-            top: found.top,
-          }
-        : null;
+      return found ? { left: found.left, right: found.right } : null;
     };
     const fill = (selector: string) => {
       const found = li.querySelector(selector);
@@ -903,37 +897,20 @@ async function stoppedOrderInRoom(row: Locator) {
       leave: box('[data-testid="project-proposal-not-now"]'),
       leaveFill: fill('[data-testid="project-proposal-not-now"]'),
       mainFill,
-      problem: box('[data-testid="project-proposal-problem"]'),
-      purpose: box('[data-testid="project-proposal-purpose"]'),
-      joins: box('[data-testid="project-proposal-joins"]'),
-      row: box(".luca-ask-row"),
-      summary: box(".luca-place-row-summary"),
-      title: box(".luca-place-row-title"),
       tryAgain: box('[data-testid="project-proposal-create"]'),
       tryAgainFill: fill('[data-testid="project-proposal-create"]'),
       what: box(".luca-place-row-what"),
     };
   });
-  const { leave, problem, summary, title, tryAgain, what } = shape;
-  expect(shape.purpose).toBeNull();
-  expect(shape.joins).toBeNull();
-  if (!title || !summary || !problem || !tryAgain || !leave || !what)
+  const { leave, tryAgain, what } = shape;
+  if (!leave || !tryAgain || !what)
     throw new Error(`a box is missing: ${JSON.stringify(shape)}`);
-  expect(title.bottom).toBeLessThanOrEqual(summary.top + 0.5);
-  expect(summary.bottom).toBeLessThanOrEqual(problem.top + 0.5);
-  for (const answer of [leave, tryAgain]) {
-    // On the sentence's first row or below, never above it.
-    expect(answer.top).toBeGreaterThanOrEqual(problem.top - 0.5);
-    // Beside the sentence: never over it.
-    if (answer.top < problem.bottom - 0.5)
-      expect(problem.right).toBeLessThanOrEqual(leave.left + 0.5);
-  }
   expect(leave.right).toBeLessThanOrEqual(tryAgain.left);
   expect(Math.abs(tryAgain.right - what.right)).toBeLessThanOrEqual(1);
   expect(shape.mainFill).toMatch(/^rgb\(/);
   expect(shape.tryAgainFill).toBe(shape.mainFill);
   expect(shape.leaveFill).not.toBe(shape.mainFill);
-  return shape;
+  return { ...order, ...shape };
 }
 
 test("(iii) a Create that stopped part-way: one sentence, Try again or Leave it", async ({

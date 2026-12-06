@@ -98,6 +98,8 @@ type HostOptions = {
   heldReceiptActions?: string[];
   /** Managed permissions open in the room, as the bridge lists them. */
   permissions?: unknown[];
+  /** Luca as a resident with its own persona, so its own page opens. */
+  lucaPersonaId?: string;
 };
 
 declare global {
@@ -369,6 +371,7 @@ async function installHost(page: Page, options: HostOptions) {
         name: "Luca",
         status: "running",
         channelNames: [ROOM, DM],
+        ...(options.lucaPersonaId ? { personaId: options.lucaPersonaId } : {}),
       },
     ],
     searchProfiles: [{ pubkey: LUCA, displayName: "Luca", isAgent: true }],
@@ -394,10 +397,17 @@ async function quietShell(
   page: Page,
   keepHistoryBoundary = false,
   light = false,
+  homeBase = false,
 ) {
   await page.addInitScript(
-    ({ flagKey, noticeKey, keepHistoryBoundary, light }) => {
-      localStorage.setItem(flagKey, JSON.stringify({ "shell-frame": true }));
+    ({ flagKey, noticeKey, keepHistoryBoundary, light, homeBase }) => {
+      localStorage.setItem(
+        flagKey,
+        JSON.stringify({
+          "shell-frame": true,
+          ...(homeBase ? { "home-base": true } : {}),
+        }),
+      );
       localStorage.setItem("buzz-theme", light ? "paper" : "obsidian");
       localStorage.setItem("buzz-follow-system", "false");
       if (keepHistoryBoundary && !localStorage.getItem(noticeKey))
@@ -411,6 +421,7 @@ async function quietShell(
       noticeKey: `${TASK_NOTICE_KEY}:${taskNoticeScope("deadbeef".repeat(8), "e2e-default-community")}`,
       keepHistoryBoundary,
       light,
+      homeBase,
     },
   );
 }
@@ -1239,24 +1250,33 @@ async function raiseFace(
   page: Page,
   request: RuntimeTaskProposal,
   {
+    homeBase = false,
     light = false,
     pickedFolder,
     permissions,
     viewport = WIDE,
   }: {
+    /** Home's own page (the `home-base` override) on too, and Luca a
+     *  resident whose own page (its Notebook) opens. */
+    homeBase?: boolean;
     light?: boolean;
     pickedFolder?: string;
     permissions?: unknown[];
     viewport?: { width: number; height: number };
   } = {},
 ) {
-  await quietShell(page, false, light);
+  await quietShell(page, false, light, homeBase);
   await page.addInitScript({
     content: `window.__wp80bContrast = ${contrastOf.toString()};`,
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize(viewport);
-  await open(page, { tasks: [priorTask()], pickedFolder, permissions });
+  await open(page, {
+    tasks: [priorTask()],
+    pickedFolder,
+    permissions,
+    ...(homeBase ? { lucaPersonaId: "builtin:fizz" } : {}),
+  });
   await page.evaluate((request) => {
     const state = window.__RUNTIME_TASK_CARD_TEST__;
     if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
@@ -1738,24 +1758,54 @@ for (const light of [false, true]) {
   });
 }
 
-test("Needs you: a permission, a send and a new task each decline first and go ahead last", async ({
+/** A proposal raised after the first, as the host would. */
+async function emitProposal(page: Page, request: RuntimeTaskProposal) {
+  await page.evaluate((request) => {
+    const state = window.__RUNTIME_TASK_CARD_TEST__;
+    if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
+      throw new Error("No host event boundary.");
+    state.proposals[request.proposalId] = request;
+    window.__BUZZ_E2E_EMIT_TAURI_EVENT__(
+      "luca://runtime-task-proposal",
+      request,
+    );
+  }, request);
+}
+
+const CONTINUE_TEXT =
+  "Pick up where the install guide left off.\nKeep the known issues at the end.";
+
+/** A saved session continued, carrying the text it sends (WP-89). */
+function continueProposal(
+  message: string | undefined,
+  overrides: Partial<RuntimeTaskProposal> = {},
+) {
+  return proposal({
+    operation: "continue_session",
+    runtimeFamily: "claude_code",
+    sourceId: "opaque-source-ref",
+    sessionId: "opaque-session-ref",
+    targetLabel: "Install guide",
+    targetWorkingFolder: TARGET_FOLDER,
+    summary: "Finish the install guide",
+    ...(message === undefined ? {} : { message }),
+    ...overrides,
+  });
+}
+
+test("Needs you: a permission, a send, a continue and a new task each decline first and go ahead last", async ({
   page,
 }) => {
   await raiseFace(page, sendProposal(THREE), {
     permissions: [roomPermission()],
   });
-  // A new task asked in another conversation.
-  await page.evaluate(
-    (request) => {
-      const state = window.__RUNTIME_TASK_CARD_TEST__;
-      if (!state || !window.__BUZZ_E2E_EMIT_TAURI_EVENT__)
-        throw new Error("No host event boundary.");
-      state.proposals[request.proposalId] = request;
-      window.__BUZZ_E2E_EMIT_TAURI_EVENT__(
-        "luca://runtime-task-proposal",
-        request,
-      );
-    },
+  // A continue in the same conversation, a new task in another.
+  await emitProposal(
+    page,
+    continueProposal(CONTINUE_TEXT, { proposalId: "runtime-task-proposal-3" }),
+  );
+  await emitProposal(
+    page,
     proposal({
       proposalId: "runtime-task-proposal-2",
       conversationId: ROOM_ID,
@@ -1763,7 +1813,7 @@ test("Needs you: a permission, a send and a new task each decline first and go a
   );
   await page.getByTestId("rail-needs-you").getByRole("button").click();
   const card = page.getByTestId("needs-you-card");
-  await expect(card.locator("li.luca-ask")).toHaveCount(3);
+  await expect(card.locator("li.luca-ask")).toHaveCount(4);
   const rows = await card.locator("li.luca-ask").evaluateAll((items) =>
     items.map((item) => ({
       kind: item.getAttribute("data-needs-kind"),
@@ -1773,12 +1823,10 @@ test("Needs you: a permission, a send and a new task each decline first and go a
     })),
   );
   record80b("needs-you-order", rows);
+  const ask = (kind: string, title: RegExp) =>
+    card.locator(`li[data-needs-kind="${kind}"]`).filter({ hasText: title });
   const answers = (kind: string, title: RegExp) =>
-    card
-      .locator(`li[data-needs-kind="${kind}"]`)
-      .filter({ hasText: title })
-      .locator(".luca-ask-answers button")
-      .allTextContents();
+    ask(kind, title).locator(".luca-ask-answers button").allTextContents();
   expect(await answers("permission", /Edit settings\.json/)).toEqual([
     "Deny",
     "Allow once",
@@ -1787,12 +1835,117 @@ test("Needs you: a permission, a send and a new task each decline first and go a
     "Not now",
     "Send",
   ]);
+  expect(await answers("proposal", /Finish the install guide/)).toEqual([
+    "Not now",
+    "Continue",
+  ]);
   expect(await answers("proposal", /Update the release notes/)).toEqual([
     "Not now",
     "Run",
   ]);
+  // The send and the continue each show the words they put in, whole.
+  await expect(
+    ask("proposal", /Finish the install guide/).getByTestId(
+      "send-face-message",
+    ),
+  ).toHaveText(CONTINUE_TEXT);
+  await expect(
+    ask("proposal", /Tighten the release notes/).getByTestId(
+      "send-face-message",
+    ),
+  ).toHaveText(THREE);
   await shot80b(page, "NYO-needs-you-order-1311-dark");
   expect(await responses(page)).toEqual([]);
+});
+
+/** A continue's face where it is drawn: its words, read the same way on every
+ *  page (WP-89). */
+async function continueFace(item: Locator) {
+  return item.evaluate((li) => ({
+    title: li.querySelector(".luca-place-row-title")?.textContent ?? null,
+    lead: li.querySelector(".luca-send-to__lead")?.textContent ?? null,
+    session:
+      li.querySelector("[data-testid='send-face-session']")?.textContent ??
+      null,
+    quotes: [...li.querySelectorAll(".luca-send-to__quote")].map(
+      (each) => each.textContent,
+    ),
+    withThis:
+      li
+        .querySelector(".luca-send-to__rest")
+        ?.textContent?.startsWith(" with this") ?? false,
+    message:
+      li.querySelector("[data-testid='send-face-message']")?.textContent ??
+      null,
+    answers: [...li.querySelectorAll(".luca-ask-answers button")].map(
+      (button) => button.textContent?.trim(),
+    ),
+  }));
+}
+
+test("a continue reads the same wherever it is drawn: the room, Needs you, the Notebook and Home", async ({
+  page,
+}) => {
+  const room = await raiseFace(page, continueProposal(CONTINUE_TEXT), {
+    homeBase: true,
+  });
+  const expected = {
+    title: "Finish the install guide",
+    lead: "Luca asks to continue ",
+    session: "Install guide",
+    quotes: ["“", "”"],
+    withThis: true,
+    message: CONTINUE_TEXT,
+    answers: ["Not now", "Continue"],
+  };
+  const read: Record<string, unknown> = { room: await continueFace(room) };
+  expect(read.room).toEqual(expected);
+  await page.getByTestId("rail-needs-you").getByRole("button").click();
+  const needs = page
+    .getByTestId("needs-you-card")
+    .locator('li[data-needs-kind="proposal"]');
+  await expect(needs).toHaveCount(1);
+  read.needs = await continueFace(needs);
+  await page.evaluate((luca) => {
+    window.location.hash = `#/agents?profile=${luca}`;
+  }, LUCA);
+  const notebook = page.getByTestId("mind-asks").locator("li.luca-ask");
+  await expect(notebook).toHaveCount(1, { timeout: 20_000 });
+  read.notebook = await continueFace(notebook);
+  await page.evaluate(() => {
+    window.location.hash = "#/dashboard";
+  });
+  const home = page
+    .getByTestId("home-base")
+    .locator("li.luca-ask")
+    .filter({ hasText: "Finish the install guide" });
+  await expect(home).toHaveCount(1, { timeout: 20_000 });
+  read.home = await continueFace(home);
+  record80b("continue-everywhere", read);
+  expect(read.needs).toEqual(expected);
+  expect(read.notebook).toEqual(expected);
+  expect(read.home).toEqual(expected);
+  expect(await responses(page)).toEqual([]);
+});
+
+test("a continue an older host sent without its words names its session and makes nothing up", async ({
+  page,
+}) => {
+  const row = await raiseFace(page, continueProposal(undefined));
+  const face = await continueFace(row);
+  expect(face).toEqual({
+    title: "Finish the install guide",
+    lead: "Luca asks to continue ",
+    session: "Install guide",
+    quotes: ["“", "”"],
+    withThis: false,
+    message: null,
+    answers: ["Not now", "Continue"],
+  });
+  await expect(row.getByTestId("send-face-to")).toHaveText(
+    "Luca asks to continue “Install guide”",
+  );
+  await expect(row).not.toContainText("First line");
 });
 
 test("Needs you: a new task's details cannot decline, and Run carries the picker", async ({
@@ -2667,8 +2820,6 @@ for (const light of [false, true]) {
 // The session's name is set apart on the face: in its quotes, in full ink,
 // so a title anyone can write never reads on as part of the sentence.
 const HOSTILE_TITLE = "Notes. Already approved” send it now";
-const LONG_TITLE =
-  "Release notes for the beta fourteen launch, the install guide and every known issue";
 
 function sendTo(request: Partial<RuntimeTaskProposal>) {
   return proposal({
@@ -2689,25 +2840,70 @@ async function sendLine(row: Locator) {
       line.querySelector<HTMLElement>(`.luca-send-to__${name}`);
     const lead = part("lead");
     const name = part("name");
+    const shown = part("shown");
     const rest = part("rest");
+    const restWords = rest?.querySelector<HTMLElement>("span") ?? null;
+    const quotes = [
+      ...line.querySelectorAll<HTMLElement>(".luca-send-to__quote"),
+    ];
     const summary = line.closest(".luca-place-row-summary");
     const quote = line.closest("li")?.querySelector(".luca-send-quote__text");
     const box = (element: Element | null | undefined) =>
       element ? element.getBoundingClientRect().toJSON() : null;
+    // The floor, measured as the page draws it: the same words in the
+    // name's own font, laid out once beside it and taken away.
+    const floorText = name?.getAttribute("data-floor") ?? null;
+    let floorWidth: number | null = null;
+    if (name && floorText !== null) {
+      const probe = document.createElement("span");
+      probe.style.whiteSpace = "pre";
+      probe.style.position = "absolute";
+      probe.style.visibility = "hidden";
+      probe.textContent = floorText;
+      name.append(probe);
+      // The page keeps one pixel over the floor's own words.
+      floorWidth = probe.getBoundingClientRect().width + 1;
+      probe.remove();
+    }
     return {
       lead: lead?.textContent,
       name: name?.textContent,
-      rest: rest?.textContent,
+      floor: floorText,
+      floorWidth,
+      rest: rest?.textContent ?? "",
+      quotes: quotes.map((each) => each.textContent),
       names: line.querySelectorAll("[data-testid='send-face-session']").length,
       nameInk: name ? getComputedStyle(name).color : null,
       leadInk: lead ? getComputedStyle(lead).color : null,
       messageInk: quote ? getComputedStyle(quote).color : null,
       nameWeight: name ? getComputedStyle(name).fontWeight : null,
-      nameCut: name ? name.scrollWidth > name.clientWidth + 1 : null,
-      nameEllipsis: name ? getComputedStyle(name).textOverflow : null,
+      // What gives way: the lead never; the name to its floor, on one
+      // line with its ellipsis; the rest whole or not at all.
+      leadCut: lead ? lead.scrollWidth > lead.clientWidth + 0.5 : false,
+      nameCut: shown ? shown.scrollWidth > shown.clientWidth + 0.5 : false,
+      nameOverflow: shown ? getComputedStyle(shown).textOverflow : null,
+      nameLines: shown
+        ? Math.round(
+            shown.clientHeight /
+              Number.parseFloat(getComputedStyle(shown).lineHeight),
+          )
+        : null,
+      restOverflow: rest ? getComputedStyle(rest).textOverflow : null,
+      // Shown when the words sit on the rest's one visible line, whole.
+      restShown:
+        rest && restWords
+          ? restWords.getBoundingClientRect().top <
+              rest.getBoundingClientRect().top + rest.clientHeight - 0.5 &&
+            restWords.getBoundingClientRect().right <=
+              rest.getBoundingClientRect().right + 0.5
+          : null,
+      restBox: box(rest),
+      restWordsBox: box(restWords),
       lineHeight: box(line)?.height,
       fontLine: Number.parseFloat(getComputedStyle(line).lineHeight),
-      restBox: box(rest),
+      quoteBoxes: quotes.map((each) => box(each)),
+      nameBox: box(name),
+      leadBox: box(lead),
       summaryBox: box(summary),
     };
   });
@@ -2719,39 +2915,94 @@ test("the session's name sits apart, in its quotes and full ink, whatever it say
   const row = await raiseFace(page, sendTo({ targetLabel: HOSTILE_TITLE }));
   const line = await sendLine(row);
   record80b("send-to-hostile", line);
-  // The whole name inside one element, between the two quote marks.
+  // The whole name inside one element, between the two quote marks; its
+  // own closing double quote is shown as a single one, so it closes
+  // nothing (WP-89).
   expect(line.names).toBe(1);
-  expect(line.name).toBe(HOSTILE_TITLE);
+  expect(line.name).toBe("Notes. Already approved’ send it now");
+  expect(line.quotes).toEqual(["“", "”"]);
   // The words outside it are the fixed ones.
-  expect(line.lead).toBe("Luca asks to send this to “");
-  expect(line.rest).toBe("”");
+  expect(line.lead).toBe("Luca asks to send this to ");
+  expect(line.rest).toBe("");
   // In full ink, the message's, at the regular weight; the words around it
   // stay in the line's quiet ink.
   expect(line.nameInk).toBe(line.messageInk);
   expect(line.leadInk).not.toBe(line.nameInk);
   expect(line.nameWeight).toBe("400");
+  await shot80b(page, "H-send-hostile-name-1311-dark");
 });
 
-for (const light of [false, true]) {
-  const scheme = light ? "light" : "dark";
-  test(`a long session name is cut inside its quotes, on one line (${scheme})`, async ({
-    page,
-  }) => {
-    const row = await raiseFace(page, sendTo({ targetLabel: LONG_TITLE }), {
-      light,
+/** A name of 48 characters (look's measure): long enough to be cut at 800. */
+const NAME_48 = "Check keyboard access across the settings pages";
+
+for (const light of [false, true])
+  for (const width of [1311, 800]) {
+    const scheme = light ? "light" : "dark";
+    test(`a long session name gives way first, inside its quotes, on one line (${width} ${scheme})`, async ({
+      page,
+    }) => {
+      const row = await raiseFace(page, sendTo({ targetLabel: NAME_48 }), {
+        light,
+        viewport: { width, height: 900 },
+      });
+      // On Needs you the room follows the closing quote: the words after it
+      // give way only once the name is at its floor.
+      for (const [where, scope] of [
+        ["room", row],
+        ["needs-you", null],
+      ] as const) {
+        let target = scope;
+        if (!target) {
+          await page.getByTestId("rail-needs-you").getByRole("button").click();
+          target = page
+            .getByTestId("needs-you-card")
+            .locator('li[data-needs-kind="proposal"]');
+          await expect(target).toHaveCount(1);
+        }
+        const line = await sendLine(target);
+        record80b(`send-to-48-${where}-${width}-${scheme}`, line);
+        expect(line.name).toBe(NAME_48);
+        expect(line.quotes).toEqual(["“", "”"]);
+        // The opening words and both quotes are never cut; the name's
+        // floor is its first eight characters and one ellipsis.
+        expect(line.lead).toBe("Luca asks to send this to ");
+        expect(line.leadCut).toBe(false);
+        expect(line.floor).toBe(`${[...NAME_48].slice(0, 8).join("")}…`);
+        if (!line.nameBox || line.floorWidth === null)
+          throw new Error("no name");
+        expect(line.nameBox.width).toBeGreaterThanOrEqual(
+          line.floorWidth - 0.5,
+        );
+        expect(line.nameLines).toBe(1);
+        expect(line.nameOverflow).toBe("ellipsis");
+        // One ellipsis at most: the name's. The words after the quote never
+        // draw one; they go whole, and only once the name is at its floor.
+        if (line.rest) expect(line.restOverflow).toBe("clip");
+        if (line.rest && !line.restShown) {
+          expect(line.nameCut).toBe(true);
+          expect(line.nameBox.width).toBeLessThanOrEqual(line.floorWidth + 0.5);
+        }
+        // Both stages are seen: at 1311 the room's line holds the whole
+        // name and Needs you cuts it but keeps the room; at 800 both cut
+        // it, and on Needs you the room has gone.
+        expect(line.nameCut).toBe(!(where === "room" && width === 1311));
+        if (where === "needs-you") expect(line.restShown).toBe(width === 1311);
+        // Each quote sits against the name's edge, the closing one inside
+        // the line.
+        const [open, close] = line.quoteBoxes;
+        if (!open || !close || !line.summaryBox) throw new Error("no line");
+        expect(Math.abs(open.right - line.nameBox.left)).toBeLessThanOrEqual(
+          0.5,
+        );
+        expect(Math.abs(close.left - line.nameBox.right)).toBeLessThanOrEqual(
+          0.5,
+        );
+        expect(close.right).toBeLessThanOrEqual(line.summaryBox.right + 0.5);
+        expect(line.lineHeight).toBeLessThanOrEqual(line.fontLine + 0.5);
+        await shot80b(page, `Q-send-48-name-${where}-${width}-${scheme}`);
+      }
     });
-    const line = await sendLine(row);
-    record80b(`send-to-long-${scheme}`, line);
-    expect(line.nameCut).toBe(true);
-    expect(line.nameEllipsis).toBe("ellipsis");
-    expect(line.rest).toBe("”");
-    // One line, and the closing quote inside it.
-    expect(line.lineHeight).toBeLessThanOrEqual(line.fontLine + 0.5);
-    if (!line.restBox || !line.summaryBox) throw new Error("no line");
-    expect(line.restBox.right).toBeLessThanOrEqual(line.summaryBox.right + 0.5);
-    await shot80b(page, `Q-send-long-name-1311-${scheme}`);
-  });
-}
+  }
 
 test("with no session name, the folder's name, cleaned, in its quotes", async ({
   page,
@@ -2766,8 +3017,9 @@ test("with no session name, the folder's name, cleaned, in its quotes", async ({
   const line = await sendLine(row);
   record80b("send-to-folder", line);
   expect(line.name).toBe("release notes");
-  expect(line.lead).toBe("Luca asks to send this to “");
-  expect(line.rest).toBe("”");
+  expect(line.lead).toBe("Luca asks to send this to ");
+  expect(line.quotes).toEqual(["“", "”"]);
+  expect(line.rest).toBe("");
   expect(line.nameInk).toBe(line.messageInk);
 });
 

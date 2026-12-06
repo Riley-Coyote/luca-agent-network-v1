@@ -358,10 +358,47 @@ test("a new task's details under a face say nothing the face says: pickers and t
   assert.doesNotMatch(html, /Requested with/);
   assert.doesNotMatch(html, new RegExp(`>${draft.summary}<`));
   assert.match(html, />Working folder</);
-  assert.match(html, /Confirming authorizes this exact task/);
+  assert.match(html, /Nothing else starts\./);
   // The unfaced card keeps all of it.
   const classic = render({ options: undefined });
   assert.match(classic, />Run task</);
   assert.match(classic, /Nothing starts until you confirm/);
   assert.match(classic, /Requested with/);
+});
+
+test("a continue's words are drawn wherever a send's are, and only when the host gave them (WP-89)", () => {
+  const continued = {
+    operation: "continue_session",
+    sourceId: "source",
+    sessionId: "session",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/exact",
+    message: "Pick up where the install guide left off.",
+  };
+  // The classic card shows them whole, as a send's.
+  const classic = render(continued);
+  assert.match(classic, /data-testid="runtime-task-message"/);
+  assert.match(classic, /Pick up where the install guide left off\./);
+  // Under a face the face shows them; the details do not repeat them.
+  const faced = renderFaced(continued);
+  assert.doesNotMatch(faced, /Pick up where the install guide left off/);
+  assert.doesNotMatch(faced, /runtime-task-message/);
+  // An older host gave none: nothing is made up in their place.
+  const old = render({ ...continued, message: undefined });
+  assert.doesNotMatch(old, /runtime-task-message/);
+  assert.doesNotMatch(old, /First line:/);
+  assert.match(old, new RegExp(`>${draft.summary}<`));
+});
+
+test("under a face a new task's note says what happens, as an existing session's does", () => {
+  assert.match(
+    renderFaced({}),
+    /When it’s done, Luca adds one short summary to your chat with\s*(<!-- -->)?\s*Luca\. Nothing else starts\./,
+  );
+  assert.doesNotMatch(renderFaced({}), /Confirming authorizes/);
+  // The classic card keeps its sentence.
+  assert.match(
+    render({ options: undefined }),
+    /Confirming authorizes this exact task/,
+  );
 });

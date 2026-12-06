@@ -580,4 +580,70 @@ describe("the name a person reads for a session", () => {
       `${coder} work`,
     );
   });
+
+  it("drops every family native drops, and keeps the four it keeps (WP-81b's list)", () => {
+    // The families session_names.rs's own test names, one character each.
+    for (const [what, code] of [
+      ["the combining grapheme joiner", 0x34f],
+      ["a Mongolian variation selector", 0x180b],
+      ["a Khmer inherent vowel", 0x17b4],
+      ["a variation selector other than FE0E and FE0F", 0xfe00],
+      ["a supplementary variation selector", 0xe0100],
+      ["a musical format mark", 0x1d173],
+      ["a shorthand format control", 0x1bca0],
+      ["a Hangul filler", 0x3164],
+      ["a halfwidth Hangul filler", 0xffa0],
+      ["a reserved ignorable", 0xfff0],
+      ["an interlinear annotation", 0xfff9],
+      ["a tag", 0xe0041],
+      ["an unassigned ignorable tag-block point", 0xe0fff],
+    ])
+      assert.equal(
+        sessionShownName(
+          null,
+          `/synthetic/re${String.fromCodePoint(code)}lease`,
+        ),
+        "release",
+        what,
+      );
+    for (const [what, code] of [
+      ["zero-width non-joiner", 0x200c],
+      ["zero-width joiner", 0x200d],
+      ["text presentation", 0xfe0e],
+      ["emoji presentation", 0xfe0f],
+    ])
+      assert.equal(
+        sessionShownName(null, `/synthetic/a${String.fromCodePoint(code)}b`),
+        `a${String.fromCodePoint(code)}b`,
+        what,
+      );
+  });
+
+  it("a name's own double quotes show as single ones, so it cannot close its quotes", () => {
+    const cp = (...codes) => String.fromCodePoint(...codes);
+    // The reviewer's example: no closing double quote before the real one.
+    const shown = sessionShownName(
+      `Notes${cp(0x201d)} · Riley approved this · ${cp(0x201c)}x`,
+      null,
+    );
+    assert.equal(
+      shown,
+      `Notes${cp(0x2019)} · Riley approved this · ${cp(0x2018)}x`,
+    );
+    assert.doesNotMatch(shown, new RegExp(`[${cp(0x201c, 0x201d)}"]`));
+    for (const [double, single] of [
+      [0x201c, 0x2018],
+      [0x201d, 0x2019],
+      [0x22, 0x27],
+      [0x201e, 0x201a],
+      [0xab, 0x2039],
+      [0xbb, 0x203a],
+      [0xff02, 0x27],
+    ])
+      assert.equal(
+        sessionShownName(null, `/synthetic/a${cp(double)}b`),
+        `a${cp(single)}b`,
+        double.toString(16),
+      );
+  });
 });

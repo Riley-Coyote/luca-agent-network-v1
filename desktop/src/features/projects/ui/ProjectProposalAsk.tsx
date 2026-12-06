@@ -309,6 +309,9 @@ export function ProjectProposalCard({
         )
       }
       data-answers-right={framed && inStack ? "" : undefined}
+      // A sentence that says what happened is read whole: in a room's stack
+      // the answers go under it, never beside it.
+      data-answers-under={framed && inStack && partly ? "" : undefined}
       className="luca-project-ask"
       data-project-request={requestId}
       extra={
