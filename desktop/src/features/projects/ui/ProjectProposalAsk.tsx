@@ -37,7 +37,7 @@ import {
   finishProjectProposal,
   type ProjectProposalV1,
 } from "@/shared/api/tauriProjectProposals";
-import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
+import { ShellFrameDrawn } from "@/shared/features/shellFrameDrawn";
 
 const NO_CHANNELS: { id: string; name: string }[] = [];
 /** Telling the resident a project was made: tries, and the wait between. */
@@ -96,7 +96,7 @@ export function ProjectProposalAsk({
   const catalog = useRoomProjectCatalog(NO_CHANNELS, ownerPubkey, relayUrl);
   const create = useRoomProjectCreation({ navigate: false });
   const remember = useRememberSettledProject();
-  const framed = useShellFrameEnabled();
+  const framed = React.useContext(ShellFrameDrawn);
   const inStack = React.useContext(InRoomStack);
   const [busy, setBusy] = React.useState<"create" | "decline" | null>(null);
   const [checkpoint, setCheckpoint] =

@@ -7,6 +7,7 @@ import {
   PlaceQuietButton,
 } from "@/app/shell/placeRails/PlaceAskRow";
 import { runtimeLabel } from "@/features/exchange/sideConversations";
+import { ShellFrameDrawn } from "@/shared/features/shellFrameDrawn";
 import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 import { listRuntimeConnectionStatus } from "@/shared/api/tauriMcp";
 import {
@@ -272,7 +273,7 @@ export function ProposalAsk({
   const send = proposal.operation === "send_message";
   const chosen = existing ? null : choice;
   const inStack = React.useContext(InRoomStack);
-  const shellFrame = useShellFrameEnabled();
+  const shellFrame = React.useContext(ShellFrameDrawn);
   const folder = existing
     ? (proposal.targetWorkingFolder ?? null)
     : (draft?.workingFolder ?? null);
