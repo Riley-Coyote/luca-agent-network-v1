@@ -6048,13 +6048,15 @@ fn legacy_mcp_servers(config: &Config) -> Vec<McpServer> {
 /// open a DM on its own, get refused by the relay's exchange gate, and route
 /// around it by deleting the `@`. Capability is the guard, not prose.
 ///
-/// The desktop still opts in by supplying the direct identity (`direct_mcp_keys`);
-/// that opt-in now only decides whether the shell exists, never what it may sign.
+/// The desktop opts in via the boolean `direct_mcp_enabled` toggle
+/// (`BUZZ_ACP_DIRECT_MCP_ENABLED=true`); no resident private key ever crosses
+/// into `buzz-acp`, and the toggle only decides whether the read-only shell
+/// exists, never what it may sign.
 fn build_direct_buzz_mcp_server(config: &Config) -> Option<McpServer> {
-    if !config.identity.is_managed() || config.mcp_command.is_empty() {
+    if !config.identity.is_managed() || !config.direct_mcp_enabled || config.mcp_command.is_empty()
+    {
         return None;
     }
-    config.direct_mcp_keys.as_ref()?;
     Some(McpServer {
         name: "buzz".into(),
         command: config.mcp_command.clone(),
@@ -6096,6 +6098,7 @@ mod direct_buzz_mcp_tests {
         for forbidden in [
             "BUZZ_PRIVATE_KEY",
             "BUZZ_ACP_DIRECT_PRIVATE_KEY",
+            "BUZZ_ACP_DIRECT_MCP_ENABLED",
             "BUZZ_AUTH_TAG",
             "BUZZ_ACP_AGENT_OWNER",
         ] {
@@ -6786,7 +6789,7 @@ mod build_mcp_servers_tests {
     fn test_config() -> Config {
         Config {
             identity: config::IdentityConfig::Legacy(nostr::Keys::generate()),
-            direct_mcp_keys: None,
+            direct_mcp_enabled: false,
             relay_url: "ws://localhost:3000".into(),
             agent_command: "goose".into(),
             agent_args: vec!["acp".into()],
@@ -6954,7 +6957,7 @@ mod error_outcome_emission_tests {
     fn test_config() -> Config {
         Config {
             identity: config::IdentityConfig::Legacy(nostr::Keys::generate()),
-            direct_mcp_keys: None,
+            direct_mcp_enabled: false,
             relay_url: "ws://localhost:3000".into(),
             // `true` exits cleanly, so the async respawn fails fast and
             // harmlessly off the JoinSet — irrelevant to the synchronous

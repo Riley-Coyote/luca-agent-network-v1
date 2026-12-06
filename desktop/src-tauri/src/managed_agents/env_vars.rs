@@ -91,6 +91,7 @@ pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "BUZZ_ACP_ARTIFACT_MCP_SUPPORT",
     "BUZZ_ACP_ARTIFACT_MCP_PROBE_KEY",
     "BUZZ_ACP_DIRECT_PRIVATE_KEY",
+    "BUZZ_ACP_DIRECT_MCP_ENABLED",
     // Security gates: respond-to mode + allowlist + legacy owner-only
     // fallback. Overriding would make the running agent's gate diverge
     // from the saved/UI-visible settings.
