@@ -122,13 +122,28 @@ test("stopped and looked at again while hidden, it keeps the time left", () => {
   assert.equal(c.snapshot().hold, null);
 });
 
-test("made while the window is hidden, its two minutes start then", () => {
+test("made while the window is hidden, it holds nothing until shown; then as ever", () => {
   const w = world();
   w.shown = false;
   const c = make(w);
+  // Nothing held yet, so nothing to keep and no timer.
+  assert.deepEqual(c.snapshot(), { visible: false, hold: null });
+  assert.equal(w.timers.size, 0);
+  c.look();
+  w.pass(LET_GO_AFTER_MS * 2);
+  assert.deepEqual(c.snapshot(), { visible: false, hold: null });
+  assert.equal(w.timers.size, 0);
+  // Shown: the first holding begins.
+  show(w, c);
+  assert.deepEqual(c.snapshot(), { visible: true, hold: 1 });
+  // Hidden after that: kept the two minutes, then let go, as always.
+  hide(w, c);
+  w.pass(LET_GO_AFTER_MS - 1);
   assert.deepEqual(c.snapshot(), { visible: false, hold: 1 });
-  w.pass(LET_GO_AFTER_MS);
-  assert.equal(c.snapshot().hold, null);
+  w.pass(1);
+  assert.deepEqual(c.snapshot(), { visible: false, hold: null });
+  show(w, c);
+  assert.deepEqual(c.snapshot(), { visible: true, hold: 2 });
 });
 
 test("told to let go now: as the two minutes running out, only while hidden", () => {

@@ -616,6 +616,20 @@ fn handle_frame(
             receipt: None,
         });
     }
+    if frame.operation == RepositoryToolOperationV1::CheckRuntimeTaskSession {
+        return crate::luca::runtime_tasks::check_runtime_task_session_for_resident(
+            app,
+            context.resident_pubkey.as_str(),
+            frame.conversation_id.as_str(),
+            frame.arguments,
+        )
+        .map(|content| RepositoryBrokerResponseV1 {
+            protocol: BROKER_PROTOCOL,
+            ok: true,
+            content,
+            receipt: None,
+        });
+    }
     if frame.operation == RepositoryToolOperationV1::ReadRuntimeTaskResult {
         return crate::luca::runtime_tasks::read_runtime_task_result_for_resident(
             app,

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /**
  * The Mnemos place's own commands (desktop/src-tauri/src/commands/
@@ -179,6 +180,13 @@ export function resetPlaceWrites() {
   writeHeard.clear();
 }
 
+/**
+ * What the app's native side says once the window has been hidden two
+ * minutes and the engine's process has ended (`mnemos_place.rs`). It carries
+ * nothing at all: hearing it can only let go.
+ */
+export const HIDDEN_LIMIT_EVENT = "mnemos-place://hidden-limit";
+
 export const mnemosPlace = {
   minds: () => invoke<PlaceMinds>("mnemos_place_minds"),
   open: (mind: string, askAgain = false) =>
@@ -200,6 +208,9 @@ export const mnemosPlace = {
     invoke<boolean>("mnemos_place_item", { mind, id }),
   close: () => invoke<void>("close_mnemos_place"),
   shown: (visible: boolean) => invoke<void>("mnemos_place_shown", { visible }),
+  /** Hears the native side say the window has been hidden two minutes. */
+  onHiddenLimit: (heard: () => void): Promise<UnlistenFn> =>
+    listen(HIDDEN_LIMIT_EVENT, () => heard()),
 };
 
 /** An error's code, as the place's commands give it. */

@@ -767,6 +767,8 @@ async function boot(
                 go();
               };
             });
+          // The process may have ended while the read waited (WP-85b).
+          if (probe.open !== mind) return fail("not_open");
           if (mind === "kestrel") return kestrelRead(request);
           // An older Mnemos: the app never sends it the newer reads.
           if (request.command === "summary" || request.command === "notebook")
@@ -2925,6 +2927,242 @@ test("(85) a late return: hidden past two minutes with its timer never run, noth
   await expect(opened).toContainText(words);
   expect(consoleClean(errors)).toEqual([]);
 });
+
+test("(85b) the app's word that two hidden minutes are up lets go, the page's own clock not moved", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const errors = await boot(page, {
+    hash: "/mnemos?mind=kestrel&room=memories&item=kes-m03",
+    newer: true,
+  });
+  const opened = page.getByTestId("mnemos-memory-opened");
+  await expect(opened).toBeVisible();
+  const words = ((await opened.textContent()) ?? "").slice(0, 24);
+  expect(words.length).toBeGreaterThan(10);
+  await setVisible(page, false);
+  await page.evaluate(() => {
+    (window as unknown as { mnemosHoldReads: boolean }).mnemosHoldReads = true;
+  });
+  const readsBefore = (await readCommands(page)).length;
+  // The native side's timer ran out; the page's never moved. The word
+  // carries nothing.
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __BUZZ_E2E_EMIT_TAURI_EVENT__: (
+          event: string,
+          payload: unknown,
+        ) => void;
+      }
+    ).__BUZZ_E2E_EMIT_TAURI_EVENT__("mnemos-place://hidden-limit", null);
+  });
+  // Let go while still hidden.
+  await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
+  expect((await card(page).textContent()) ?? "").not.toContain(words);
+  // Shown: at its first frame, nothing of the old reading is on the page.
+  const first = await page.evaluate(
+    (words) =>
+      new Promise<{ held: boolean; lists: number; opened: number }>((done) => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        requestAnimationFrame(() => {
+          const card = document.querySelector('[data-testid="mnemos-place"]');
+          done({
+            held: (card?.textContent ?? "").includes(words),
+            lists: document.querySelectorAll('[data-testid="mnemos-memories"]')
+              .length,
+            opened: document.querySelectorAll(
+              '[data-testid="mnemos-memory-opened"]',
+            ).length,
+          });
+        });
+      }),
+    words,
+  );
+  expect(first).toEqual({ held: false, lists: 0, opened: 0 });
+  // The engine answers: the mind is read again from it.
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      mnemosHoldReads: boolean;
+      mnemosRelease?: () => void;
+    };
+    win.mnemosHoldReads = false;
+    win.mnemosRelease?.();
+  });
+  await expect(opened).toContainText(words);
+  const readAgain = (await readCommands(page)).length - readsBefore;
+  expect(readAgain).toBeGreaterThan(0);
+  expect(consoleClean(errors)).toEqual([]);
+});
+
+/** How many times the place opened a mind's process. */
+async function opensOf(page: Page) {
+  return (await probeOf(page)).calls.filter((c) => c.cmd === "open_mnemos_mind")
+    .length;
+}
+
+/** The app's side at two hidden minutes: the process ends, then the word
+ *  comes, carrying nothing. */
+async function hiddenLimitEnds(page: Page, word = true) {
+  await page.evaluate((word) => {
+    const win = window as unknown as {
+      mnemosProbe: { open: string | null };
+      __BUZZ_E2E_EMIT_TAURI_EVENT__: (event: string, payload: unknown) => void;
+    };
+    win.mnemosProbe.open = null;
+    if (word)
+      win.__BUZZ_E2E_EMIT_TAURI_EVENT__("mnemos-place://hidden-limit", null);
+  }, word);
+}
+
+test("(85b) a read the hidden limit ended is not opened again while hidden; shown, it reads again and nothing of the failure is left", async ({
+  page,
+}) => {
+  const errors = await boot(page, {
+    hash: "/mnemos?room=memories&item=wren-m123",
+  });
+  await expect(page.getByTestId("mnemos-memory-opened")).toContainText(
+    "fog horn",
+  );
+  const opensBefore = await opensOf(page);
+  // A read in flight as the window hides.
+  await page.evaluate(() => {
+    (window as unknown as { mnemosHoldReads: boolean }).mnemosHoldReads = true;
+  });
+  await rail(page).getByTestId("place-row-journal").locator("button").click();
+  await setVisible(page, false);
+  // The process ends under it; the read then finds it gone.
+  await hiddenLimitEnds(page, false);
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      mnemosHoldReads: boolean;
+      mnemosRelease?: () => void;
+    };
+    win.mnemosHoldReads = false;
+    win.mnemosRelease?.();
+  });
+  await page.waitForTimeout(500);
+  expect(await opensOf(page)).toBe(opensBefore);
+  // The word follows: the place lets go, and still nothing opens it.
+  await hiddenLimitEnds(page);
+  await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(await opensOf(page)).toBe(opensBefore);
+
+  // Shown: the next read opens it once, and the room is read again.
+  await setVisible(page, true);
+  await expect(
+    page.getByTestId("mnemos-journal-list").locator("li"),
+  ).toHaveCount(3);
+  expect(await opensOf(page)).toBe(opensBefore + 1);
+  // Nothing the failed read left behind: no line, no waiting mark.
+  await page.waitForTimeout(500);
+  const text = (await card(page).textContent()) ?? "";
+  expect(text).not.toMatch(/couldn’t|didn’t|isn’t/);
+  await expect(page.getByTestId("mnemos-line")).toHaveCount(0);
+  await expect(card(page).locator('[aria-busy="true"]')).toHaveCount(0);
+  await page.screenshot({
+    path: test.info().outputPath("85b-shown-again.png"),
+  });
+  expect(await opensOf(page)).toBe(opensBefore + 1);
+  expect(consoleClean(errors)).toEqual([]);
+});
+
+test("(85b) a write the hidden limit ended is not opened again or sent again while hidden; the words stay", async ({
+  page,
+}) => {
+  const errors = await boot(page, { hash: "/mnemos?room=notes" });
+  await page.getByTestId("mnemos-answer-text").fill(ANSWER);
+  const opensBefore = await opensOf(page);
+  await setVisible(page, false);
+  await hiddenLimitEnds(page, false);
+  await page.getByTestId("mnemos-answer-send").click();
+  const said = page.getByTestId("mnemos-answer-said");
+  await expect(said).toBeVisible();
+  await expect(page.getByTestId("mnemos-answer-text")).toHaveValue(ANSWER);
+  await page.waitForTimeout(800);
+  expect(await writesSent(page)).toHaveLength(1);
+  expect(await opensOf(page)).toBe(opensBefore);
+  measure("85b_write_hidden", { said: await said.textContent() });
+  expect(consoleClean(errors)).toEqual([]);
+});
+
+/** The window is hidden before the app starts: the place mounts unseen. */
+async function bornHidden(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+  });
+}
+
+/** What the place asked of the app, by command, in order. */
+async function commandsOf(page: Page) {
+  return (await probeOf(page)).calls.map((c) => c.cmd);
+}
+
+/** The commands that read a mind's words, counts or pictures (the old
+ *  reader's `read_mnemos_view` among them). `mnemos_view_status` is not
+ *  one: it reads the link record and whether the reader is on this Mac,
+ *  nothing of the mind, so it may go out while hidden. */
+const READS = [
+  "read_mnemos_place",
+  "write_mnemos_place",
+  "mnemos_place_picture",
+  "mnemos_place_item",
+  "read_mnemos_view",
+];
+
+for (const newer of [false, true])
+  test(`(85b) mounted while the window is hidden, nothing of the mind is read until it is shown (${newer ? "newer" : "older"} Mnemos)`, async ({
+    page,
+  }) => {
+    await bornHidden(page);
+    const errors = await boot(page, {
+      hash: newer
+        ? "/mnemos?mind=kestrel&room=memories"
+        : "/mnemos?room=memories",
+      newer,
+    });
+    await expect(card(page)).toBeAttached();
+    await expect
+      .poll(async () => (await commandsOf(page)).includes("open_mnemos_mind"))
+      .toBe(true);
+    // Time enough for anything that would read to have asked.
+    await page.waitForTimeout(1500);
+    const hidden = await commandsOf(page);
+    measure(`85b_born_hidden_${newer ? "newer" : "older"}`, { hidden });
+    expect(hidden.filter((cmd) => READS.includes(cmd))).toEqual([]);
+    await expect(page.getByTestId("mnemos-memories")).toHaveCount(0);
+    await expect(page.getByTestId("mnemos-memory-opened")).toHaveCount(0);
+
+    // Shown: the room is read and shows, with its count.
+    await setVisible(page, true);
+    await expect(
+      page.getByTestId("mnemos-memories-list").locator("li").first(),
+    ).toBeVisible();
+    for (const row of ["memories", "beliefs", "carrying"])
+      await expect(rail(page).getByTestId(`place-row-${row}`)).toContainText(
+        /\d/,
+      );
+    expect(
+      (await commandsOf(page)).filter((cmd) => cmd === "read_mnemos_place")
+        .length,
+    ).toBeGreaterThan(0);
+    // Nothing left over from the time unseen.
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("mnemos-line")).toHaveCount(0);
+    await expect(card(page).locator('[aria-busy="true"]')).toHaveCount(0);
+    await page.screenshot({
+      path: test.info().outputPath("85b-born-hidden-shown.png"),
+    });
+    expect(consoleClean(errors)).toEqual([]);
+  });
 
 /* ── WP-48, Part 2: the reading sections on the newer Mnemos ───────── */
 

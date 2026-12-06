@@ -432,7 +432,7 @@ test("needs you: every kind, answered in place, counted", async ({ page }) => {
     kinds
       .find((each) => each.kind === "permission")
       ?.answers.map((a) => a.label),
-  ).toEqual(["Deny", "Once"]);
+  ).toEqual(["Deny", "Allow once"]);
   expect(
     kinds.find((each) => each.kind === "question")?.answers.map((a) => a.label),
   ).toEqual(["Preview", "Beta", "Send", "Skip"]);
@@ -443,7 +443,7 @@ test("needs you: every kind, answered in place, counted", async ({ page }) => {
     "Claude Code · ask when needed",
   );
   expect(kinds.find((each) => each.kind === "permission")?.summary).toBe(
-    "Atlas asks · general",
+    "Atlas asks · general · Outside your projects",
   );
 
   // The permission's preview sits behind Details; Change… opens the form.

@@ -37,11 +37,47 @@ export function useWindowVisible(): boolean {
 
 const SHOWN: Hold = { visible: true, hold: 1 };
 
+/** Whether the window is on screen now, as `useWindowVisible` reads it:
+ *  asked at the moment it matters, not remembered from a render. */
+function onScreen(): boolean {
+  return document.visibilityState === "visible";
+}
+
+/**
+ * While mounted, `letGo` runs each time the app's native side says the
+ * window has been hidden two minutes (its own timer, which runs even when a
+ * hidden page's are slowed). The word carries nothing, so a stray or
+ * repeated one can only let go.
+ */
+export function useHiddenLimit(letGo: () => void) {
+  const latest = React.useRef(letGo);
+  latest.current = letGo;
+  React.useEffect(() => {
+    let mounted = true;
+    let stop: (() => void) | null = null;
+    mnemosPlace
+      .onHiddenLimit(() => {
+        if (mounted) latest.current();
+      })
+      .then(
+        (unlisten) => {
+          if (mounted) stop = unlisten;
+          else unlisten();
+        },
+        () => {},
+      );
+    return () => {
+      mounted = false;
+      stop?.();
+    };
+  }, []);
+}
+
 /**
  * The place's one clock (`placeClock.ts`), for as long as the place is
  * shown: whether the window is on screen, and which holding is current
- * (null once hidden two minutes). Leaving the place ends it, and with it
- * everything held.
+ * (null once hidden two minutes, by its own timer or by the app's native
+ * side saying so). Leaving the place ends it, and with it everything held.
  */
 export function usePlaceClock(): Hold {
   const [clock] = React.useState(() =>
@@ -60,6 +96,9 @@ export function usePlaceClock(): Hold {
       clock.stop();
     };
   }, [clock]);
+  // The native side's word that two hidden minutes are up: whichever comes
+  // first, it or the clock's own timer, lets go; the other does nothing.
+  useHiddenLimit(clock.letGoNow);
   return React.useSyncExternalStore(
     clock.subscribe,
     clock.snapshot,
@@ -72,7 +111,9 @@ export function usePlaceClock(): Hold {
  * mind a resident remembers with opens unasked, any other is asked about
  * once, natively. The process ends when the place is left (here), after the
  * window has been hidden two minutes, and at app exit (both in Rust). A read
- * that finds the process ended opens it again, once, without asking twice.
+ * that finds the process ended opens it again, once, without asking twice,
+ * and only while the window is on screen: hidden, it fails as it would once
+ * the place was left, so nothing reads the mind until the window is shown.
  */
 export function useMnemosSession(mindId: string) {
   const [phase, setPhase] = React.useState<SessionPhase>({ kind: "opening" });
@@ -120,9 +161,12 @@ export function useMnemosSession(mindId: string) {
       try {
         return await mnemosPlace.read(mindId, request);
       } catch (error) {
-        if (codeOf(error) !== "not_open" || !live.current) return settle(error);
+        if (codeOf(error) !== "not_open" || !live.current || !onScreen())
+          return settle(error);
       }
       try {
+        // A reopen begun on screen finishes its one read even if the window
+        // hides meanwhile; the native limit from that opening bounds it.
         reopening.current ??= mnemosPlace.open(mindId, false).finally(() => {
           reopening.current = null;
         });
@@ -140,13 +184,15 @@ export function useMnemosSession(mindId: string) {
 
   // A write never touches the card's phase: whatever goes wrong, the room
   // stays and so does what the person typed. One the app had closed (it was
-  // never sent) is sent once after opening again; nothing else is retried.
+  // never sent) is sent once after opening again, on screen only; nothing
+  // else is retried.
   const send: Send = React.useCallback(
     async (write: PlaceWrite) => {
       try {
         return await mnemosPlace.write(mindId, write);
       } catch (error) {
-        if (codeOf(error) !== "not_open" || !live.current) throw error;
+        if (codeOf(error) !== "not_open" || !live.current || !onScreen())
+          throw error;
       }
       reopening.current ??= mnemosPlace.open(mindId, false).finally(() => {
         reopening.current = null;

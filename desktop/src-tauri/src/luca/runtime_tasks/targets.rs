@@ -22,6 +22,7 @@ use super::super::connected_brain::{native_session_opaque_id, native_session_ref
 mod native_policy;
 #[path = "session_names.rs"]
 mod session_names;
+pub(super) use session_names::is_hidden_format;
 
 const MAX_LOOKUP_ENTRIES: usize = 40_000;
 const MAX_LOOKUP_DEPTH: usize = 8;

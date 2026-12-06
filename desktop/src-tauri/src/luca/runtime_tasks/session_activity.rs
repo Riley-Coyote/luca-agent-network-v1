@@ -21,6 +21,23 @@
 //! path under the task-memory lock (owner-scoped) and emitted only in the
 //! task's own scope; a failed save changes nothing and is tried again next
 //! tick. Tracks are keyed by task and dropped once the task is not watched.
+//! A session file that shrank or was replaced is no longer the file being
+//! followed: the follow ends (`LostTrack`), the last proven step stays, and
+//! nothing later in it is read as the message's.
+//!
+//! What stays past the watch, for a finished send only: when the turn that
+//! took the message is proven finished, the same write that ends the watch
+//! (and drops the hash) keeps where that turn sits in the session's file
+//! (`NativeReplySpanV1`: the file's path and two byte offsets; no hash, no
+//! text), in the saved receipt only. It is there so the resident that
+//! proposed the send, in the conversation it was approved in, can read the
+//! session's reply once (`read_reply`: bounded in bytes; Polyphonic never
+//! keeps, logs or emits it. The asking resident's own runtime keeps its tool
+//! results in its own transcript, and the resident may quote the reply into
+//! the conversation). It is dropped 24 hours after the ending
+//! (`REPLY_KEPT_MS`, from the ending's own time), and with the task. A send
+//! that ends any other way keeps nothing past its watch. The follower itself
+//! still never reads, keeps or logs message text.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -59,9 +76,16 @@ const LOAD_RETRY: Duration = Duration::from_secs(60);
 /// How far back from the dispatch point a Codex file is read to learn whether
 /// a turn was already open when the message was sent.
 const CODEX_LOOK_BACK: u64 = 1024 * 1024;
+/// How far back from the send a Claude Code file is read, once, to know
+/// whether a turn was already running.
+const CLAUDE_LOOK_BACK: u64 = 1024 * 1024;
 /// Claude Code's own line for a turn the person stopped (seen 7 times on this
 /// Mac, 4 of them as a turn's last line). A fixed prefix, never the person's.
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+/// The most of a reply a resident is given.
+const MAX_REPLY_BYTES: usize = 8 * 1024;
+/// Where a finished reply sits is kept this long after the ending.
+const REPLY_KEPT_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// What an open session is doing, as far as the evidence goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +199,9 @@ pub enum NativeFollowEndV1 {
     CouldNeverBeFollowed,
     /// A day passed with no ending.
     StoppedAfterADay,
+    /// The session's file shrank or was replaced: it is no longer the file
+    /// being followed, and nothing later in it is read as this message's.
+    LostTrack,
 }
 
 /// Why a watch that is over ends: `None` when an ending came first.
@@ -207,6 +234,63 @@ pub struct NativeWatchV1 {
     /// That file's length at dispatch: reading starts here.
     #[serde(default)]
     pub session_file_length: u64,
+    /// That file's (device, inode) at dispatch, where the platform says: a
+    /// file at the same path that is not this one is never followed. Absent
+    /// in older receipts, which are followed as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_file_identity: Option<NativeFileIdentityV1>,
+}
+
+/// A file's (device, inode), to tell the file sent into from another one
+/// later found at the same path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeFileIdentityV1 {
+    /// The device the file is on.
+    pub dev: u64,
+    /// The file's inode on that device.
+    pub ino: u64,
+}
+
+impl NativeFileIdentityV1 {
+    /// The identity of the file at `path`, where the platform says.
+    pub fn of(path: &Path) -> Option<Self> {
+        Self::from_metadata(&std::fs::metadata(path).ok()?)
+    }
+
+    /// The identity in `metadata`, where the platform says.
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        file_identity(metadata).map(|(dev, ino)| Self { dev, ino })
+    }
+}
+
+/// Where the turn that answered a sent message sits in the receiving
+/// session's file, kept once that turn is proven finished. Saved in the
+/// receipt only, like `NativeWatchV1`: never in an event, a command answer or
+/// the page's types. No hash and no text: only the file and two offsets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeReplySpanV1 {
+    /// The receiving session's own file, as resolved at dispatch.
+    pub session_file: String,
+    /// Just after the line that took the message.
+    pub start: u64,
+    /// Just after the line that ended the turn that took it.
+    pub end: u64,
+    /// That ending's own time (ms). The step may end later than our first
+    /// ending, so the reply is checked against this. Absent in places kept
+    /// before it was recorded: those use the step's time, as then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+}
+
+/// The receiving session's reply, read on demand and never kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NativeReplyV1 {
+    /// At most `MAX_REPLY_BYTES`, cut on a character boundary.
+    pub text: String,
+    pub truncated: bool,
+    /// The whole reply's size in bytes.
+    pub size_bytes: usize,
 }
 
 /// The lowercase hex SHA-256 of a message, the same form the courier uses.
@@ -649,6 +733,25 @@ pub(super) fn watched(task: &RuntimeTaskProjectionV1, now: DateTime<Utc>) -> boo
 /// whose hash and file path should leave the saved receipt.
 pub(super) fn watch_is_over(task: &RuntimeTaskProjectionV1, now: DateTime<Utc>) -> bool {
     task.native_watch.is_some() && is_native_send(task) && !watched(task, now)
+}
+
+/// The kept place of a finished reply, while it may still be read: the
+/// ending is `Finished` and less than `REPLY_KEPT_MS` old.
+pub(super) fn kept_reply(
+    task: &RuntimeTaskProjectionV1,
+    now: DateTime<Utc>,
+) -> Option<&NativeReplySpanV1> {
+    let ending = task.native_progress?;
+    (ending.step == NativeProgressStepV1::Finished
+        && now.timestamp_millis().saturating_sub(ending.at) < REPLY_KEPT_MS)
+        .then_some(task.native_reply.as_ref())
+        .flatten()
+}
+
+/// A kept reply place whose time is up (or that no finished ending backs),
+/// and which should leave the saved receipt.
+pub(super) fn reply_is_over(task: &RuntimeTaskProjectionV1, now: DateTime<Utc>) -> bool {
+    task.native_reply.is_some() && kept_reply(task, now).is_none()
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,26 +1398,81 @@ pub(super) use records::*;
 pub(super) struct FileCursor {
     offset: u64,
     skipping_long_line: bool,
+    /// The file first read (device, inode), where the platform says.
+    identity: Option<(u64, u64)>,
+    /// The file shrank or was replaced: this cursor reads nothing more.
+    lost: bool,
+}
+
+/// A file's (device, inode), to tell a replaced file from the one read.
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 impl FileCursor {
     /// Start where the file ended when the message was sent.
+    #[cfg(test)]
     pub(super) fn starting_at(offset: u64) -> Self {
         Self {
             offset,
-            skipping_long_line: false,
+            ..Self::default()
         }
     }
 
-    /// Complete new lines since the last call, at most `MAX_READ_PER_TICK`
-    /// bytes. A file now shorter than the cursor (rotated or cut) is read
-    /// again from its start. A line longer than one read is skipped.
+    /// Start where the watch says, knowing which file was sent into when
+    /// the watch recorded it: another file at that path is never read.
+    pub(super) fn following(watch: &NativeWatchV1) -> Self {
+        Self {
+            offset: watch.session_file_length,
+            identity: watch
+                .session_file_identity
+                .map(|identity| (identity.dev, identity.ino)),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the file shrank or was replaced since it was first read.
+    pub(super) fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// `read_new_ending` without the offsets.
+    #[cfg(test)]
     pub(super) fn read_new(&mut self, path: &Path) -> Option<Vec<Vec<u8>>> {
+        self.read_new_ending(path)
+            .map(|lines| lines.into_iter().map(|(_, line)| line).collect())
+    }
+
+    /// Complete new lines since the last call, at most `MAX_READ_PER_TICK`
+    /// bytes, each with the file offset just after its newline. A file now
+    /// shorter than the cursor (cut or rotated), or another file at the same
+    /// path, is no longer the file being followed: the cursor is lost and
+    /// reads nothing more, from that file or any other. A line longer than
+    /// one read is skipped.
+    ///
+    /// Named limit: a file cut and rewritten in place (same inode) that has
+    /// grown past the cursor again by the next read is not told apart. Both
+    /// apps only ever append to a session file.
+    pub(super) fn read_new_ending(&mut self, path: &Path) -> Option<Vec<(u64, Vec<u8>)>> {
+        if self.lost {
+            return Some(Vec::new());
+        }
         let mut file = File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        if len < self.offset {
-            self.offset = 0;
-            self.skipping_long_line = false;
+        let metadata = file.metadata().ok()?;
+        let identity = file_identity(&metadata);
+        let replaced = matches!((self.identity, identity), (Some(seen), Some(now)) if seen != now);
+        self.identity = self.identity.or(identity);
+        let len = metadata.len();
+        if replaced || len < self.offset {
+            self.lost = true;
+            return Some(Vec::new());
         }
         let start = self.offset;
         file.seek(SeekFrom::Start(start)).ok()?;
@@ -1345,13 +1503,16 @@ impl FileCursor {
             return Some(Vec::new());
         }
         self.offset = start + (consumed + complete) as u64;
-        Some(
-            body[..complete]
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .map(<[u8]>::to_vec)
-                .collect(),
-        )
+        let mut at = start + consumed as u64;
+        let mut lines = Vec::new();
+        for line in body[..complete].split_inclusive(|byte| *byte == b'\n') {
+            at += line.len() as u64;
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            if !line.is_empty() {
+                lines.push((at, line.to_vec()));
+            }
+        }
+        Some(lines)
     }
 }
 
@@ -1395,6 +1556,35 @@ pub(super) struct ClaudeTrack {
     /// The latest `end_turn` in our span, and no later once only
     /// "finished" is left: then it is our own ending's time.
     last_end_at: Option<i64>,
+    /// The file offset just after the line being folded in, when known.
+    line_end: Option<u64>,
+    /// Just after the pick-up line.
+    picked_end: Option<u64>,
+    /// Our first proven ending after pick-up: it fixes the reply place and
+    /// `joined`; nothing later moves either. The step may still go on.
+    first_end: Option<FirstEndingV1>,
+    /// Another prompt (a person's, or another peer's) joined our running
+    /// turn: its ending answers both, so its reply is no one message's.
+    joined: bool,
+    /// Before pick-up: the lines read since the send show a turn running
+    /// (and not yet ended), so a pick-up now lands inside it.
+    running_before_pick_up: bool,
+    /// The look back before the send has been made.
+    seeded: bool,
+}
+
+/// Our first proven ending after pick-up: an `end_turn`, an interrupt or an
+/// error reply. Only an `end_turn` gives a reply place: when an interrupt or
+/// an error comes first, no place is ever kept, even if the session goes on
+/// and later ends its turn (a lost reply, on the safe side).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FirstEndingV1 {
+    /// It was an `end_turn`.
+    finished: bool,
+    /// Just after the ending line, when known.
+    line_end: Option<u64>,
+    /// The ending's own time (ms).
+    at: Option<i64>,
 }
 
 /// How a later `user` line in our span is marked.
@@ -1445,6 +1635,106 @@ fn is_interrupt_line(value: &serde_json::Value) -> bool {
     }
 }
 
+/// A line Claude Code marks as not the session's own conversation: a meta
+/// line, a compaction summary, or a helper agent's line. The same four
+/// markers hide a line from the session's own list (`connected_brain`'s
+/// `claude_record_is_hidden`); none of them is counted as a prompt.
+///
+/// Named limit: a person's command written wholly as meta lines, with no
+/// visible line of its own, would not be told apart. A person's command
+/// shows as an unmarked line, which is counted; none written only as meta
+/// lines has been seen.
+fn is_helper_line(value: &serde_json::Value) -> bool {
+    ["isMeta", "isCompactSummary", "isSummary", "isSidechain"]
+        .iter()
+        .any(|field| value.get(*field) == Some(&serde_json::Value::Bool(true)))
+}
+
+/// Whether a turn is running after `value`, or `None` when the line says
+/// nothing about it (a helper's or meta line, bookkeeping, a system line).
+/// An `end_turn`, an interrupt or an error reply ends a turn; any other
+/// assistant line, any other user line and an absorbed queue line show one
+/// running.
+///
+/// Named limits, both on the safe side or narrow:
+/// - A user line with no origin marks (for example a local slash command's
+///   own lines, which the repo's fixtures show unmarked) reads as running.
+///   If it is the last line that says before the send, the reply to that
+///   message is never handed back.
+/// - A Stop hook that blocks after an `end_turn` writes only meta feedback,
+///   so a send whose offset falls between that feedback and the next
+///   assistant line reads as not running although the turn goes on.
+fn turn_running_after(value: &serde_json::Value, kind: &str, expected: &str) -> Option<bool> {
+    if is_helper_line(value) {
+        return None;
+    }
+    match kind {
+        "assistant" => {
+            // Claude Code's own error reply ends the turn, as it does after
+            // pick-up.
+            let error_reply =
+                value.get("isApiErrorMessage") == Some(&serde_json::Value::Bool(true));
+            let reason = value
+                .get("message")
+                .and_then(|message| json_text(message, "stop_reason"));
+            Some(!error_reply && reason != Some("end_turn"))
+        }
+        "user" => Some(later_user_line(value, expected) != LaterUserLineV1::Interrupt),
+        "queue-operation" if is_absorbed_mid_turn(value) => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a turn was running where a Claude Code session file stood at
+/// `offset` (the send), from the last line before it that says, reading
+/// back at most `CLAUDE_LOOK_BACK` bytes once. Lines are parsed for keys and
+/// markers only; a peer body is only hashed. No text is taken, kept or
+/// logged. When unsure it says running, so no reply is handed back: the
+/// look-back runs out (or meets a line too long to read) before a line that
+/// says, the offset falls mid-line, or the file is shorter than it. Only the
+/// start of the file with no such line before it says not running.
+fn claude_running_at(path: &Path, offset: u64, expected: &str) -> bool {
+    let start = offset.saturating_sub(CLAUDE_LOOK_BACK);
+    let Some(buffer) = File::open(path).ok().and_then(|mut file| {
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buffer = Vec::new();
+        file.take(offset - start).read_to_end(&mut buffer).ok()?;
+        Some(buffer)
+    }) else {
+        return true;
+    };
+    if (buffer.len() as u64) < offset - start || (offset > 0 && buffer.last() != Some(&b'\n')) {
+        return true;
+    }
+    let mut body = &buffer[..];
+    if start > 0 {
+        // The first line may be cut: start after it.
+        let Some(first) = body.iter().position(|byte| *byte == b'\n') else {
+            return true;
+        };
+        body = &body[first + 1..];
+    }
+    let said = body
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter_map(|value| {
+            turn_running_after(
+                &value,
+                json_text(&value, "type").unwrap_or_default(),
+                expected,
+            )
+        })
+        .next_back();
+    said.unwrap_or(start > 0)
+}
+
+/// Claude Code's line for a queued prompt taken into the running turn
+/// (`queue-operation`, `remove`, reason `absorbed_mid_turn`).
+fn is_absorbed_mid_turn(value: &serde_json::Value) -> bool {
+    json_text(value, "operation") == Some("remove")
+        && json_text(value, "reason") == Some("absorbed_mid_turn")
+}
+
 /// Sort a later `user` line by its markers only. The one text it touches is
 /// a peer body, hashed to tell our message from another.
 fn later_user_line(value: &serde_json::Value, expected: &str) -> LaterUserLineV1 {
@@ -1472,6 +1762,64 @@ fn later_user_line(value: &serde_json::Value, expected: &str) -> LaterUserLineV1
 }
 
 impl ClaudeTrack {
+    /// `observe`, knowing where the line ends in the file, so a finished
+    /// turn's place can be kept.
+    pub(super) fn observe_ending(&mut self, end: u64, line: &[u8], sent_ms: i64, expected: &str) {
+        self.line_end = Some(end);
+        self.observe(line, sent_ms, expected);
+        self.line_end = None;
+    }
+
+    /// Before pick-up, follow whether a turn is running, from the lines
+    /// read since the send. A helper's or meta line changes nothing.
+    fn note_before_pick_up(&mut self, value: &serde_json::Value, kind: &str, expected: &str) {
+        if let Some(running) = turn_running_after(value, kind, expected) {
+            self.running_before_pick_up = running;
+        }
+    }
+
+    /// Seed "a turn is running" from the lines just before the send, once,
+    /// before anything after it is read: a turn already running when the
+    /// message was sent is then known even if the pick-up is the next line.
+    pub(super) fn seed_running_before(&mut self, path: &Path, offset: u64, expected: &str) {
+        if !self.seeded {
+            self.seeded = true;
+            self.running_before_pick_up = claude_running_at(path, offset, expected);
+        }
+    }
+
+    /// Mark our first ending; a later one changes nothing.
+    fn mark_first_end(&mut self, finished: bool, at: Option<i64>) {
+        if self.first_end.is_none() && !self.finished_only {
+            self.first_end = Some(FirstEndingV1 {
+                finished,
+                line_end: self.line_end,
+                at,
+            });
+        }
+    }
+
+    /// Another prompt came into the turn that took our message, before its
+    /// first ending. Once that ending is marked, the reply is fixed and later
+    /// turns are past it.
+    fn join_running_turn(&mut self) {
+        if self.first_end.is_none() && !self.finished_only {
+            self.joined = true;
+        }
+    }
+
+    /// Where the turn that took our message sits: from just after the
+    /// pick-up line to just after our first `end_turn` line, with that
+    /// ending's time.
+    fn finished_span(&self) -> Option<(u64, u64, Option<i64>)> {
+        if self.joined {
+            return None;
+        }
+        let first = self.first_end.filter(|first| first.finished)?;
+        let (start, end) = (self.picked_end?, first.line_end?);
+        (start < end).then_some((start, end, first.at))
+    }
+
     /// Fold one line in. Lines are parsed for a few keys; text is only hashed
     /// or checked against Claude Code's own fixed interrupt line.
     pub(super) fn observe(&mut self, line: &[u8], sent_ms: i64, expected: &str) {
@@ -1484,15 +1832,13 @@ impl ClaudeTrack {
         let kind = json_text(&value, "type").unwrap_or_default();
         let at = timestamp_ms(json_text(&value, "timestamp"));
         if self.picked_at.is_none() {
-            if at.is_none_or(|at| at < sent_ms - CLOCK_SLACK_MS) {
-                return;
-            }
             // Pick-up is only a peer `user` line whose body hash matches, at
             // or after the send (the courier's shape, seen 7 of 7, each into a
             // session that was not running). A message landing in a busy
             // session has not been seen; it shows as sent until this line
             // appears. Queue lines never count: none held the message.
-            let taken = kind == "user" && {
+            let in_time = at.is_some_and(|at| at >= sent_ms - CLOCK_SLACK_MS);
+            let taken = in_time && kind == "user" && {
                 let origin = value.get("origin");
                 let from_peer = json_text(&value, "turnOrigin") == Some("peer")
                     || origin.and_then(|origin| json_text(origin, "kind")) == Some("peer");
@@ -1503,24 +1849,43 @@ impl ClaudeTrack {
             };
             if taken {
                 self.picked_at = at;
+                self.picked_end = self.line_end;
                 self.tail = ClaudeTail::Running;
+                // Taken into a turn already running: that turn's reply
+                // answers what started it as well, so it is no one message's.
+                self.joined = self.running_before_pick_up;
+            } else {
+                self.note_before_pick_up(&value, kind, expected);
             }
             return;
         }
         match kind {
             "user" => match later_user_line(&value, expected) {
+                // A task notification is the session's own event, not another
+                // party's prompt: inside our turn it does not join it, and
+                // after our ending the step may follow the work it reports.
+                // The reply place stays at our first ending either way. Named
+                // limit: our turn's last text may speak to a notification
+                // that arrived inside it as well.
                 LaterUserLineV1::ToolResult | LaterUserLineV1::Continuation => {
                     self.tail = ClaudeTail::Running;
                 }
                 LaterUserLineV1::Interrupt => {
                     self.tail = ClaudeTail::Interrupted;
                     self.tail_at = at;
+                    self.mark_first_end(false, at);
                 }
                 LaterUserLineV1::NewPrompt => {
                     // After an ending it is someone else's turn: ours stands.
-                    // Into a running turn it is shared: the span stays open.
+                    // Into a running turn it is shared: the span stays open,
+                    // and its reply can no longer be told apart. A tool's
+                    // answer, an interrupt and a task notification are
+                    // sorted apart by `later_user_line`, by their own
+                    // markers; a helper's or meta line by `is_helper_line`.
                     if self.tail != ClaudeTail::Running {
                         self.freeze();
+                    } else {
+                        self.join_running_turn();
                     }
                 }
                 LaterUserLineV1::Unprovable => match self.tail {
@@ -1530,9 +1895,25 @@ impl ClaudeTrack {
                     }
                     // An interrupt or an error before it is ours and stands.
                     ClaudeTail::Interrupted | ClaudeTail::Failed => self.freeze(),
-                    ClaudeTail::Running => {}
+                    // Inside the running turn, a line that is not provably
+                    // a helper's or a meta line may be a prompt (a scheduled
+                    // one, an older shape with no origin): the turn is
+                    // counted as joined, so no reply is ever handed back for
+                    // a turn that might answer someone else too.
+                    ClaudeTail::Running => {
+                        if !is_helper_line(&value) {
+                            self.join_running_turn();
+                        }
+                    }
                 },
             },
+            // A queued prompt taken into the running turn: the turn answers
+            // it too.
+            "queue-operation"
+                if is_absorbed_mid_turn(&value) && self.tail == ClaudeTail::Running =>
+            {
+                self.join_running_turn();
+            }
             "assistant" => {
                 // Claude Code marks its own error reply with this flag.
                 let error_reply =
@@ -1543,6 +1924,7 @@ impl ClaudeTrack {
                 if error_reply {
                     self.tail = ClaudeTail::Failed;
                     self.tail_at = at;
+                    self.mark_first_end(false, at);
                 } else if let Some(reason) = reason {
                     if reason == "end_turn" {
                         self.tail = ClaudeTail::Finished;
@@ -1551,6 +1933,7 @@ impl ClaudeTrack {
                         if !self.finished_only {
                             self.last_end_at = at;
                         }
+                        self.mark_first_end(true, at);
                     } else {
                         self.tail = ClaudeTail::Running;
                     }
@@ -1723,6 +2106,18 @@ pub(super) struct CodexTrack {
     picked_at: Option<i64>,
     turn_seen_for_us: bool,
     outcome: Option<(NativeProgressStepV1, Option<i64>)>,
+    /// The file offset just after the line being folded in, when known.
+    line_end: Option<u64>,
+    /// Just after our message's line.
+    picked_end: Option<u64>,
+    /// Just after our own turn's `task_complete` line.
+    outcome_end: Option<u64>,
+    /// Another `user_message` arrived after ours and before our turn ended:
+    /// the turn answers both, so its reply is no one message's.
+    joined: bool,
+    /// Before pick-up: the open turn already shows something besides its
+    /// own start, so a message landing in it joins someone else's turn.
+    open_turn_busy: bool,
 }
 
 impl CodexTrack {
@@ -1748,11 +2143,33 @@ impl CodexTrack {
         };
     }
 
+    /// `observe`, knowing where the line ends in the file, so a finished
+    /// turn's place can be kept.
+    pub(super) fn observe_ending(&mut self, end: u64, line: &[u8], sent_ms: i64, expected: &str) {
+        self.line_end = Some(end);
+        self.observe(line, sent_ms, expected);
+        self.line_end = None;
+    }
+
+    /// Where our finished turn sits: from just after our message's line to
+    /// just after our own turn's `task_complete` line, with its time.
+    fn finished_span(&self) -> Option<(u64, u64, Option<i64>)> {
+        if self.joined {
+            return None;
+        }
+        let (start, end) = (self.picked_end?, self.outcome_end?);
+        let at = self.outcome.and_then(|(_, at)| at);
+        (start < end).then_some((start, end, at))
+    }
+
     /// Fold one rollout line in: `{timestamp, type, payload{type, …}}`.
     pub(super) fn observe(&mut self, line: &[u8], sent_ms: i64, expected: &str) {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
             return;
         };
+        if self.picked_at.is_none() && self.running && codex_line_shows_work(&value, expected) {
+            self.open_turn_busy = true;
+        }
         if json_text(&value, "type") != Some("event_msg") {
             return;
         }
@@ -1767,6 +2184,7 @@ impl CodexTrack {
                 self.running = true;
                 self.running_id = turn_id;
                 self.turn_changed_at = at;
+                self.open_turn_busy = false;
             }
             "user_message"
                 if self.picked_at.is_none()
@@ -1775,17 +2193,27 @@ impl CodexTrack {
                         .is_some_and(|text| same_message(text, expected)) =>
             {
                 self.picked_at = at;
+                self.picked_end = self.line_end;
                 // Only inside a turn whose start was read after dispatch,
                 // with none open at dispatch. A message outside a turn has
                 // not been seen: nothing is claimed for it.
                 if self.running && self.dispatch == CodexDispatchV1::Clear {
                     self.our_turn = self.running_id.clone();
                     self.turn_seen_for_us = true;
+                    // Landed in a turn someone else's prompt had opened:
+                    // its reply answers that prompt too.
+                    self.joined = self.open_turn_busy;
                 }
+            }
+            // Any other prompt between ours and our turn's end joins the turn.
+            // A tool's output or reasoning is never a `user_message`.
+            "user_message" if self.picked_at.is_some() && self.outcome.is_none() => {
+                self.joined = true;
             }
             "task_complete" => {
                 if ours {
                     self.outcome = Some((NativeProgressStepV1::Finished, at));
+                    self.outcome_end = self.line_end;
                 }
                 if turn_id.is_none() || turn_id == self.running_id {
                     self.running = false;
@@ -1800,6 +2228,47 @@ impl CodexTrack {
     /// Whether a turn is running in this thread, as far as the file shows.
     pub(super) fn turn_open(&self) -> bool {
         self.running
+    }
+}
+
+/// Whether a rollout line, read while a turn is open and before our message,
+/// shows that turn already at work. Shapes relied on, as this repo's own
+/// hand-built fixtures and the follower already read them (no real rollout
+/// is kept in this repo, so none of this is verified against one):
+/// `event_msg` with `task_started` / `task_complete` (`turn_id`) and
+/// `user_message` (`message`). A turn's own start, its end, and our own
+/// message (as an `event_msg` or echoed as a `response_item` user message)
+/// show nothing; neither do `token_count` events and `turn_context` or
+/// `session_meta` lines, which are bookkeeping. Every other line, of any
+/// shape, counts as work: when unsure, the turn is someone else's.
+fn codex_line_shows_work(value: &serde_json::Value, expected: &str) -> bool {
+    let payload = value.get("payload");
+    let payload_type = payload.and_then(|payload| json_text(payload, "type"));
+    match json_text(value, "type") {
+        Some("turn_context" | "session_meta") => false,
+        Some("event_msg") => match payload_type {
+            Some("task_started" | "task_complete" | "token_count") => false,
+            Some("user_message") => !payload
+                .and_then(|payload| json_text(payload, "message"))
+                .is_some_and(|text| same_message(text, expected)),
+            _ => true,
+        },
+        Some("response_item") if payload_type == Some("message") => {
+            let ours = payload.is_some_and(|payload| {
+                json_text(payload, "role") == Some("user")
+                    && payload
+                        .get("content")
+                        .and_then(|content| content.as_array())
+                        .is_some_and(|items| {
+                            items.iter().any(|item| {
+                                json_text(item, "text")
+                                    .is_some_and(|text| same_message(text, expected))
+                            })
+                        })
+            });
+            !ours
+        }
+        _ => true,
     }
 }
 
@@ -1876,6 +2345,185 @@ impl Track {
     /// followed: its watch ends at once.
     fn never_followable(&self) -> bool {
         matches!(self, Self::Codex(_, codex) if codex.dispatch == CodexDispatchV1::NotClear)
+    }
+
+    /// The session's file shrank or was replaced since it was first read.
+    fn lost_track(&self) -> bool {
+        match self {
+            Self::Claude(cursor, _) | Self::Codex(cursor, _) => cursor.lost(),
+        }
+    }
+
+    /// Another prompt joined the turn that took the message.
+    fn joined(&self) -> bool {
+        match self {
+            Self::Claude(_, claude) => claude.joined,
+            Self::Codex(_, codex) => codex.joined,
+        }
+    }
+
+    /// Where the finished turn that took the message sits in `session_file`.
+    fn reply_span(&self, session_file: &str) -> Option<NativeReplySpanV1> {
+        let (start, end, ended_at) = match self {
+            Self::Claude(_, claude) => claude.finished_span()?,
+            Self::Codex(_, codex) => codex.finished_span()?,
+        };
+        Some(NativeReplySpanV1 {
+            session_file: session_file.to_owned(),
+            start,
+            end,
+            ended_at,
+        })
+    }
+}
+
+/// The reply in a finished turn's span, or `None` when it cannot be shown to
+/// be that turn's: the file is not a regular file inside `root` (checked
+/// again on the file actually opened), is shorter than the span, or the
+/// span's last line is not an ending written at the span's own ending time
+/// (`step_at`, the step's time, for a place kept without one). Reads at
+/// most `MAX_READ_PER_TICK` bytes, once, from the span's end backwards. Only
+/// the reply's text is taken: never thinking, tool calls or tool results,
+/// nothing before the message or after the end. A proven ending with no
+/// text gives an empty reply.
+pub(super) fn read_reply(
+    root: &Path,
+    span: &NativeReplySpanV1,
+    runtime_family: &str,
+    step_at: i64,
+) -> Option<NativeReplyV1> {
+    if span.start >= span.end {
+        return None;
+    }
+    let ended_at = span.ended_at.unwrap_or(step_at);
+    let path = checked_session_file_in(root, &span.session_file)?;
+    let mut file = File::open(&path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || !same_file(&opened, &path) || opened.len() < span.end {
+        return None;
+    }
+    let from = span.start.max(span.end.saturating_sub(MAX_READ_PER_TICK));
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buffer = Vec::new();
+    file.take(span.end - from).read_to_end(&mut buffer).ok()?;
+    if (buffer.len() as u64) < span.end - from || buffer.last() != Some(&b'\n') {
+        return None;
+    }
+    let mut body = &buffer[..buffer.len() - 1];
+    if from > span.start {
+        // The window starts inside the turn: its first line may be cut.
+        let first = body.iter().position(|byte| *byte == b'\n')?;
+        body = &body[first + 1..];
+    }
+    let lines = body
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .collect::<Vec<_>>();
+    let ending = lines.last()?;
+    if timestamp_ms(json_text(ending, "timestamp")) != Some(ended_at) {
+        return None;
+    }
+    let text = if runtime_family == "codex" {
+        codex_reply(ending)?
+    } else {
+        claude_reply(&lines)?
+    };
+    Some(bounded_reply(text))
+}
+
+/// Whether the file opened is the one `path` names now: a swap between the
+/// check and the open is refused.
+#[cfg(unix)]
+fn same_file(opened: &std::fs::Metadata, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|named| (named.dev(), named.ino()) == (opened.dev(), opened.ino()))
+}
+
+#[cfg(not(unix))]
+fn same_file(_opened: &std::fs::Metadata, _path: &Path) -> bool {
+    true
+}
+
+/// Claude Code: the last line must be the `end_turn` reply; the reply is the
+/// `text` blocks of assistant lines after the span's last `user` line (a
+/// tool's answer, or anything else a person or the host wrote). Lines of a
+/// helper agent (`isSidechain: true`) are not the session's reply.
+fn claude_reply(lines: &[serde_json::Value]) -> Option<String> {
+    let ending = lines.last()?;
+    if json_text(ending, "type") != Some("assistant")
+        || ending
+            .get("message")
+            .and_then(|message| json_text(message, "stop_reason"))
+            != Some("end_turn")
+    {
+        return None;
+    }
+    let mut texts: Vec<&str> = Vec::new();
+    for line in lines {
+        if line.get("isSidechain") == Some(&serde_json::Value::Bool(true)) {
+            continue;
+        }
+        match json_text(line, "type") {
+            Some("user") => texts.clear(),
+            Some("assistant") => {
+                let items = line
+                    .get("message")
+                    .and_then(|message| message.get("content"))
+                    .and_then(|content| content.as_array());
+                for item in items.into_iter().flatten() {
+                    if json_text(item, "type") == Some("text") {
+                        if let Some(text) = json_text(item, "text") {
+                            texts.push(text);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(texts.join("\n\n"))
+}
+
+/// Codex: the last line must be the turn's `task_complete`; the reply is
+/// the `last_agent_message` it carries (`null` is a turn with no text).
+///
+/// Not verified on real files: this field is taken from a scout's reading
+/// of Codex rollouts and appears in no other code or test in this repo.
+/// When it is missing or not text, nothing is claimed.
+fn codex_reply(ending: &serde_json::Value) -> Option<String> {
+    let payload = ending.get("payload")?;
+    if json_text(ending, "type") != Some("event_msg")
+        || json_text(payload, "type") != Some("task_complete")
+    {
+        return None;
+    }
+    match payload.get("last_agent_message")? {
+        serde_json::Value::Null => Some(String::new()),
+        serde_json::Value::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// At most `MAX_REPLY_BYTES`, cut on a character boundary.
+fn bounded_reply(text: String) -> NativeReplyV1 {
+    let size_bytes = text.len();
+    if size_bytes <= MAX_REPLY_BYTES {
+        return NativeReplyV1 {
+            text,
+            truncated: false,
+            size_bytes,
+        };
+    }
+    let mut cut = MAX_REPLY_BYTES;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    NativeReplyV1 {
+        text: text[..cut].to_owned(),
+        truncated: true,
+        size_bytes,
     }
 }
 
@@ -2052,6 +2700,32 @@ struct LookV1<'a> {
     now_ms: i64,
 }
 
+/// One change the reader saves on a sent message's task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct NativeUpdateV1 {
+    /// A step the evidence now supports.
+    pub progress: Option<NativeProgressV1>,
+    /// The watch ends: the message's hash and file leave the receipt.
+    pub end_watch: bool,
+    /// Why it ended, when no ending came.
+    pub reason: Option<NativeFollowEndV1>,
+    /// Where a finished turn sits, kept with a `Finished` ending only.
+    pub reply: Option<NativeReplySpanV1>,
+    /// Another prompt joined that finished turn: no place is kept.
+    pub joined: bool,
+}
+
+impl NativeUpdateV1 {
+    /// The watch ends with no new step.
+    pub(super) fn end(reason: Option<NativeFollowEndV1>) -> Self {
+        Self {
+            end_watch: true,
+            reason,
+            ..Self::default()
+        }
+    }
+}
+
 /// The watched tasks, and each task whose watch is over with why.
 type WatchListV1 = (
     Vec<RuntimeTaskProjectionV1>,
@@ -2066,13 +2740,12 @@ trait TickHost {
     /// when task memory is unavailable.
     fn tasks(&mut self, now: DateTime<Utc>) -> Option<WatchListV1>;
     /// Save one update. `Ok(true)` only when it was written.
-    fn record(
-        &mut self,
-        task_id: &str,
-        progress: Option<NativeProgressV1>,
-        end_watch: bool,
-        reason: Option<NativeFollowEndV1>,
-    ) -> Result<bool, String>;
+    fn record(&mut self, task_id: &str, update: NativeUpdateV1) -> Result<bool, String>;
+    /// The tasks whose finished reply's kept place has had its time.
+    fn replies_over(&mut self, now: DateTime<Utc>) -> Vec<String>;
+    /// Drop a finished reply's kept place whose time is up. `Ok(true)` only
+    /// when it was written.
+    fn forget_reply(&mut self, task_id: &str, now: DateTime<Utc>) -> Result<bool, String>;
     fn look(
         &mut self,
         input: LookV1<'_>,
@@ -2119,14 +2792,26 @@ impl TickHost for AppHost<'_> {
         ))
     }
 
-    fn record(
-        &mut self,
-        task_id: &str,
-        progress: Option<NativeProgressV1>,
-        end_watch: bool,
-        reason: Option<NativeFollowEndV1>,
-    ) -> Result<bool, String> {
-        record_native_update(self.app, task_id, progress, end_watch, reason)
+    fn record(&mut self, task_id: &str, update: NativeUpdateV1) -> Result<bool, String> {
+        record_native_update(self.app, task_id, update)
+    }
+
+    fn replies_over(&mut self, now: DateTime<Utc>) -> Vec<String> {
+        memory().lock().map_or_else(
+            |_| Vec::new(),
+            |state| {
+                state
+                    .projections
+                    .values()
+                    .filter(|task| reply_is_over(task, now))
+                    .map(|task| task.task_id.clone())
+                    .collect()
+            },
+        )
+    }
+
+    fn forget_reply(&mut self, task_id: &str, now: DateTime<Utc>) -> Result<bool, String> {
+        forget_native_reply(self.app, task_id, now)
     }
 
     fn look(
@@ -2240,7 +2925,11 @@ fn watch_tasks(
     // A day passed, or the send could not be read back: the watch ends,
     // saying why unless an ending came first.
     for (task_id, reason) in over {
-        let _ = host.record(&task_id, None, true, reason);
+        let _ = host.record(&task_id, NativeUpdateV1::end(reason));
+    }
+    // A finished reply's place is kept for a day after its ending, no longer.
+    for task_id in host.replies_over(now) {
+        let _ = host.forget_reply(&task_id, now);
     }
     reader
         .tracks
@@ -2263,15 +2952,9 @@ fn watch_tasks(
             .entry(task.task_id.clone())
             .or_insert_with(|| TaskTrack {
                 track: if task.runtime_family == "codex" {
-                    Track::Codex(
-                        FileCursor::starting_at(watch.session_file_length),
-                        CodexTrack::default(),
-                    )
+                    Track::Codex(FileCursor::following(watch), CodexTrack::default())
                 } else {
-                    Track::Claude(
-                        FileCursor::starting_at(watch.session_file_length),
-                        ClaudeTrack::default(),
-                    )
+                    Track::Claude(FileCursor::following(watch), ClaudeTrack::default())
                 },
                 last_change: instant,
                 next_look: instant,
@@ -2290,19 +2973,43 @@ fn watch_tasks(
                 &mut entry.track,
                 &mut codex_now,
             );
+            // The file shrank or was replaced: the follow ends, the last
+            // proven step stays, and nothing later in it is read as ours.
+            if entry.track.lost_track() {
+                let reason = (!current.is_some_and(|progress| progress.step.is_final()))
+                    .then_some(NativeFollowEndV1::LostTrack);
+                let _ = host.record(&task.task_id, NativeUpdateV1::end(reason));
+                continue;
+            }
             // Never followable: end the watch now, saying why. Nothing is
             // claimed for it, and the next tick no longer watches it.
             if entry.track.never_followable() {
                 let reason = (!current.is_some_and(|progress| progress.step.is_final()))
                     .then_some(NativeFollowEndV1::CouldNeverBeFollowed);
-                let _ = host.record(&task.task_id, None, true, reason);
+                let _ = host.record(&task.task_id, NativeUpdateV1::end(reason));
                 continue;
             }
             // A reading that would lower the step is ignored: no write, no
             // event. Only a write that happened counts.
             if let Some(step) = step.filter(|step| progress_may_replace(current, *step)) {
+                // A finished turn's place is kept with the ending, in the
+                // same write: the only thing that outlives the watch.
+                let finished = step.step == NativeProgressStepV1::Finished;
+                let joined = finished && entry.track.joined();
+                let reply = finished
+                    .then(|| entry.track.reply_span(&watch.session_file))
+                    .flatten();
                 if matches!(
-                    host.record(&task.task_id, Some(step), step.step.is_final(), None),
+                    host.record(
+                        &task.task_id,
+                        NativeUpdateV1 {
+                            progress: Some(step),
+                            end_watch: step.step.is_final(),
+                            reason: None,
+                            reply,
+                            joined,
+                        }
+                    ),
                     Ok(true)
                 ) {
                     entry.last_change = instant;
@@ -2342,11 +3049,26 @@ fn look(
 ) -> Option<NativeProgressV1> {
     let root = native_sources::current_profile_root(&input.task.runtime_family).ok()?;
     let path = checked_session_file_in(&root, &input.watch.session_file)?;
+    look_at(&path, &input, track, codex_now)
+}
+
+/// `look` once the session's file is found: read on, and say the step.
+fn look_at(
+    path: &Path,
+    input: &LookV1<'_>,
+    track: &mut Track,
+    codex_now: &mut HashMap<Uuid, SessionActivityV1>,
+) -> Option<NativeProgressV1> {
     let sent_ms = timestamp_ms(Some(&input.task.started_at))?;
     match track {
         Track::Claude(cursor, track) => {
-            for line in cursor.read_new(&path)? {
-                track.observe(&line, sent_ms, &input.watch.message_sha256);
+            track.seed_running_before(
+                path,
+                input.watch.session_file_length,
+                &input.watch.message_sha256,
+            );
+            for (end, line) in cursor.read_new_ending(path)? {
+                track.observe_ending(end, &line, sent_ms, &input.watch.message_sha256);
             }
             claude_step(
                 track,
@@ -2357,14 +3079,19 @@ fn look(
         Track::Codex(cursor, track) => {
             if track.dispatch_unread() {
                 track.set_dispatch(codex_turn_open_before(
-                    &path,
+                    path,
                     input.watch.session_file_length,
                 ));
             }
-            for line in cursor.read_new(&path)? {
-                track.observe(&line, sent_ms, &input.watch.message_sha256);
+            for (end, line) in cursor.read_new_ending(path)? {
+                track.observe_ending(end, &line, sent_ms, &input.watch.message_sha256);
             }
-            let recent = std::fs::metadata(&path)
+            // A file that is no longer the one followed says nothing about
+            // the session, not even whether it is working.
+            if cursor.lost() {
+                return None;
+            }
+            let recent = std::fs::metadata(path)
                 .and_then(|meta| meta.modified())
                 .ok()
                 .and_then(|modified| SystemTime::now().duration_since(modified).ok())

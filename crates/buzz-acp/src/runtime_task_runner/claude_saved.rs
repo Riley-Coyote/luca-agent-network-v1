@@ -149,7 +149,7 @@ pub(super) async fn ensure_unclaimed(
                 _ => false,
             };
             if !owned {
-                return Err(AcpError::Protocol("native Claude session already has an active controller; send a message there instead".into()));
+                return Err(AcpError::Protocol("native Claude session already has an active controller. Propose again with operation send_message; the owner confirms once more.".into()));
             }
         }
         Ok(())
