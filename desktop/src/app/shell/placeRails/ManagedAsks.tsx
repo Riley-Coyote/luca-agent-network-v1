@@ -44,12 +44,32 @@ export type AskCommon = {
   openTestId?: string;
 } & { [attribute: `data-${string}`]: string };
 
-/** The answers a permission card offers, in its words. */
-const PERMISSION_TENSE_LABEL: Record<VisiblePermissionTense, string> = {
-  always: "Always",
+/**
+ * The words a permission ask says, on every framed page that draws one (a
+ * room, Needs you, a Notebook, Home, the app page): one table (WP-82c, after
+ * WP-16's rule that the same ask reads the same wherever it is drawn). The
+ * companion-setup review keeps its own words.
+ */
+export const PERMISSION_ANSWER_WORDS: Record<VisiblePermissionTense, string> = {
+  always: "Always here",
   deny: "Deny",
-  once: "Once",
+  once: "Allow once",
 };
+
+/** The one order those answers sit in: the one-time answer last, never a
+ *  remembered grant as the closing choice. Keyboard order follows it. */
+export const PERMISSION_ANSWER_ORDER: readonly VisiblePermissionTense[] = [
+  "deny",
+  "always",
+  "once",
+];
+
+/** Sort a permission ask's answers into the one order. */
+function inAnswerOrder<T extends { key: string }>(answers: T[]): T[] {
+  const rank = (key: string) =>
+    PERMISSION_ANSWER_ORDER.indexOf(key as VisiblePermissionTense);
+  return [...answers].sort((a, b) => rank(a.key) - rank(b.key));
+}
 
 /** "Saving…" only where the answer is written down; everything else is sent. */
 function busyLabel(key: string): string {
@@ -63,7 +83,7 @@ function readAsList(names: string[]): string {
 }
 
 /**
- * What "Always" will write down. A compound command is remembered a segment
+ * What "Always here" will write down. A compound command is remembered a segment
  * at a time, so the ask names every one rather than letting the owner
  * discover them in Settings afterwards.
  */
@@ -140,21 +160,20 @@ export function useAskFocusHandoff(
   return { listRef, onFocus };
 }
 
-/** A permission: Deny · Once (and Always, where the desktop offers it), its
- *  action preview, where it runs and what Always remembers behind Details. */
+/** A permission: Deny · Always here (where the desktop offers it) · Allow
+ *  once, the same words and order on every page; its summary says where it
+ *  runs, and its action preview and what Always here remembers sit behind
+ *  Details. */
 export function PermissionAsk({
   common,
-  fullWords = false,
   pending,
   surface = false,
   summary,
 }: {
   common: AskCommon;
-  /** The app page says its answers in full ("Allow once"), as a room's ask
-   *  does, and keeps the row's own order. */
-  fullWords?: boolean;
   pending: PendingManagedPermission;
-  /** Conversation-only presentation; the authority and wire values stay shared. */
+  /** A conversation's own stack: layout only. Words and order are the same
+   *  everywhere; the authority and wire values stay shared. */
   surface?: boolean;
   summary: string;
 }) {
@@ -196,17 +215,21 @@ export function PermissionAsk({
           },
         ]
       : [
-          { key: "deny", label: "Deny", run: () => answer("deny") },
+          {
+            key: "deny",
+            label: PERMISSION_ANSWER_WORDS.deny,
+            run: () => answer("deny"),
+          },
           {
             key: "once",
-            label: "Once",
+            label: PERMISSION_ANSWER_WORDS.once,
             run: () => answer("once", "allow_once"),
           },
           ...(canRememberCapabilityPermission(request)
             ? [
                 {
                   key: "always",
-                  label: "Always here",
+                  label: PERMISSION_ANSWER_WORDS.always,
                   run: () => answer("always", "always_allow"),
                 },
               ]
@@ -214,7 +237,7 @@ export function PermissionAsk({
         ]
     : visiblePermissionTenses(offer).map((tense) => ({
         key: tense,
-        label: PERMISSION_TENSE_LABEL[tense],
+        label: PERMISSION_ANSWER_WORDS[tense],
         run: () => answer(tense, undefined, PERMISSION_TENSE_WIRE_VALUE[tense]),
       }));
   const remembered =
@@ -230,13 +253,12 @@ export function PermissionAsk({
     : offer.projectLabel
       ? `In ${offer.projectLabel}`
       : "Outside your projects";
-  // Keep keyboard order the same as visual order. One-time permission is the
-  // primary choice, never a remembered grant. Page rows retain their layout.
-  const presentedAnswers = surface
-    ? [...answers].sort(
-        (a, b) => Number(a.key === "once") - Number(b.key === "once"),
-      )
-    : answers;
+  // The summary says where it runs, on every page, and the open control
+  // speaks the same line the row shows.
+  const summaryLine = whereLine ? `${summary} · ${whereLine}` : summary;
+  // The setup review keeps its own words and order; every other ask sits in
+  // the one order, wherever it is drawn.
+  const presentedAnswers = companionSetup ? answers : inAnswerOrder(answers);
   return (
     <PlaceAskRow
       {...common}
@@ -252,13 +274,7 @@ export function PermissionAsk({
         >
           {busy === each.key && each.key !== "deny"
             ? busyLabel(each.key)
-            : companionSetup
-              ? each.label
-              : (surface || fullWords) && each.key === "once"
-                ? "Allow once"
-                : (surface || fullWords) && each.key === "always"
-                  ? "Always here"
-                  : each.label}
+            : each.label}
         </PlaceQuietButton>
       ))}
       extra={
@@ -271,7 +287,7 @@ export function PermissionAsk({
           </PlaceAskLink>
         ) : null
       }
-      openLabel={`${title}, ${summary}. Open the conversation`}
+      openLabel={`${title}, ${summaryLine}. Open the conversation`}
       panel={
         details ? (
           <div className="luca-ask-details" data-testid="needs-you-details">
@@ -290,7 +306,7 @@ export function PermissionAsk({
       }
       summary={
         <>
-          {surface && whereLine ? `${summary} · ${whereLine}` : summary}
+          {summaryLine}
           {/* In its own conversation the card says when it was asked; in a
               list, the note says how long it has waited (WP-82). */}
           {common.onOpen ? null : <AskedAtNote askedAtMs={pending.askedAtMs} />}
