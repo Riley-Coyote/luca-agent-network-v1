@@ -2,6 +2,11 @@ import * as React from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
+import {
+  type FollowedNeedItem,
+  FollowedNeedRow,
+  useFollowedNeedItems,
+} from "@/app/shell/placeRails/FollowedNeedsList";
 import { useAskFocusHandoff } from "@/app/shell/placeRails/ManagedAsks";
 import {
   NeedsYouAsk,
@@ -60,6 +65,7 @@ import {
   homeBaseSince,
   homeBaseTalkLine,
   homeBaseWaiting,
+  homeBaseWaitingSlice,
   homeBaseWhen,
 } from "./homeBaseModel";
 import { HomeBaseTop } from "./HomeBaseTop";
@@ -261,6 +267,7 @@ export function HomeBaseLive({
   const name = useProfileQuery().data?.displayName;
   const standing = useNeedsYouStanding();
   const needs = useNeedsYouItemsOf(standing);
+  const followed = useFollowedNeedItems(standing.followed);
   const lists = useHomeNativeSessionLists(companion);
   const conversations = useConversations();
   const moving = tasks.filter(dashboardTaskInMotion);
@@ -408,7 +415,9 @@ export function HomeBaseLive({
   const sentence =
     arrived && waiting.known && (tasksStanding !== "unanswered" || overdue)
       ? homeBaseSentence(
-          waiting.failed.length > 0 ? null : needs.items.length,
+          waiting.failed.length > 0
+            ? null
+            : needs.items.length + followed.length,
           tasksStanding === "answered" ? moving.length : null,
         )
       : null;
@@ -452,6 +461,7 @@ export function HomeBaseLive({
               failed={
                 waiting.failed.length > 0 ? again("waiting", retryFailed) : null
               }
+              followed={followed}
               needs={needs}
               page={pageRef}
             />
@@ -538,22 +548,25 @@ export function HomeBaseLive({
  *  reads only the lists that failed (WP-68). */
 function Waiting({
   failed,
+  followed,
   needs,
   page,
 }: {
   /** Reads again the lists that failed, when any did. */
   failed: FailedPart["retry"] | null;
+  followed: readonly FollowedNeedItem[];
   needs: ReturnType<typeof useNeedsYouItemsOf>;
   /** Home itself, to find what follows this section. */
   page: React.RefObject<HTMLElement | null>;
 }) {
   const { goNeedsYou } = useAppNavigation();
-  const shown = needs.items.slice(0, 5);
+  const {
+    more,
+    shownFollowed,
+    shownItems: shown,
+  } = homeBaseWaitingSlice(needs.items, followed, 5);
   // An answered ask leaves while it holds focus: focus moves to the next.
-  const keys = React.useMemo(
-    () => needs.items.slice(0, 5).map((item) => item.key),
-    [needs.items],
-  );
+  const keys = React.useMemo(() => shown.map((item) => item.key), [shown]);
   // After the last, it goes on down the page: to the first row of the next
   // section, or to the message bar when none follows; never to the page
   // itself. Looked for when it is needed, as the page is then.
@@ -604,7 +617,11 @@ function Waiting({
     [answeredHere],
   );
   const settled = useSettledProjectRequests(answeredIds);
-  if (shown.length === 0 && settled.lines.length === 0 && !failed) return null;
+  if (
+    shown.length + shownFollowed.length + settled.lines.length === 0 &&
+    !failed
+  )
+    return null;
   // A line stands where its own row stood, so a line made later from a row
   // below it follows it.
   const standing = answeredHere.filter(({ requestId }) =>
@@ -657,7 +674,14 @@ function Waiting({
     );
     placeLines(item.key);
   }
-  const more = needs.items.length - shown.length;
+  for (const item of shownFollowed)
+    rows.push(
+      <FollowedNeedRow
+        item={item}
+        key={item.task.taskId}
+        nameOf={needs.nameOf}
+      />,
+    );
   return (
     <Section
       label="Waiting on you"
@@ -667,7 +691,7 @@ function Waiting({
         <>
           {more > 0 ? (
             <More onClick={() => void goNeedsYou()}>
-              {more} more in Activity
+              {more} more in Needs you
             </More>
           ) : null}
           {failed ? (
