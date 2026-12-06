@@ -2095,29 +2095,40 @@ fn bounded_text(value: &str, max: usize, label: &str) -> Result<String, String> 
     Ok(value.to_owned())
 }
 
-/// What the card shows as the text to be sent: the whole message, for
-/// `send_message` only. The host delivers it unchanged (Claude Code's own
-/// courier refuses any other bytes; Codex takes it as one argument).
+/// What the card shows as the text to be sent: the whole text, for anything
+/// that puts words into a session the person already has (`send_message`
+/// and `continue_session`). The host delivers it unchanged (Claude Code's
+/// own courier refuses any other bytes; Codex takes it as one argument).
 fn proposal_message(operation: RuntimeTaskOperationV1, prompt: &str) -> Option<String> {
-    (operation == RuntimeTaskOperationV1::SendMessage).then(|| prompt.to_owned())
+    matches!(
+        operation,
+        RuntimeTaskOperationV1::SendMessage | RuntimeTaskOperationV1::ContinueSession
+    )
+    .then(|| prompt.to_owned())
 }
 
-/// The one decision on which text goes out after approval. A message sends
-/// exactly the card's `message` or nothing: never a brief, never another
-/// text. Anything else sends the owner's verified brief when one was
-/// fetched, otherwise `prompt`.
+/// The one decision on which text goes out after approval. A message or a
+/// continued session gets exactly the card's `message` or nothing: never a
+/// brief, never another text. A new task sends the owner's verified brief
+/// when one was fetched, otherwise `prompt`.
 fn outgoing_text(
     operation: RuntimeTaskOperationV1,
     card_message: Option<String>,
     prompt: String,
     brief: Option<String>,
 ) -> Result<String, String> {
-    if operation != RuntimeTaskOperationV1::SendMessage {
-        return Ok(brief.unwrap_or(prompt));
-    }
+    let refusal = match operation {
+        RuntimeTaskOperationV1::NewTask => return Ok(brief.unwrap_or(prompt)),
+        RuntimeTaskOperationV1::SendMessage => {
+            "A message sends only the text shown on its card. Nothing was sent."
+        }
+        RuntimeTaskOperationV1::ContinueSession => {
+            "A continued session gets only the text shown on its card. Nothing was sent."
+        }
+    };
     match (card_message, brief) {
         (Some(message), None) => Ok(message),
-        _ => Err("A message sends only the text shown on its card. Nothing was sent.".into()),
+        _ => Err(refusal.into()),
     }
 }
 
@@ -2628,25 +2639,48 @@ mod tests {
             let refused = outgoing_text(send, card, prompt.clone(), brief).unwrap_err();
             assert!(refused.ends_with("Nothing was sent."), "{refused}");
         }
-        for operation in [
-            RuntimeTaskOperationV1::NewTask,
-            RuntimeTaskOperationV1::ContinueSession,
+        // A new task's card carries no text: it sends the brief, else the prompt.
+        let new_task = RuntimeTaskOperationV1::NewTask;
+        assert_eq!(proposal_message(new_task, &prompt), None);
+        let mut other = proposal_in("proposal-2", "conversation-1", "2026-12-05T00:00:00Z");
+        other.operation = new_task;
+        other.message = proposal_message(new_task, &prompt);
+        assert!(serde_json::to_value(&other)
+            .unwrap()
+            .get("message")
+            .is_none());
+        assert_eq!(
+            outgoing_text(new_task, None, prompt.clone(), None).unwrap(),
+            prompt
+        );
+        assert_eq!(
+            outgoing_text(new_task, None, prompt.clone(), Some("Brief.".into())).unwrap(),
+            "Brief."
+        );
+        // A continued session is shown whole on its card, and gets exactly
+        // that text or nothing.
+        let continued = RuntimeTaskOperationV1::ContinueSession;
+        let mut continue_ask = proposal_in("proposal-3", "conversation-1", "2026-12-05T00:00:00Z");
+        continue_ask.operation = continued;
+        continue_ask.message = proposal_message(continued, &prompt);
+        assert_eq!(
+            serde_json::to_value(&continue_ask).unwrap()["message"],
+            serde_json::json!(text)
+        );
+        let card = continue_ask.message.take();
+        let sent = outgoing_text(continued, card.clone(), "something else".into(), None).unwrap();
+        assert_eq!(sent.as_bytes(), text.as_bytes());
+        for (card, brief) in [
+            (card.clone(), Some("A made-up brief.".to_owned())),
+            (None, None),
+            (None, Some("A made-up brief.".to_owned())),
         ] {
-            assert_eq!(proposal_message(operation, &prompt), None);
-            let mut other = proposal_in("proposal-2", "conversation-1", "2026-12-05T00:00:00Z");
-            other.operation = operation;
-            other.message = proposal_message(operation, &prompt);
-            assert!(serde_json::to_value(&other)
-                .unwrap()
-                .get("message")
-                .is_none());
             assert_eq!(
-                outgoing_text(operation, None, prompt.clone(), None).unwrap(),
-                prompt
-            );
-            assert_eq!(
-                outgoing_text(operation, None, prompt.clone(), Some("Brief.".into())).unwrap(),
-                "Brief."
+                outgoing_text(continued, card, prompt.clone(), brief),
+                Err(
+                    "A continued session gets only the text shown on its card. Nothing was sent."
+                        .to_owned()
+                )
             );
         }
     }
@@ -2721,6 +2755,51 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    #[test]
+    fn a_continues_text_is_checked_exactly_as_a_sends() {
+        let send = RuntimeTaskOperationV1::SendMessage;
+        let continued = RuntimeTaskOperationV1::ContinueSession;
+        let title = Some("Rerun the checks");
+        // Invisible characters, in the text or in a given title.
+        for hidden in ['\u{200b}', '\u{202e}', '\u{e0041}', '\u{34f}', '\u{fe00}'] {
+            let text = format!("Please rerun{hidden} the made-up checks.");
+            for operation in [send, continued] {
+                assert_eq!(
+                    proposal_texts(&text, title, operation),
+                    Err(HIDDEN_TEXT_REFUSAL.to_owned()),
+                    "{operation:?}"
+                );
+                let hidden_title = format!("Rerun{hidden} the checks");
+                assert_eq!(
+                    proposal_texts("Please rerun.", Some(&hidden_title), operation),
+                    Err(HIDDEN_TEXT_REFUSAL.to_owned()),
+                    "{operation:?}"
+                );
+            }
+        }
+        // The bounds: empty, or past 64 KiB, is refused the same way.
+        let long = "a".repeat(64 * 1024 + 1);
+        for text in ["  \n ", long.as_str()] {
+            assert_eq!(
+                proposal_texts(text, title, continued),
+                proposal_texts(text, title, send)
+            );
+            assert!(proposal_texts(text, title, continued).is_err());
+        }
+        // Line endings made one kind, and the card shows that same text.
+        let (prompt, summary) =
+            proposal_texts("Please rerun.\r\nThen report.\r", title, continued).unwrap();
+        assert_eq!(prompt, "Please rerun.\nThen report.");
+        assert_eq!(summary, "Rerun the checks");
+        let card = proposal_message(continued, &prompt);
+        assert_eq!(
+            outgoing_text(continued, card, "something else".into(), None)
+                .unwrap()
+                .as_bytes(),
+            prompt.as_bytes()
+        );
     }
 
     #[test]
