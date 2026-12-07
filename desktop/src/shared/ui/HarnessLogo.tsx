@@ -157,11 +157,11 @@ export function HarnessLogo({
         aria-hidden={decorative ? true : undefined}
         className={cn(
           "block shrink-0 object-contain",
-          harness === "codex" && "brightness-0 dark:invert",
+          harness === "codex" && "brightness-0 [.dark_&]:invert",
           (harness === "grok" || harness === "antigravity") &&
-            "brightness-0 dark:brightness-100",
+            "brightness-0 [.dark_&]:brightness-100",
           harness === "kimi" &&
-            "drop-shadow-[0_0_0.7px_rgba(0,0,0,0.9)] dark:drop-shadow-none",
+            "drop-shadow-[0_0_0.7px_rgba(0,0,0,0.9)] [.dark_&]:drop-shadow-none",
           className,
         )}
         data-harness={harness}
