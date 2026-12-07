@@ -24,6 +24,7 @@ import { GlanceRoom } from "./GlanceRoom";
 import { HoursRoom } from "./HoursRoom";
 import { LogRoom } from "./LogRoom";
 import { MemoriesRoom } from "./MemoriesRoom";
+import { type MindLine, mindNumbers } from "./mind/mindLine";
 import { MindRoom } from "./mind/MindRoom";
 import { DIDNT_ANSWER, type NotebookView, type RoomProps } from "./roomKit";
 import { PlaceLine } from "./MnemosParts";
@@ -249,6 +250,9 @@ function MindCard({
   // (the place left or the mind switched unmount the card itself).
   const live = phase.kind === "open" && !waiting && kept;
   const mindShown = live && visible && settled && room === "mind";
+  // The mind's own line for the head, while The mind is shown (WP-87a,
+  // Decided 3): React state only, gone with the room.
+  const [mindLine, setMindLine] = React.useState<MindLine | null>(null);
   const [mindKeptFor, setMindKeptFor] = React.useState<number | null>(
     mindShown ? hold : null,
   );
@@ -259,7 +263,9 @@ function MindCard({
     <>
       <PlacePageHead
         face={<NotebookText />}
-        state={<HeadState mind={mind} />}
+        state={
+          <HeadState mind={mind} line={room === "mind" ? mindLine : null} />
+        }
         title={mind.name}
       />
       {phase.kind !== "open" ? (
@@ -295,6 +301,7 @@ function MindCard({
               mind={mind}
               notebook={notebook}
               openItem={openItem}
+              onLine={setMindLine}
               reader={reader}
               shown={mindShown}
               writes={writes}
@@ -307,10 +314,34 @@ function MindCard({
 }
 
 /** The head's one line: its numbers, then who remembers with it, each name
- *  a way to that resident's own page (WP-47, Decided 8). */
-function HeadState({ mind }: { mind: PlaceMind }) {
+ *  a way to that resident's own page (WP-47, Decided 8). In The mind, once
+ *  drawn, the numbers are the picture's own; while the pointer is on a
+ *  memory, the line is that memory's first line. */
+function HeadState({ line, mind }: { line: MindLine | null; mind: PlaceMind }) {
   const { goAgent } = useAppNavigation();
-  const numbers = stateLine({ ...mind, linked: [] });
+  const dot = React.useRef<HTMLSpanElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the line's words decide where it wraps.
+  React.useLayoutEffect(() => {
+    const el = dot.current;
+    if (!el) return;
+    return keepDotOffLineEnd(el);
+  }, [line?.counts, line?.named]);
+  if (line?.named)
+    return (
+      <span
+        className="luca-mnemos-head-named"
+        data-named=""
+        data-testid="mnemos-mind-count"
+      >
+        {line.named}
+      </span>
+    );
+  const drawn = line?.counts ? mindNumbers(mind.memories, line.counts) : null;
+  const numbers = drawn ? (
+    <span data-testid="mnemos-mind-count">{drawn}</span>
+  ) : (
+    stateLine({ ...mind, linked: [] })
+  );
   const who = linkedWords(mind);
   if (!who) return numbers;
   const link = (pubkey: string, words: string) => (
@@ -325,16 +356,25 @@ function HeadState({ mind }: { mind: PlaceMind }) {
     </button>
   );
   const [only] = mind.linked;
+  // The dot before who remembers with it is not drawn when they wrap to
+  // their own row (only in The mind, where the line is the picture's).
+  const sep = drawn ? (
+    <span className="luca-mnemos-head-dot" ref={dot}>
+      ·
+    </span>
+  ) : (
+    "·"
+  );
   if (mind.linked.length === 1 && only)
     return (
       <>
-        {numbers} · {link(only.pubkey, who)}
+        {numbers} {sep} {link(only.pubkey, who)}
       </>
     );
   const last = mind.linked.length - 1;
   return (
     <>
-      {numbers} ·{" "}
+      {numbers} {sep}{" "}
       {mind.linked.map((r, i) => (
         <React.Fragment key={r.pubkey}>
           {i === 0 ? "" : i === last ? " and " : ", "}
@@ -344,6 +384,26 @@ function HeadState({ mind }: { mind: PlaceMind }) {
       remember with this
     </>
   );
+}
+
+/** Hides a separator dot while what follows it starts the next row, so no
+ *  row ends on a hanging dot. Hidden, not taken away: the row's length is
+ *  the same either way, so it cannot flip back and forth. */
+function keepDotOffLineEnd(dot: HTMLElement) {
+  const row = dot.parentElement;
+  if (!row) return;
+  const check = () => {
+    let next = dot.nextElementSibling;
+    while (next && next.getClientRects().length === 0)
+      next = next.nextElementSibling;
+    const d = dot.getBoundingClientRect();
+    const n = next?.getClientRects()[0];
+    dot.style.visibility = n && n.top > d.bottom - 2 ? "hidden" : "";
+  };
+  check();
+  const watch = new ResizeObserver(check);
+  watch.observe(row);
+  return () => watch.disconnect();
 }
 
 /** The rail's counts from a newer Mnemos's summary and notebook. */

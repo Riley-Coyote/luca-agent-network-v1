@@ -19,7 +19,8 @@ import {
   recalledOf,
   sameReading,
 } from "./mindFeed.ts";
-import { inkOnPaper, MindFrame, memoryStorage } from "./mindFrame.ts";
+import { mindNumbers } from "./mindLine.ts";
+import { inkOnPaper, MindFrame, memoryStorage, placeCss } from "./mindFrame.ts";
 
 // ── the copy (WP-50, Decided 1) ──────────────────────────────────────
 
@@ -213,6 +214,8 @@ test("the frame is destroyed, not hidden: its element, its timers, its listener"
       fire: [1, 1, 1],
       pulse: [0, 0, 1],
       floorCss: "rgb(0 0 0)",
+      primaryCss: "rgb(230 230 230)",
+      secondaryCss: "rgb(128 128 128)",
       invert: false,
     },
     ids: () => [],
@@ -242,6 +245,8 @@ const LIGHT = {
   fire: [1, 1, 1],
   pulse: [0, 0, 1],
   floorCss: "rgb(0 0 0)",
+  primaryCss: "rgb(230 230 230)",
+  secondaryCss: "rgb(128 128 128)",
   invert: false,
 };
 
@@ -560,4 +565,50 @@ test("the frame's life says the memories are the version it was handed", async (
   assert.deepEqual(life.body.memory.states, h.life.memory.states);
   assert.equal(h.life.memory.version, "v9");
   assert.equal(lifeForFrame(h.life).memory.version, "v9");
+});
+
+// ── the mind owns its page (WP-87a) ──────────────────────────────────
+
+test("the head's one line: the place's reach, then awake only when it differs", () => {
+  const page = "3,191 memories awake · 17,498 links · since August 6";
+  assert.equal(
+    mindNumbers(3466, page),
+    "3,466 memories, 3,191 awake · 17,498 links · since August 6",
+  );
+  assert.equal(
+    mindNumbers(3191, page),
+    "3,191 memories · 17,498 links · since August 6",
+  );
+  assert.equal(mindNumbers(1, "1 memory awake"), "1 memory");
+  // A line the page words otherwise is its own, untouched.
+  assert.equal(mindNumbers(10, "something else"), "something else");
+});
+
+test("the page's look follows the app's boxes, and the names wait for the picture", () => {
+  assert.equal(placeCss(null, false), "");
+  const css = placeCss(
+    {
+      left: 28.4,
+      right: 75.6,
+      head: { left: 28, top: 30, width: 600, height: 46.5 },
+    },
+    false,
+  );
+  assert.match(css, /--app-left:28px/);
+  assert.match(css, /--app-right:76px/);
+  assert.match(css, /--app-head-height:47px/);
+  assert.doesNotMatch(css, /#regions/);
+  assert.match(placeCss(null, true), /#regions\{opacity:1;visibility:visible/);
+  // A memory picked that needs the strip's room: the strip fades away, at
+  // once with Reduce Motion, and is back when it is let go.
+  const quiet = placeCss(null, true, true);
+  assert.match(
+    quiet,
+    /#recall\{opacity:0;visibility:hidden;transition:opacity \.16s/,
+  );
+  assert.match(
+    quiet,
+    /prefers-reduced-motion:reduce\)\{#recall\{transition:none\}/,
+  );
+  assert.doesNotMatch(placeCss(null, true, false), /#recall/);
 });

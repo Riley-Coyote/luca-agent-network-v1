@@ -21,6 +21,18 @@
   );
 }
 
+/* The mind (WP-87a): every word drawn on the picture carries a halo in
+ * the card's own colour, as a map's names do in the paper's; the head's
+ * name and line here, as the page's names and strip in the frame. No
+ * scrim, no box. */
+.luca-mnemos-place:has(.luca-mnemos-mind[data-shown="true"])
+:is(.luca-place-page-name, .luca-place-page-state) {
+  text-shadow:
+    0 0 2px hsl(var(--mn-surface)),
+    0 0 4px hsl(var(--mn-surface)),
+    0 0 6px hsl(var(--mn-surface));
+}
+
 /* One rule for every piece of a mind's text, in lists and opened alike: it
  * wraps anywhere it must, and never makes what holds it wider. A section
  * added later is inside the place, so it can't forget it. */

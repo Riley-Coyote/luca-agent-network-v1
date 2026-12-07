@@ -39,7 +39,24 @@ export type MindLight = {
   pulse: Rgb;
   /** The floor as CSS, for the frame's page and its edge. */
   floorCss: string;
+  /** The app's primary and secondary inks as CSS, for the words the page
+   *  keeps showing (its regions' names, its recall strip); by day already
+   *  turned so the frame's filter lands them on the app's own. */
+  primaryCss: string;
+  secondaryCss: string;
   invert: boolean;
+};
+
+/**
+ * Where the app's own things sit over the picture, in the frame's pixels
+ * (WP-87a): the reading axis's left and right edges, measured in from the
+ * frame's sides (the right one already clear of the Quick Chat button), and
+ * the head's box. Boxes only, never words.
+ */
+export type MindInsets = {
+  left: number;
+  right: number;
+  head: { left: number; top: number; width: number; height: number };
 };
 
 export type MindFrameOptions = {
@@ -54,6 +71,9 @@ export type MindFrameOptions = {
   onHover: (id: string | null) => void;
   /** Whether it starts shown (`MindFrame.setShown`). */
   shown: boolean;
+  /** How far the page's recall strip stands above the frame's foot, from
+   *  its top edge, or null while it has none (a box, never its words). */
+  onFoot?: (fromBottom: number | null) => void;
 };
 
 /** The parts of the engine's page this frame reads (`window.__mind`). */
@@ -158,16 +178,20 @@ export function lightOf(host: HTMLElement): MindLight {
   const ink = srgbOf(style.color);
   const signal = style.getPropertyValue("--mn-signal").trim();
   const blue = srgbOf(signal ? `hsl(${signal})` : "#6d93c9");
+  const muted = style.getPropertyValue("--mn-ink-muted").trim();
+  const second = muted ? srgbOf(`hsl(${muted})`) : ink;
   const invert = luma(card) > 0.5;
-  const [floor, fire, pulse] = invert
-    ? [inkOnPaper(card), inkOnPaper(ink), inkOnPaper(blue)]
-    : [card, ink, blue];
+  const [floor, fire, pulse, secondary] = invert
+    ? [inkOnPaper(card), inkOnPaper(ink), inkOnPaper(blue), inkOnPaper(second)]
+    : [card, ink, blue, second];
   const linear = (c: Rgb) => c.map(toLinear) as Rgb;
   return {
     floor,
     fire: linear(fire),
     pulse: linear(pulse),
     floorCss: css(floor),
+    primaryCss: css(invert ? inkOnPaper(ink) : ink),
+    secondaryCss: css(secondary),
     invert,
   };
 }
@@ -178,25 +202,80 @@ export function lightOf(host: HTMLElement): MindLight {
  *  it can't be drawn. */
 const START_MS = 60_000;
 
+/** How long after the first picture the regions' names arrive (WP-87a,
+ *  Decided 4); with Reduce Motion, at once. */
+export const NAMES_AFTER_MS = 400;
+
 /** The look the place gives the page: its own chrome hidden (the lab's
- *  list), but for its recall track at the foot (WP-51, Decided 6: the
- *  times recall gathered several memories at once, from the log the place
- *  hands it; the page shows it only when there are some); its reading room
- *  laid out but never seen (opening a memory its own way draws that memory
- *  finely, where the room leaves space), the app's type for the controls
- *  left, and an edge that melts into the card. */
+ *  list), but for its recall track, docked along the pane's foot as one
+ *  strip (WP-51, Decided 6; WP-87a, Decided 5: the times recall gathered
+ *  several memories at once, from the log the place hands it; the page
+ *  shows it only when there are some), and its regions' names, in the
+ *  app's caption type and primary ink, name at 500 and count at 400, as a
+ *  map sets names and figures, haloed in the floor's colour as a map's
+ *  names are in the paper's (WP-87a, Decided 4, as ruled). Its own top block
+ *  is kept, unseen, at the app's head's box (`placeCss`), so the page sets
+ *  no name under the head. Its reading room is laid out but never seen
+ *  (opening a memory its own way draws that memory finely, where the room
+ *  leaves space); the app's type for the controls left (its way back to
+ *  the middle raised above the strip), and an edge that melts into the card. The page's own world is in pixels, so these are
+ *  too. */
 function dress(doc: Document, light: MindLight) {
+  const floor = light.floorCss;
+  const halo = `0 0 2px ${floor},0 0 4px ${floor},0 0 6px ${floor}`;
   const style = doc.createElement("style");
   style.dataset.polyphonic = "mind";
-  style.textContent = `html,body{background:${light.floorCss};overflow:hidden}
-:root{--floor:${light.floorCss};--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--display:var(--sans);--own:var(--sans);--house:var(--sans)}
-.hero > .ui:not(.recenter),#regions,#full,.paper,#loading,.aside{display:none !important}
-.hero > .ui.foot{display:block !important}
+  style.textContent = `html,body{background:${floor};overflow:hidden}
+:root{--floor:${floor};--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--display:var(--sans);--own:var(--sans);--house:var(--sans);--app-ink-1:${light.primaryCss};--app-ink-2:${light.secondaryCss}}
+.hero > .ui:not(.recenter):not(.top):not(.foot),#full,.paper,#loading,.aside{display:none !important}
+.hero > .ui.top{display:block !important;visibility:hidden !important;pointer-events:none !important;left:var(--app-head-left,0px);top:var(--app-head-top,0px);width:var(--app-head-width,0px);height:var(--app-head-height,0px);margin:0;overflow:hidden}
+.hero > .ui.foot{display:block !important;left:var(--app-left,30px);right:var(--app-right,30px);bottom:20px;max-width:none;text-shadow:${halo}}
 .hero > .ui.foot > :not(#recall){display:none !important}
+#recall{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:16px;margin-top:0;transition:opacity .16s linear}
+#recall[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){#recall{transition:none}}
+#r-label{order:0;font:400 12px/16px var(--sans);letter-spacing:0;color:var(--app-ink-2);white-space:nowrap}
+#r-cap{order:1;margin:0 0 0 auto;min-height:0;font:400 12px/16px var(--sans);color:var(--app-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+#r-track{order:2;flex:1 0 100%;width:auto;max-width:none;height:44px;margin-top:8px}
+#r-axis{top:26px;height:18px;font:400 11px/1 var(--mono);font-variant-numeric:tabular-nums lining-nums}
+#r-axis span{top:6px}
+#regions{opacity:0;visibility:hidden}
+.region{gap:6px;padding:0 8px;font:500 11px/26px var(--sans);letter-spacing:.01em;color:var(--app-ink-1);text-shadow:${halo}}
+.region.on{opacity:1}
+.region.on:hover,.region.on:focus-visible{background:none}
+.region .ct{font:inherit;font-weight:400;color:var(--app-ink-1);font-variant-numeric:tabular-nums}
+.region .wd{font:inherit;color:var(--app-ink-2);font-variant-numeric:tabular-nums}
 #room{visibility:hidden !important;pointer-events:none !important}
-.hero::before{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 28px 26px ${light.floorCss}}
-.recenter{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;font-family:var(--sans)}`;
-  doc.head.append(style);
+.hero::before{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 28px 26px ${floor}}
+.recenter{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;font-family:var(--sans)}
+.hero:has(#recall:not([hidden])) .recenter{bottom:104px}`;
+  const place = doc.createElement("style");
+  place.dataset.polyphonic = "mind-place";
+  doc.head.append(style, place);
+  return place;
+}
+
+/** The part of the page's look that follows the app: where its head and
+ *  reading axis sit over the picture, and whether the names have arrived. */
+export function placeCss(
+  insets: MindInsets | null,
+  named: boolean,
+  quiet = false,
+) {
+  const px = (n: number) => `${Math.round(n)}px`;
+  const at = insets
+    ? `:root{--app-left:${px(insets.left)};--app-right:${px(insets.right)};--app-head-left:${px(insets.head.left)};--app-head-top:${px(insets.head.top)};--app-head-width:${px(insets.head.width)};--app-head-height:${px(insets.head.height)}}`
+    : "";
+  const names = named
+    ? "#regions{opacity:1;visibility:visible;transition:opacity .5s cubic-bezier(.2,.7,.2,1)}"
+    : "";
+  // A memory picked that needs the strip's room (narrow panes): the strip
+  // fades out over 160ms, and back when it is let go; at once with Reduce
+  // Motion (WP-87a, as ruled).
+  const strip = quiet
+    ? "#recall{opacity:0;visibility:hidden;transition:opacity .16s linear,visibility 0s linear .16s}@media (prefers-reduced-motion:reduce){#recall{transition:none}}"
+    : "";
+  return at + names + strip;
 }
 
 /**
@@ -421,6 +500,11 @@ export class MindFrame {
   /** Its requests to the feed, held while it isn't shown. */
   private held: (() => void)[] = [];
   private startTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The page's look that follows the app (`placeCss`). */
+  private placeStyle: HTMLStyleElement | null = null;
+  private insets: MindInsets | null = null;
+  private named = false;
+  private stripQuiet = false;
 
   private readonly options: MindFrameOptions;
 
@@ -470,6 +554,27 @@ export class MindFrame {
     this.apply();
   }
 
+  /** Where the app's head and reading axis sit over the picture, in the
+   *  frame's own pixels (WP-87a, Decided 4 and 5). */
+  place(insets: MindInsets) {
+    this.insets = insets;
+    this.restyle();
+  }
+
+  /** The recall strip yields its room to a memory picked (narrow panes). */
+  quiet(on: boolean) {
+    if (this.stripQuiet === on) return;
+    this.stripQuiet = on;
+    this.restyle();
+  }
+
+  private restyle() {
+    if (this.gone || !this.placeStyle) return;
+    const text = placeCss(this.insets, this.named, this.stripQuiet);
+    if (this.placeStyle.textContent !== text)
+      this.placeStyle.textContent = text;
+  }
+
   /** What's shown: the memory picked, or the whole mind. */
   show(id: string | null) {
     this.want = id;
@@ -500,6 +605,7 @@ export class MindFrame {
     }
     this.win = null;
     this.api = null;
+    this.placeStyle = null;
     this.frame.remove();
   }
 
@@ -644,12 +750,16 @@ export class MindFrame {
     win.addEventListener("unhandledrejection", onError);
     // Dressed as soon as its head is parsed, before anything is laid out:
     // its own words never show, so their faces are never asked for.
-    if (doc.head) dress(doc, this.options.light);
+    const dressed = () => {
+      this.placeStyle = dress(doc, this.options.light);
+      this.restyle();
+    };
+    if (doc.head) dressed();
     else {
       const observer = new win.MutationObserver(() => {
         if (!doc.head) return;
         observer.disconnect();
-        dress(doc, this.options.light);
+        dressed();
       });
       observer.observe(doc, { childList: true, subtree: true });
     }
@@ -706,11 +816,37 @@ export class MindFrame {
         say();
         this.apply();
         this.watchContext(win);
+        this.watchFoot(win);
+        // The regions' names arrive a moment after the picture does.
+        const calm = win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        this.later(
+          () => {
+            this.named = true;
+            this.restyle();
+          },
+          calm ? 0 : NAMES_AFTER_MS,
+        );
         return;
       }
       if (this.state.kind !== "cannot") this.later(poll, 100);
     };
     poll();
+  }
+
+  /** Where the recall strip's top stands above the foot, told whenever
+   *  it shows, goes or changes size: a memory picked keeps above it. */
+  private watchFoot(win: FrameWindow) {
+    const tell = this.options.onFoot;
+    const strip = win.document.getElementById("recall");
+    if (!tell || !strip) return;
+    const say = () => {
+      const r = strip.getBoundingClientRect();
+      tell(strip.hidden || !r.height ? null : win.innerHeight - r.top);
+    };
+    const watcher = new win.ResizeObserver(say);
+    watcher.observe(strip);
+    this.undo.push(() => watcher.disconnect());
+    say();
   }
 
   /** The graphics card let the drawing go and didn't give it back. */

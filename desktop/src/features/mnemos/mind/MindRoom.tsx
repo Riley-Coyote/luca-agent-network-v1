@@ -3,14 +3,20 @@ import * as React from "react";
 import "./mnemos-mind.css";
 import { mnemosPlace } from "../api";
 import type { BookMemory } from "../book";
-import { longDay, NeedsNewer, QuietLine, Words } from "../MnemosParts";
+import { longDay, NeedsNewer, Words } from "../MnemosParts";
 import { signedBy, stateWords } from "../notebook";
 import { type NotebookView, type RoomProps, useAddressItem } from "../roomKit";
 import type { NotebookMemories } from "../notebookLoad";
 import { type FeedHoldings, nothingToDraw, sameReading } from "./mindFeed";
 import { firstLine } from "./drawingShape";
-import { lightOf, MindFrame, type MindState } from "./mindFrame";
+import {
+  lightOf,
+  MindFrame,
+  type MindInsets,
+  type MindState,
+} from "./mindFrame";
 import { MemoryDrawing } from "./MemoryDrawing";
+import type { MindLine } from "./mindLine";
 
 /** The line when the mind can't be drawn here (Decided 6). */
 export const CANNOT_DRAW = "This Mac can’t draw the mind just now.";
@@ -23,6 +29,8 @@ export type MindRoomProps = RoomProps & {
    *  stay mounted while another section is: not shown, its picture pauses
    *  (`MindFrame.setShown`), and it goes only when the room unmounts. */
   shown?: boolean;
+  /** Told the head's line whenever it changes; null when there is none. */
+  onLine?: (line: MindLine | null) => void;
 };
 
 /**
@@ -31,12 +39,14 @@ export type MindRoomProps = RoomProps & {
  * files and fed only from what the place has read. A memory pressed opens
  * beside it, quietly, and the address keeps it.
  */
-export function MindRoom({ shown = true, ...props }: MindRoomProps) {
+export function MindRoom({ shown = true, onLine, ...props }: MindRoomProps) {
   if (!props.notebook) return shown ? <NeedsNewer what="The mind" /> : null;
   const empty = nothingToDraw(props.notebook);
   if (empty)
     return shown ? <NothingToDraw line={empty(props.mind.name)} /> : null;
-  return <Mind {...props} notebook={props.notebook} shown={shown} />;
+  return (
+    <Mind {...props} notebook={props.notebook} onLine={onLine} shown={shown} />
+  );
 }
 
 /** An empty mind: nothing to draw, said where the picture would be, in
@@ -121,14 +131,157 @@ function useLookKey() {
   );
 }
 
+/**
+ * Where the app's own things sit over the picture, in the frame's pixels:
+ * the reading axis's edges (its right one already clear of the Quick Chat
+ * button, the place's own rule) and the head's box. Boxes only.
+ */
+function insetsOf(host: HTMLElement): MindInsets | null {
+  const pane = host.closest(".luca-place-page");
+  const axis = pane?.querySelector<HTMLElement>(".luca-place-page-axis");
+  const head = pane?.querySelector<HTMLElement>(".luca-place-page-head");
+  if (!axis || !head) return null;
+  const f = host.getBoundingClientRect();
+  const a = axis.getBoundingClientRect();
+  const style = getComputedStyle(axis);
+  const left = a.left + Number.parseFloat(style.paddingLeft) - f.left;
+  // With a memory open the picture ends before the axis does: the strip
+  // keeps the same margin at its right as at its left.
+  const right = Math.max(
+    left,
+    f.right - (a.right - Number.parseFloat(style.paddingRight)),
+  );
+  const h = head.getBoundingClientRect();
+  return {
+    left,
+    right,
+    head: {
+      left: h.left - f.left,
+      top: h.top - f.top,
+      width: h.width,
+      height: h.height,
+    },
+  };
+}
+
+/** The section's own measures, as CSS: 12 under the head's line, the
+ *  pane's right padding, and the reading axis's edges, from the section's
+ *  sides. A memory picked floats there, over the picture (WP-87a,
+ *  Decided 6, as ruled). Answers whether the recall strip yields. */
+function measureSection(section: HTMLElement) {
+  const pane = section.closest(".luca-place-page");
+  const axis = pane?.querySelector<HTMLElement>(".luca-place-page-axis");
+  const head = pane?.querySelector<HTMLElement>(".luca-place-page-head");
+  if (!axis || !head) return false;
+  const s = section.getBoundingClientRect();
+  const a = axis.getBoundingClientRect();
+  const style = getComputedStyle(axis);
+  const line =
+    head.querySelector(".luca-place-page-state") ?? head.lastElementChild;
+  const h = (line ?? head).getBoundingClientRect();
+  const px = (n: number) => `${Math.max(0, Math.round(n))}px`;
+  if (pane)
+    section.style.setProperty(
+      "--mind-pad-right",
+      px(Number.parseFloat(getComputedStyle(pane).paddingRight)),
+    );
+  section.style.setProperty(
+    "--mind-left",
+    px(a.left + Number.parseFloat(style.paddingLeft) - s.left),
+  );
+  section.style.setProperty(
+    "--mind-right",
+    px(s.right - (a.right - Number.parseFloat(style.paddingRight))),
+  );
+  section.style.setProperty("--mind-top", px(h.bottom + 12 - s.top));
+  const stage = section.querySelector(".luca-mnemos-mind-host");
+  if (stage) {
+    const st = stage.getBoundingClientRect();
+    section.style.setProperty(
+      "--mind-under",
+      px(st.top + st.height / 2 + UNDER_MEMORY - s.top),
+    );
+  }
+  return arrange(section);
+}
+
+/** At 860 and narrower the page centres a memory it frames at mid-height,
+ *  so the panel along the foot starts under it: its top no higher than the
+ *  middle and the memory's own disc (48), at most two fifths of the pane,
+ *  never under 96, the mark at its left and the rest beside it (WP-87a, as
+ *  ruled). */
+const UNDER_MEMORY = 48;
+const NARROW = 860;
+/** The panel's foot over the strip, and over the pane's foot without it. */
+const OVER_STRIP = 12;
+const OVER_FOOT = 20;
+
+/**
+ * Where the narrow panel goes, in order, each step only if the one before
+ * is not enough: (a) above the strip; (b) the strip yields while the memory
+ * is picked and the panel takes its room; (c) the mark drops too; past
+ * that it scrolls inside. Decided only from the pane's size and the
+ * content's own height laid out with its mark (`naturalHeight`), never from
+ * a size the decision changes, so it cannot flip back and forth. Answers
+ * whether the strip yields.
+ */
+function arrange(section: HTMLElement) {
+  const s = section.getBoundingClientRect();
+  const natural = s.width <= NARROW ? naturalHeight(section) : null;
+  if (natural === null) {
+    delete section.dataset.panel;
+    return false;
+  }
+  const read = (name: string) =>
+    Number.parseFloat(section.style.getPropertyValue(name)) || 0;
+  const under = read("--mind-under");
+  const most = s.height * 0.4;
+  const aboveStrip = Math.min(most, s.height - under - read("--mind-bottom"));
+  const inStrip = Math.min(most, s.height - under - OVER_FOOT);
+  const panel =
+    natural <= aboveStrip + 0.5 ? "a" : natural <= inStrip + 0.5 ? "b" : "c";
+  section.dataset.panel = panel;
+  return panel !== "a";
+}
+
+/** The picked memory's own height laid out with its mark at the panel's
+ *  width: an unseen copy, measured and taken away at once. */
+function naturalHeight(section: HTMLElement) {
+  const panel = section.querySelector<HTMLElement>(
+    ".luca-mnemos-mind-picked:not(.luca-mnemos-mind-sizer)",
+  );
+  const ground = panel?.parentElement;
+  if (!panel || !ground?.parentElement) return null;
+  const copy = panel.cloneNode(true) as HTMLElement;
+  copy.classList.add("luca-mnemos-mind-sizer");
+  for (const el of [copy, ...copy.querySelectorAll("[data-testid],[id]")]) {
+    el.removeAttribute("data-testid");
+    el.removeAttribute("id");
+  }
+  copy.removeAttribute("tabindex");
+  copy.setAttribute("aria-hidden", "true");
+  copy.inert = true;
+  copy.style.width = `${ground.getBoundingClientRect().width}px`;
+  ground.parentElement.append(copy);
+  const height = copy.getBoundingClientRect().height;
+  copy.remove();
+  return height;
+}
+
 function Mind({
   goTo,
   item,
   mind,
   notebook,
+  onLine,
   openItem,
   shown,
-}: RoomProps & { notebook: NotebookView; shown: boolean }) {
+}: RoomProps & {
+  notebook: NotebookView;
+  onLine?: MindRoomProps["onLine"];
+  shown: boolean;
+}) {
+  const section = React.useRef<HTMLElement>(null);
   const host = React.useRef<HTMLDivElement>(null);
   const panel = React.useRef<HTMLElement>(null);
   const frame = React.useRef<MindFrame | null>(null);
@@ -197,8 +350,19 @@ function Mind({
       },
       onLetGo: () => handlers.current.openItem(null),
       onHover: setHovered,
+      onFoot: (fromBottom) => {
+        const el = section.current;
+        if (!el) return;
+        el.style.setProperty(
+          "--mind-bottom",
+          `${Math.round(fromBottom === null ? OVER_FOOT : fromBottom + OVER_STRIP)}px`,
+        );
+        frame.current?.quiet(arrange(el));
+      },
       shown: shownNow.current,
     });
+    const insets = insetsOf(el);
+    if (insets) made.place(insets);
     frame.current = made;
     return () => {
       made.destroy();
@@ -227,61 +391,101 @@ function Mind({
 
   const memory = picked ? (byId.get(picked) ?? null) : null;
   const named = hovered ? byId.get(hovered) : undefined;
-  const line = named
-    ? firstLine(named.content)
-    : state.kind === "drawn"
-      ? state.counts
-      : "";
+  const namedLine = named ? firstLine(named.content) : null;
+  const counts = state.kind === "drawn" ? state.counts : null;
+  // The head's one line (Decided 3): said up to the place while shown,
+  // and taken back when not.
+  React.useEffect(() => {
+    if (!onLine) return;
+    onLine(shown ? { counts, named: namedLine } : null);
+  }, [counts, namedLine, onLine, shown]);
+  React.useEffect(() => () => onLine?.(null), [onLine]);
+
+  // Where the head and the reading axis sit, measured whenever the pane,
+  // the head or the picture changes size: the section places a memory
+  // picked from it, and the frame keeps its strip and names clear of them.
+  const open = Boolean(memory) && state.kind !== "cannot";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a memory opened, another picked or a new frame changes what is measured.
+  React.useLayoutEffect(() => {
+    const el = section.current;
+    const stage = host.current;
+    if (!el || !stage || !shown) return;
+    const pane = el.closest(".luca-place-page");
+    const head = pane?.querySelector(".luca-place-page-head");
+    let pending = 0;
+    const measure = () => {
+      pending = 0;
+      const quiet = measureSection(el);
+      frame.current?.quiet(quiet);
+      const insets = insetsOf(stage);
+      if (insets) frame.current?.place(insets);
+    };
+    measure();
+    const later = () => {
+      if (!pending) pending = requestAnimationFrame(measure);
+    };
+    const watch = new ResizeObserver(later);
+    for (const each of [pane, head, stage])
+      if (each instanceof Element) watch.observe(each);
+    return () => {
+      watch.disconnect();
+      cancelAnimationFrame(pending);
+    };
+  }, [shown, open, lookShown, memory?.id]);
   return (
     <section
       aria-hidden={shown ? undefined : true}
       aria-label="The mind"
       className="luca-mnemos-mind"
+      data-open={open ? "" : undefined}
       data-shown={String(shown)}
       data-state={state.kind}
       data-testid="mnemos-mind"
       inert={!shown}
+      ref={section}
     >
-      <p
-        className="luca-mnemos-mind-line text-xs"
-        data-named={named ? "" : undefined}
-        data-testid="mnemos-mind-count"
-      >
-        {line}
-      </p>
-      <div className="luca-mnemos-mind-stage">
-        <div className="luca-mnemos-mind-host" ref={host} />
-        {state.kind === "drawing" ? (
-          <p
-            className="luca-mnemos-mind-note text-sm"
-            data-testid="mnemos-mind-drawing"
-            role="status"
-          >
-            {DRAWING}
-          </p>
-        ) : null}
-        {state.kind === "cannot" ? (
-          <p
-            className="luca-mnemos-mind-note text-sm"
-            data-testid="mnemos-mind-cannot"
-          >
-            {CANNOT_DRAW} Everything in it is in the{" "}
-            <button
-              className="luca-mnemos-link"
-              data-testid="mnemos-mind-to-log"
-              onClick={() => goTo("log")}
-              type="button"
+      <div className="luca-mnemos-mind-body">
+        <div className="luca-mnemos-mind-stage">
+          <div className="luca-mnemos-mind-host" ref={host} />
+          {state.kind === "drawing" ? (
+            <p
+              className="luca-mnemos-mind-note text-sm"
+              data-testid="mnemos-mind-drawing"
+              role="status"
             >
-              Log
-            </button>
-            .
-          </p>
-        ) : null}
+              {DRAWING}
+            </p>
+          ) : null}
+          {state.kind === "cannot" ? (
+            <p
+              className="luca-mnemos-mind-note text-sm"
+              data-testid="mnemos-mind-cannot"
+            >
+              {CANNOT_DRAW} Everything in it is in the{" "}
+              <button
+                className="luca-mnemos-link"
+                data-testid="mnemos-mind-to-log"
+                onClick={() => goTo("log")}
+                type="button"
+              >
+                Log
+              </button>
+              .
+            </p>
+          ) : null}
+        </div>
         {memory && state.kind !== "cannot" ? (
           <PickedMemory
             memory={memory}
             mindName={mind.name}
             onOpen={() => goTo("memories", memory.id)}
+            onLetGo={() => {
+              // Escape in the panel: the memory goes, and the keyboard goes
+              // back to the picture it came from.
+              const picture = host.current?.querySelector("iframe");
+              openItem(null);
+              picture?.focus();
+            }}
             onWhole={() => openItem(null)}
             ref={panel}
           />
@@ -298,48 +502,144 @@ const PickedMemory = React.forwardRef<
   {
     memory: BookMemory;
     mindName: string;
+    onLetGo: () => void;
     onOpen: () => void;
     onWhole: () => void;
   }
->(function PickedMemory({ memory, mindName, onOpen, onWhole }, ref) {
+>(function PickedMemory({ memory, mindName, onLetGo, onOpen, onWhole }, ref) {
+  const own = React.useRef<HTMLElement>(null);
+  React.useImperativeHandle(ref, () => own.current as HTMLElement);
+  // A scrolled edge fades (WP-87a, as ruled): whichever edge has more
+  // beyond it, top and bottom each on its own; none with nothing beyond.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another memory is other content to watch.
+  React.useLayoutEffect(() => {
+    const el = own.current;
+    if (!el) return;
+    const edges = () => {
+      const beyond = el.scrollHeight - el.clientHeight - el.scrollTop;
+      el.toggleAttribute("data-fade-top", el.scrollTop > 0.5);
+      el.toggleAttribute("data-fade-bottom", beyond > 0.5);
+    };
+    edges();
+    const watch = new ResizeObserver(edges);
+    watch.observe(el);
+    for (const child of el.children) watch.observe(child);
+    el.addEventListener("scroll", edges, { passive: true });
+    return () => {
+      watch.disconnect();
+      el.removeEventListener("scroll", edges);
+    };
+  }, [memory.id]);
   return (
-    <aside
-      aria-label="The memory picked in the mind"
-      className="luca-mnemos-plate luca-mnemos-mind-picked"
-      data-testid="mnemos-mind-picked"
-      ref={ref}
-      tabIndex={-1}
-    >
-      <div className="luca-mnemos-mind-drawing">
-        <MemoryDrawing memory={memory} />
-      </div>
-      <Words className="luca-mnemos-mind-words text-sm" text={memory.content} />
-      <QuietLine
-        parts={[
-          `Kept ${longDay(memory.born)}`,
-          stateWords(memory.state),
-          signedBy(memory, { name: mindName }),
-        ]}
-        testId="mnemos-mind-picked-line"
-      />
-      <p className="luca-mnemos-mind-ways text-sm">
-        <button
-          className="luca-mnemos-link"
-          data-testid="mnemos-mind-open-it"
-          onClick={onOpen}
-          type="button"
-        >
-          Open it
-        </button>
-        <button
-          className="luca-mnemos-link"
-          data-testid="mnemos-mind-whole"
-          onClick={onWhole}
-          type="button"
-        >
-          The whole mind
-        </button>
-      </p>
-    </aside>
+    <div className="luca-mnemos-mind-ground">
+      <aside
+        aria-label="The memory picked in the mind"
+        className="luca-mnemos-plate luca-mnemos-mind-picked"
+        data-testid="mnemos-mind-picked"
+        onKeyDown={(e) => {
+          // Anything of its own with a claim to Escape has it first.
+          if (e.key !== "Escape" || e.defaultPrevented) return;
+          e.preventDefault();
+          onLetGo();
+        }}
+        ref={own}
+        tabIndex={-1}
+      >
+        <div className="luca-mnemos-mind-drawing">
+          <MemoryDrawing memory={memory} />
+        </div>
+        <Words
+          className="luca-mnemos-mind-words text-sm"
+          text={memory.content}
+        />
+        <PartsLine
+          parts={[
+            `Kept ${longDay(memory.born)}`,
+            stateWords(memory.state),
+            signedBy(memory, { name: mindName }),
+          ]}
+          testId="mnemos-mind-picked-line"
+        />
+        <p className="luca-mnemos-mind-ways text-sm">
+          <button
+            className="luca-mnemos-link"
+            data-testid="mnemos-mind-open-it"
+            onClick={onOpen}
+            type="button"
+          >
+            Open it
+          </button>
+          <button
+            className="luca-mnemos-link"
+            data-testid="mnemos-mind-whole"
+            onClick={onWhole}
+            type="button"
+          >
+            The whole mind
+          </button>
+        </p>
+      </aside>
+    </div>
   );
 });
+
+/**
+ * The place's quiet line, breaking only between its parts (WP-87a, as
+ * ruled): each part stays whole (it breaks inside only when it alone is
+ * wider than the row), the dot is set inside the part before it so no row
+ * starts on one, and a dot left at a row's end is not drawn: hidden, not
+ * taken away, so the rows cannot flip back and forth. Balanced rows.
+ */
+function PartsLine({
+  parts,
+  testId,
+}: {
+  parts: (string | null | undefined | false)[];
+  testId?: string;
+}) {
+  const line = React.useRef<HTMLParagraphElement>(null);
+  const said = parts.filter((p): p is string => Boolean(p));
+  const words = said.join("\u0000");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: other parts are another line to watch.
+  React.useLayoutEffect(() => {
+    const el = line.current;
+    if (!el) return;
+    const check = () => {
+      for (const dot of el.querySelectorAll<HTMLElement>(
+        ".luca-mnemos-mind-dot",
+      )) {
+        const next = dot.parentElement?.nextElementSibling?.getClientRects()[0];
+        const at = dot.getBoundingClientRect();
+        dot.style.visibility = next && next.top > at.bottom - 2 ? "hidden" : "";
+      }
+    };
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [words]);
+  if (!said.length) return null;
+  return (
+    <p
+      className="luca-mnemos-quietline luca-mnemos-mind-parts text-xs"
+      data-testid={testId}
+      ref={line}
+    >
+      {said.map((part, i) =>
+        i < said.length - 1 ? (
+          <React.Fragment key={part}>
+            <span className="luca-mnemos-mind-part">
+              {part}
+              {"\u00a0"}
+              <span className="luca-mnemos-mind-dot">·</span>
+            </span>{" "}
+          </React.Fragment>
+        ) : (
+          <span className="luca-mnemos-mind-part" key={part}>
+            {part}
+          </span>
+        ),
+      )}
+    </p>
+  );
+}
