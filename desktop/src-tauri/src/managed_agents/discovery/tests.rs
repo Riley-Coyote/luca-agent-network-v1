@@ -51,7 +51,7 @@ fn artifact_support_is_explicit_and_evidence_based() {
         let runtime = super::known_acp_runtime_exact(id).expect("known runtime");
         assert_eq!(artifact_mcp_support(runtime), ArtifactMcpSupport::Supported);
     }
-    for id in ["goose", "kimi", "grok"] {
+    for id in ["goose", "kimi", "grok", "antigravity"] {
         let runtime = super::known_acp_runtime_exact(id).expect("known runtime");
         assert_eq!(
             artifact_mcp_support(runtime),
@@ -110,6 +110,69 @@ fn resolves_kimi_and_grok_native_acp_commands() {
         managed_agent_avatar_url("grok-build"),
         Some(GROK_AVATAR_URL.to_string())
     );
+}
+
+#[test]
+fn antigravity_catalog_entry_and_native_acp_args() {
+    let runtime = super::known_acp_runtime_exact("antigravity")
+        .expect("antigravity runtime must be in catalog");
+    assert_eq!(runtime.label, "Antigravity");
+    assert_eq!(runtime.commands, &["agy"]);
+    assert_eq!(runtime.underlying_cli, Some("agy"));
+    assert_eq!(runtime.auth_probe_args, None);
+    assert!(runtime.auth_files.is_empty());
+    assert_eq!(runtime.cli_override_env, Some("BUZZ_ANTIGRAVITY_PATH"));
+    assert_eq!(runtime.cli_version_args, &["--version"]);
+    assert_eq!(
+        runtime.config_file_path,
+        Some("~/.gemini/antigravity-cli/settings.json")
+    );
+    assert_eq!(runtime.config_file_format, Some("json"));
+    assert_eq!(
+        runtime.cli_install_commands,
+        &["curl -fsSL https://antigravity.google/cli/install.sh | bash"]
+    );
+    assert!(runtime.adapter_install_commands.is_empty());
+    assert_eq!(
+        runtime.install_instructions_url,
+        "https://antigravity.google/docs/cli/reference"
+    );
+    assert_eq!(
+        runtime.login_hint,
+        Some(
+            "Run 'agy' or 'agy acp --login' in your terminal to sign in with your Google account.",
+        )
+    );
+    assert_eq!(runtime.avatar_url, "");
+    assert_eq!(managed_agent_avatar_url("agy"), None);
+    assert_eq!(managed_agent_avatar_url("antigravity"), None);
+
+    for cmd in ["agy", "/Users/example/.local/bin/agy", "Antigravity"] {
+        assert_eq!(
+            super::known_acp_runtime(cmd).map(|entry| entry.id),
+            Some("antigravity"),
+            "command {cmd:?} should resolve to antigravity"
+        );
+    }
+
+    assert_eq!(normalize_agent_args("agy", Vec::new()), vec!["acp"]);
+    assert_eq!(normalize_agent_args("antigravity", Vec::new()), vec!["acp"]);
+    assert_eq!(
+        normalize_agent_args("agy", vec!["acp".into(), "--login".into()]),
+        vec!["acp", "--login"]
+    );
+
+    let (missing_status, missing_cmd, missing_path) = classify_runtime(None, Some("agy"), false);
+    assert_eq!(missing_status, AcpAvailabilityStatus::NotInstalled);
+    assert!(missing_cmd.is_none());
+    assert!(missing_path.is_none());
+
+    let agy_path = PathBuf::from("/Users/example/.local/bin/agy");
+    let (present_status, present_cmd, present_path) =
+        classify_runtime(Some(("agy", agy_path.clone())), Some("agy"), true);
+    assert_eq!(present_status, AcpAvailabilityStatus::Available);
+    assert_eq!(present_cmd.as_deref(), Some("agy"));
+    assert_eq!(present_path.as_deref(), agy_path.to_str());
 }
 
 #[test]

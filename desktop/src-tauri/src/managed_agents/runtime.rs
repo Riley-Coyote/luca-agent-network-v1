@@ -458,6 +458,7 @@ pub(crate) const KNOWN_AGENT_BINARIES: &[&str] = &[
     "codex_acp",
     "kimi",
     "grok",
+    "agy",
     "goose",
     // buzz-dev-mcp's multicall personalities (rg, tree, buzz,
     // git-credential-nostr, git-sign-nostr) are short-lived per-tool-call

@@ -427,6 +427,7 @@ fn runtime_options() -> Vec<RuntimeTargetOptionV1> {
         managed_option("claude", "Claude Code", &managed),
         managed_option("kimi", "Kimi Code", &managed),
         managed_option("grok", "Grok", &managed),
+        managed_option("antigravity", "Antigravity", &managed),
     ];
     for (family, kind, label) in [
         (
