@@ -25,6 +25,7 @@ function runtime(runtimeId, executable) {
 test("the rail includes only installed runtimes and prioritizes Codex and Claude", () => {
   const presented = installedRuntimeConnections([
     runtime("openclaw", "/bin/openclaw"),
+    runtime("antigravity", "/Users/example/.local/bin/agy"),
     runtime("claude_code", "/bin/claude"),
     runtime("hermes", null),
     runtime("codex", "/bin/codex"),
@@ -32,10 +33,11 @@ test("the rail includes only installed runtimes and prioritizes Codex and Claude
 
   assert.deepEqual(
     presented.map(({ runtimeId }) => runtimeId),
-    ["codex", "claude_code", "openclaw"],
+    ["codex", "claude_code", "antigravity", "openclaw"],
   );
   assert.equal(indexedRuntimeId("codex"), "codex");
   assert.equal(indexedRuntimeId("claude_code"), "claude_code");
+  assert.equal(indexedRuntimeId("antigravity"), null);
   assert.equal(indexedRuntimeId("openclaw"), null);
 });
 

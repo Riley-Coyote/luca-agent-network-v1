@@ -750,6 +750,18 @@ mod tests {
             !auth_is_checkable(goose),
             "goose keeps its keys in the keychain: say so, do not imply a check",
         );
+        let antigravity =
+            known_acp_runtime_exact("antigravity").expect("antigravity is in the catalog");
+        assert!(
+            !auth_is_checkable(antigravity),
+            "antigravity keeps its credentials in the system keyring: say so, do not imply a check",
+        );
+        assert_eq!(
+            cli_search_order(antigravity).first(),
+            Some(&SearchLocation::Override {
+                env_var: "BUZZ_ANTIGRAVITY_PATH".to_string(),
+            })
+        );
         for id in ["codex", "claude", "kimi", "grok"] {
             let runtime = known_acp_runtime_exact(id).expect("runtime is in the catalog");
             assert!(

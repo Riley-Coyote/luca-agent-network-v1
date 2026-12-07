@@ -60,7 +60,10 @@ function RuntimeLogo({ runtime }: { runtime: AcpRuntimeCatalogEntry }) {
     <ProfileAvatar
       avatarUrl={avatarUrl}
       className="h-9 w-9 rounded-xl bg-background shadow-none"
-      imageClassName={RUNTIME_LOGO_SCALE[runtime.id]}
+      imageClassName={cn(
+        RUNTIME_LOGO_SCALE[runtime.id],
+        runtime.id === "antigravity" && "brightness-0 dark:brightness-100",
+      )}
       label={runtime.label}
       testId={`doctor-runtime-logo-${runtime.id}`}
     />

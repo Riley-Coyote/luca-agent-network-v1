@@ -1184,6 +1184,12 @@ fn name_matches_known_binary_rejects_node() {
 }
 
 #[test]
+fn name_matches_known_binary_accepts_agy_without_prefix_false_positives() {
+    assert!(super::name_matches_known_binary("agy"));
+    assert!(!super::name_matches_known_binary("agency"));
+}
+
+#[test]
 fn name_matches_interpreter_accepts_node() {
     // `node` IS a known script interpreter and must be recognized.
     assert!(super::name_matches_interpreter("node"));

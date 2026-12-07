@@ -79,10 +79,10 @@ test("corrupt and unknown preference versions fall back to curated defaults", ()
     parseRuntimeRailPins(
       JSON.stringify({
         version: 1,
-        pinnedFamilies: ["grok", "unknown", "codex", "grok"],
+        pinnedFamilies: ["antigravity", "grok", "unknown", "codex", "grok"],
       }),
     ),
-    { version: 1, pinnedFamilies: ["codex", "grok"] },
+    { version: 1, pinnedFamilies: ["codex", "grok", "antigravity"] },
   );
 });
 
@@ -94,12 +94,17 @@ test("rail projection keeps one discovered supported family and excludes residen
       status("openclaw"),
       { ...status("claude_code"), label: "Native Claude Code" },
     ],
-    [catalog("claude"), catalog("kimi"), catalog("grok")],
+    [
+      catalog("claude"),
+      catalog("kimi"),
+      catalog("grok"),
+      catalog("antigravity"),
+    ],
   );
 
   assert.deepEqual(
     connections.map(({ runtimeId }) => runtimeId),
-    ["claude_code", "codex", "kimi", "grok"],
+    ["claude_code", "codex", "kimi", "grok", "antigravity"],
   );
   assert.equal(connections[0]?.label, "Native Claude Code");
   assert.equal(
@@ -111,18 +116,27 @@ test("rail projection keeps one discovered supported family and excludes residen
 });
 
 test("pin changes filter only the presentation projection", () => {
-  const connections = [status("claude_code"), status("codex"), status("grok")];
+  const connections = [
+    status("claude_code"),
+    status("codex"),
+    status("grok"),
+    status("antigravity"),
+  ];
   const withoutClaude = updateRuntimeRailFamilyPin(
     DEFAULT_RUNTIME_RAIL_PINS,
     "claude",
     false,
   );
 
-  assert.deepEqual(withoutClaude.pinnedFamilies, ["codex", "grok"]);
+  assert.deepEqual(withoutClaude.pinnedFamilies, [
+    "codex",
+    "grok",
+    "antigravity",
+  ]);
   assert.deepEqual(
     filterPinnedRuntimeRailConnections(connections, withoutClaude).map(
       ({ runtimeId }) => runtimeId,
     ),
-    ["codex", "grok"],
+    ["codex", "grok", "antigravity"],
   );
 });

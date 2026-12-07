@@ -940,6 +940,7 @@ fn effective_artifact_mcp_support(
 fn default_agent_args(command: &str) -> Option<Vec<String>> {
     match normalize_agent_command_identity(command).as_str() {
         "goose" => Some(vec!["acp".to_string()]),
+        "agy" | "antigravity" => Some(vec!["acp".to_string()]),
         "codex" | "codex-acp" | "claude-agent-acp" | "claude-code-acp" | "claude-code"
         | "claudecode" | "buzz-agent" => Some(Vec::new()),
         _ => None,
@@ -2054,6 +2055,32 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_antigravity_args_to_acp() {
+        assert_eq!(normalize_agent_args("agy", Vec::new()), vec!["acp"]);
+        assert_eq!(
+            normalize_agent_args("agy", vec!["".into(), "   ".into()]),
+            vec!["acp"]
+        );
+        assert_eq!(
+            normalize_agent_args("/Users/example/.local/bin/agy", Vec::new()),
+            vec!["acp"]
+        );
+        assert_eq!(
+            normalize_agent_args(r"C:\Tools\AGY.EXE", Vec::new()),
+            vec!["acp"]
+        );
+        assert_eq!(normalize_agent_args("antigravity", Vec::new()), vec!["acp"]);
+        assert_eq!(
+            normalize_agent_args("Antigravity", vec!["".into()]),
+            vec!["acp"]
+        );
+        assert_eq!(
+            normalize_agent_args("agy", vec!["acp".into(), "--login".into()]),
+            vec!["acp", "--login"]
+        );
+    }
+
+    #[test]
     fn normalizes_codex_and_claude_args_to_empty() {
         assert_eq!(
             normalize_agent_args("codex-acp", Vec::new()),
@@ -2126,6 +2153,16 @@ mod tests {
             "claude-code"
         );
         assert_eq!(normalize_agent_command_identity("Goose.EXE"), "goose");
+        assert_eq!(normalize_agent_command_identity("agy"), "agy");
+        assert_eq!(
+            normalize_agent_command_identity("/Users/example/.local/bin/agy"),
+            "agy"
+        );
+        assert_eq!(normalize_agent_command_identity("AGY.EXE"), "agy");
+        assert_eq!(
+            normalize_agent_command_identity("Antigravity"),
+            "antigravity"
+        );
         // Non-ASCII must not panic.
         assert_eq!(normalize_agent_command_identity("my-agënt"), "my-agënt");
         // Edge cases: empty, whitespace-only, bare separators.

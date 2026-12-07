@@ -5,7 +5,12 @@ import type {
   UserSearchResult,
 } from "@/shared/api/types";
 
-export type DirectRuntimeContactId = "claude" | "codex" | "kimi" | "grok";
+export type DirectRuntimeContactId =
+  | "claude"
+  | "codex"
+  | "kimi"
+  | "grok"
+  | "antigravity";
 
 export type DirectRuntimeContactSpec = {
   displayName: string;
@@ -33,6 +38,11 @@ export const DIRECT_RUNTIME_CONTACTS: readonly DirectRuntimeContactSpec[] = [
     displayName: "Grok",
     personaId: "builtin:direct-runtime:grok",
     runtimeId: "grok",
+  },
+  {
+    displayName: "Antigravity",
+    personaId: "builtin:direct-runtime:antigravity",
+    runtimeId: "antigravity",
   },
 ];
 

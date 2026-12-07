@@ -70,7 +70,7 @@ pub(crate) fn for_family(family: &str, level: ResidentAccessLevel) -> RuntimeTie
             }),
             control: RuntimeTierControl::NativePolicy,
         },
-        // hermes, kimi, grok, goose, openclaw and anything unrecognised.
+        // hermes, kimi, grok, antigravity, goose, openclaw and anything unrecognised.
         _ => RuntimeTier {
             buzz_acp_mode: "default",
             codex_policy: None,
@@ -264,7 +264,16 @@ mod tests {
 
     #[test]
     fn advisory_families_get_default_mode_and_no_policy() {
-        for family in ["hermes", "kimi", "grok", "goose", "openclaw", "unknown", ""] {
+        for family in [
+            "hermes",
+            "kimi",
+            "grok",
+            "antigravity",
+            "goose",
+            "openclaw",
+            "unknown",
+            "",
+        ] {
             for level in [
                 ResidentAccessLevel::Restricted,
                 ResidentAccessLevel::Standard,
@@ -276,6 +285,7 @@ mod tests {
                 assert_eq!(tier.control, RuntimeTierControl::Advisory, "{family}");
             }
         }
+        assert_eq!(family_for_command("agy"), "antigravity");
     }
 
     /// The policy Polyphonic forces carries the tier and nothing else: no

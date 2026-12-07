@@ -317,6 +317,51 @@ const KNOWN_ACP_RUNTIMES: &[KnownAcpRuntime] = &[
         auth_files: &["~/.grok/auth.json"],
     },
     KnownAcpRuntime {
+        id: "antigravity",
+        label: "Antigravity",
+        commands: &["agy"],
+        aliases: &[],
+        // Local bundled mark lives in HarnessLogo.tsx (`antigravity-mark.svg`);
+        // leaving avatar_url empty avoids external CDN fetches and keeps
+        // residents on their character avatar unless a custom photo is chosen.
+        avatar_url: "",
+        mcp_command: Some("buzz-dev-mcp"),
+        mcp_hooks: false,
+        underlying_cli: Some("agy"),
+        cli_install_commands: &["curl -fsSL https://antigravity.google/cli/install.sh | bash"],
+        cli_install_commands_windows: &[],
+        adapter_install_commands: &[],
+        install_instructions_url: "https://antigravity.google/docs/cli/reference",
+        cli_install_hint: "Install the Antigravity CLI (agy) via the official install script.",
+        adapter_install_hint: "",
+        skill_dir: None,
+        supports_acp_model_switching: false,
+        model_env_var: None,
+        provider_env_var: None,
+        provider_locked: false,
+        default_env: &[],
+        config_file_path: Some("~/.gemini/antigravity-cli/settings.json"),
+        config_file_format: Some("json"),
+        supports_acp_native_config: false,
+        thinking_env_var: None,
+        max_tokens_env_var: None,
+        context_limit_env_var: None,
+        required_normalized_fields: &[],
+        login_hint: Some(
+            "Run 'agy' or 'agy acp --login' in your terminal to sign in with your Google account.",
+        ),
+        // Antigravity CLI has no `agy auth` or `agy status` subcommand; auth
+        // runs interactively and stores credentials in the system keyring.
+        auth_probe_args: None,
+        cli_override_env: Some("BUZZ_ANTIGRAVITY_PATH"),
+        bundle_cli_paths: &[],
+        cli_version_args: &["--version"],
+        // Antigravity CLI ships native `agy acp` support; no adapter pins a CLI floor.
+        min_cli_version: None,
+        min_cli_version_source: None,
+        auth_files: &[],
+    },
+    KnownAcpRuntime {
         id: "buzz-agent",
         label: "Polyphonic runtime",
         commands: &["buzz-agent"],
@@ -511,6 +556,7 @@ fn default_agent_args(command: &str) -> Option<Vec<String>> {
         "goose" => Some(vec!["acp".to_string()]),
         "kimi" | "kimi-code" => Some(vec!["acp".to_string()]),
         "grok" | "grok-build" => Some(vec!["agent".to_string(), "stdio".to_string()]),
+        "agy" | "antigravity" => Some(vec!["acp".to_string()]),
         "codex" | "codex-acp" | "claude-agent-acp" | "claude-code-acp" | "claude-code"
         | "claudecode" | "buzz-agent" => Some(Vec::new()),
         _ => None,
@@ -1647,7 +1693,8 @@ pub fn discover_acp_runtimes() -> Vec<AcpRuntimeCatalogEntry> {
 
 pub fn managed_agent_avatar_url(command: &str) -> Option<String> {
     let runtime = known_acp_runtime(command)?;
-    Some(runtime_avatar_url(runtime))
+    let url = runtime_avatar_url(runtime);
+    (!url.is_empty()).then_some(url)
 }
 
 #[cfg(test)]

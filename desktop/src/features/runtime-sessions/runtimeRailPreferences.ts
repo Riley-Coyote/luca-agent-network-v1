@@ -3,7 +3,12 @@ import type { RuntimeConnectionStatusV1 } from "@/shared/api/tauriMcp";
 
 export const RUNTIME_RAIL_PINS_VERSION = 1 as const;
 
-export type RuntimeRailFamilyId = "claude" | "codex" | "kimi" | "grok";
+export type RuntimeRailFamilyId =
+  | "claude"
+  | "codex"
+  | "kimi"
+  | "grok"
+  | "antigravity";
 
 export type RuntimeRailPinsV1 = {
   version: typeof RUNTIME_RAIL_PINS_VERSION;
@@ -15,11 +20,12 @@ export const SUPPORTED_RUNTIME_RAIL_FAMILIES: readonly RuntimeRailFamilyId[] = [
   "codex",
   "kimi",
   "grok",
+  "antigravity",
 ];
 
 export const DEFAULT_RUNTIME_RAIL_PINS: RuntimeRailPinsV1 = {
   version: RUNTIME_RAIL_PINS_VERSION,
-  pinnedFamilies: ["claude", "codex", "grok"],
+  pinnedFamilies: ["claude", "codex", "grok", "antigravity"],
 };
 
 const STORAGE_PREFIX = "luca.runtime-rail-pins.v1";
@@ -96,7 +102,8 @@ export function runtimeRailFamilyFromRuntimeId(
   if (
     normalized === "codex" ||
     normalized === "kimi" ||
-    normalized === "grok"
+    normalized === "grok" ||
+    normalized === "antigravity"
   ) {
     return normalized;
   }

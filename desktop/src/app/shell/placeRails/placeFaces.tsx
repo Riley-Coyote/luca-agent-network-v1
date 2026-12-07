@@ -98,7 +98,9 @@ export function HarnessFace({
   return (
     <HarnessLogo
       appearance={
-        harness === "codex" || harness === "grok" ? "monochrome" : "brand"
+        harness === "codex" || harness === "grok" || harness === "antigravity"
+          ? "monochrome"
+          : "brand"
       }
       decorative
       harness={harness}

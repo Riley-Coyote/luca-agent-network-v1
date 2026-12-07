@@ -39,11 +39,16 @@ const CLAUDE = runtime({ id: "claude", label: "Claude Code" });
 const CODEX = runtime({ id: "codex", label: "Codex" });
 const KIMI = runtime({ id: "kimi", label: "Kimi Code" });
 const GROK = runtime({ id: "grok", label: "Grok" });
+const ANTIGRAVITY = runtime({
+  authStatus: { status: "not_applicable" },
+  id: "antigravity",
+  label: "Antigravity",
+});
 
 test("offers familiar direct contacts in the intended order", () => {
   const contacts = getUnmaterializedDirectRuntimeContacts({
     managedAgents: [],
-    runtimes: [GROK, CODEX, KIMI, CLAUDE],
+    runtimes: [ANTIGRAVITY, GROK, CODEX, KIMI, CLAUDE],
   });
 
   assert.deepEqual(
@@ -72,6 +77,12 @@ test("offers familiar direct contacts in the intended order", () => {
         readiness: "ready",
         runtimeId: "grok",
       },
+      {
+        displayName: "Antigravity",
+        personaId: "builtin:direct-runtime:antigravity",
+        readiness: "ready",
+        runtimeId: "antigravity",
+      },
     ],
   );
 });
@@ -83,12 +94,12 @@ test("materialized runtime identities disappear from quick start", () => {
         personaId: "builtin:direct-runtime:codex",
       },
     ],
-    runtimes: [CLAUDE, CODEX, KIMI, GROK],
+    runtimes: [CLAUDE, CODEX, KIMI, GROK, ANTIGRAVITY],
   });
 
   assert.deepEqual(
     contacts.map(({ runtimeId }) => runtimeId),
-    ["claude", "grok"],
+    ["claude", "grok", "antigravity"],
   );
 });
 
@@ -111,7 +122,7 @@ test("unavailable and signed-out runtimes fail closed", () => {
 
   assert.deepEqual(
     contacts.map(({ readiness }) => readiness),
-    ["needs-setup", "needs-setup", "needs-setup"],
+    ["needs-setup", "needs-setup", "needs-setup", "needs-setup"],
   );
   assert.throws(
     () => buildDirectRuntimeResidentInput(contacts[0]),
@@ -146,13 +157,15 @@ test("resident input is stable, local, and contains no authority or secrets", ()
 });
 
 test("search recognizes product labels and runtime ids", () => {
-  const [claude, codex, grok] = getUnmaterializedDirectRuntimeContacts({
-    managedAgents: [],
-    runtimes: [CLAUDE, CODEX, KIMI, GROK],
-  });
+  const [claude, codex, grok, antigravity] =
+    getUnmaterializedDirectRuntimeContacts({
+      managedAgents: [],
+      runtimes: [CLAUDE, CODEX, KIMI, GROK, ANTIGRAVITY],
+    });
 
   assert.equal(directRuntimeContactMatches(claude, "code"), true);
   assert.equal(directRuntimeContactMatches(codex, "CODEX"), true);
   assert.equal(directRuntimeContactMatches(grok, "GROK"), true);
+  assert.equal(directRuntimeContactMatches(antigravity, "GRAVITY"), true);
   assert.equal(directRuntimeContactMatches(codex, "claude"), false);
 });

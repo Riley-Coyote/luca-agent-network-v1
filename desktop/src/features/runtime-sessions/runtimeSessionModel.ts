@@ -9,8 +9,9 @@ const RUNTIME_ORDER: Record<RuntimeConnectionStatusV1["runtimeId"], number> = {
   claude_code: 1,
   kimi: 2,
   grok: 3,
-  hermes: 4,
-  openclaw: 5,
+  antigravity: 4,
+  hermes: 5,
+  openclaw: 6,
 };
 
 export function runtimeConnectionKey(runtime: RuntimeConnectionStatusV1) {

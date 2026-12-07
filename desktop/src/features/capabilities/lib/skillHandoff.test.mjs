@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { preferredReadySkillRuntime } from "./skillHandoff.ts";
+import {
+  preferredReadySkillRuntime,
+  skillRuntimeLabel,
+} from "./skillHandoff.ts";
 
 function runtime(id, { ready = true } = {}) {
   return {
@@ -35,5 +38,22 @@ test("does not prefilter unsupported or unavailable skill runtimes", () => {
       [runtime("claude", { ready: false })],
     ),
     undefined,
+  );
+});
+
+test("recognizes antigravity label and ready direct handoff", () => {
+  assert.equal(skillRuntimeLabel("antigravity"), "Antigravity");
+  assert.equal(
+    preferredReadySkillRuntime(
+      ["antigravity"],
+      [
+        {
+          id: "antigravity",
+          availability: "available",
+          authStatus: { status: "not_applicable" },
+        },
+      ],
+    ),
+    "antigravity",
   );
 });
