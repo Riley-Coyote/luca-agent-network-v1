@@ -470,10 +470,16 @@ pub struct CliArgs {
     #[arg(long, env = "BUZZ_PRIVATE_KEY")]
     pub private_key: Option<String>,
 
-    /// Existing resident identity used only by the ordinary Buzz MCP child in
-    /// Luca managed mode. This does not select the harness identity mode.
-    #[arg(long, env = "BUZZ_ACP_DIRECT_PRIVATE_KEY", hide = true)]
-    pub direct_private_key: Option<String>,
+    /// Opt-in toggle for exposing the read-only direct Buzz MCP server in
+    /// Luca managed mode. Carries no signing material and does not select
+    /// the harness identity mode.
+    #[arg(
+        long,
+        env = "BUZZ_ACP_DIRECT_MCP_ENABLED",
+        default_value_t = false,
+        hide = true
+    )]
+    pub direct_mcp_enabled: bool,
 
     /// Public identity for a Luca-managed resident. Presence selects managed
     /// mode and requires the exclusive broker stream on this process's stdin.
@@ -778,7 +784,7 @@ pub struct ChannelFilter {
 #[derive(Debug)]
 pub struct Config {
     pub identity: IdentityConfig,
-    pub(crate) direct_mcp_keys: Option<Keys>,
+    pub(crate) direct_mcp_enabled: bool,
     pub relay_url: String,
     pub agent_command: String,
     pub agent_args: Vec<String>,
@@ -1216,26 +1222,12 @@ impl Config {
             }
         };
 
-        let direct_mcp_keys = args
-            .direct_private_key
-            .as_mut()
-            .map(|private_key| {
-                if !identity.is_managed() {
-                    return Err(ConfigError::ConfigFile(
-                        "direct Buzz MCP identity requires Luca managed mode".into(),
-                    ));
-                }
-                let keys = Keys::parse(private_key.as_str())?;
-                if keys.public_key() != identity.public_key() {
-                    return Err(ConfigError::ConfigFile(
-                        "direct Buzz MCP identity does not match managed resident".into(),
-                    ));
-                }
-                private_key.replace_range(.., &"0".repeat(private_key.len()));
-                private_key.clear();
-                Ok(keys)
-            })
-            .transpose()?;
+        if args.direct_mcp_enabled && !identity.is_managed() {
+            return Err(ConfigError::ConfigFile(
+                "direct Buzz MCP toggle requires Luca managed mode".into(),
+            ));
+        }
+        let direct_mcp_enabled = args.direct_mcp_enabled;
 
         let system_prompt = if let Some(text) = args.system_prompt {
             Some(text)
@@ -1514,7 +1506,7 @@ impl Config {
         .map_err(ConfigError::ConfigFile)?;
         let config = Config {
             identity,
-            direct_mcp_keys,
+            direct_mcp_enabled,
             relay_url: args.relay_url,
             agent_command,
             agent_args,
@@ -1951,7 +1943,7 @@ mod tests {
     fn test_config(mode: SubscribeMode) -> Config {
         Config {
             identity: IdentityConfig::Legacy(nostr::Keys::generate()),
-            direct_mcp_keys: None,
+            direct_mcp_enabled: false,
             relay_url: "ws://localhost:3000".into(),
             agent_command: "goose".into(),
             agent_args: vec!["acp".into()],
@@ -3477,5 +3469,31 @@ channels = "ALL"
         const {
             assert!(MAX_TURN_DURATION_CEILING_SECS < u64::MAX - 100);
         }
+    }
+
+    #[test]
+    fn direct_mcp_enabled_defaults_false_and_rejects_legacy_mode() {
+        let default_args = CliArgs::try_parse_from(["buzz-acp", "--private-key", TEST_PRIVATE_KEY])
+            .expect("clap should parse legacy args");
+        assert!(!default_args.direct_mcp_enabled);
+
+        let enabled_args = CliArgs::try_parse_from([
+            "buzz-acp",
+            "--private-key",
+            TEST_PRIVATE_KEY,
+            "--direct-mcp-enabled",
+        ])
+        .expect("clap should parse --direct-mcp-enabled");
+        assert!(enabled_args.direct_mcp_enabled);
+        let result = Config::from_args(enabled_args);
+        assert!(
+            result.is_err(),
+            "direct_mcp_enabled must be rejected outside managed mode"
+        );
+        let msg = result.unwrap_err().to_string();
+        assert!(
+            msg.contains("requires Luca managed mode"),
+            "unexpected error: {msg}"
+        );
     }
 }

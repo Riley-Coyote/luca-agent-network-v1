@@ -2810,6 +2810,7 @@ fn spawn_agent_child_unix(
     command.env_remove("BUZZ_ACP_ARTIFACT_MCP_SUPPORT");
     command.env_remove("BUZZ_ACP_ARTIFACT_MCP_PROBE_KEY");
     command.env_remove("BUZZ_ACP_DIRECT_PRIVATE_KEY");
+    command.env_remove("BUZZ_ACP_DIRECT_MCP_ENABLED");
     #[cfg(unix)]
     {
         command.env("BUZZ_ACP_REPOSITORY_MCP_COMMAND", &repository_mcp_command);
@@ -3144,12 +3145,11 @@ fn spawn_agent_child_unix(
         }
     } else {
         command.env_remove("LUCA_OPENCLAW_AGENT_ID");
-        if resolved_mcp_command.is_some() {
-            command.env("BUZZ_ACP_DIRECT_PRIVATE_KEY", &record.private_key_nsec);
-            if let Some(auth_tag) = record.auth_tag.as_deref() {
-                command.env("BUZZ_AUTH_TAG", auth_tag);
-            }
-        }
+        apply_direct_mcp_env(
+            &mut command,
+            resolved_mcp_command.as_deref(),
+            record.auth_tag.as_deref(),
+        );
     }
     // Scope the beta browser policy to app-managed ACP launches. Imported native
     // profiles keep their own browser configuration and lifecycle.
@@ -3715,6 +3715,21 @@ pub(crate) fn resolve_effective_prompt_model_provider(
             fallback(p.provider.as_deref(), record_provider.as_deref()), // fallback: record.provider
         ),
         None => (record_prompt, record_model, record_provider),
+    }
+}
+
+/// Enable the read-only direct Buzz MCP server in managed `buzz-acp` without
+/// ever passing resident private-key material out of the desktop process.
+fn apply_direct_mcp_env(
+    command: &mut std::process::Command,
+    resolved_mcp_command: Option<&std::path::Path>,
+    auth_tag: Option<&str>,
+) {
+    if resolved_mcp_command.is_some() {
+        command.env("BUZZ_ACP_DIRECT_MCP_ENABLED", "true");
+        if let Some(auth_tag) = auth_tag {
+            command.env("BUZZ_AUTH_TAG", auth_tag);
+        }
     }
 }
 

@@ -40,6 +40,22 @@ async function colorChannels(element: Locator, property: string) {
     return [...context.getImageData(0, 0, 1, 1).data];
   }, property);
 }
+async function tokenChannels(page: Page, cssVar: string) {
+  return page.evaluate((varName) => {
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue(varName)
+      .trim();
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Color measurement needs a 2D context.");
+    context.fillStyle = `hsl(${raw})`;
+    context.fillRect(0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data];
+  }, cssVar);
+}
+
 const RESIDENTS = [
   { name: "Claude Code", pubkey: TEST_IDENTITIES.alice.pubkey },
   { name: "Codex", pubkey: TEST_IDENTITIES.charlie.pubkey },
@@ -207,18 +223,17 @@ test("Stop is visible at rest, hover changes only ink, and focus uses one border
   await page.mouse.move(0, 0);
   const wrapper = stop.locator("xpath=..");
   await expect(wrapper).toHaveCSS("opacity", "1");
-  await expect
-    .poll(() => colorChannels(stop, "color"))
-    .toEqual([255, 255, 255, 115]);
+  const expectedRest = await tokenChannels(page, "--mn-ink-faint");
+  const expectedHover = await tokenChannels(page, "--mn-ink");
+  const expectedFocus = await tokenChannels(page, "--mn-focus");
+  await expect.poll(() => colorChannels(stop, "color")).toEqual(expectedRest);
   await expect(stop).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const restBorder = await stop.evaluate(
     (element) => getComputedStyle(element).borderTopColor,
   );
 
   await stop.hover();
-  await expect
-    .poll(() => colorChannels(stop, "color"))
-    .toEqual([255, 255, 255, 199]);
+  await expect.poll(() => colorChannels(stop, "color")).toEqual(expectedHover);
   await expect(stop).toHaveCSS("border-top-color", restBorder);
   await expect(stop).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
@@ -226,7 +241,7 @@ test("Stop is visible at rest, hover changes only ink, and focus uses one border
   await stop.focus();
   await expect
     .poll(() => colorChannels(stop, "border-top-color"))
-    .toEqual([255, 255, 255, 128]);
+    .toEqual(expectedFocus);
   await expect(stop).toHaveCSS("outline-style", "none");
   await capture(page, "stop-focus");
 });

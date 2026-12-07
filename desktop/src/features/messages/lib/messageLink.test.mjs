@@ -20,6 +20,10 @@ test("conversation links round-trip the actual channel without a fabricated mess
   const href = buildChannelLink(CHANNEL);
   assert.equal(href, `buzz://channel?channel=${CHANNEL}`);
   assert.deepEqual(parseChannelLink(href), { ok: true, channelId: CHANNEL });
+  assert.deepEqual(parseChannelLink(`luca://channel?channel=${CHANNEL}`), {
+    ok: true,
+    channelId: CHANNEL,
+  });
   assert.equal(isMessageLink(href), false);
   assert.equal(parseMessageLink(href).ok, false);
 });
@@ -100,6 +104,18 @@ test("buildMessageLink treats null/empty thread as absent", () => {
 test("buildMessageLink rejects missing required params", () => {
   assert.throws(() => buildMessageLink({ channelId: "", messageId: MESSAGE }));
   assert.throws(() => buildMessageLink({ channelId: CHANNEL, messageId: "" }));
+});
+
+test("parseMessageLink accepts luca:// scheme", () => {
+  const parsed = parseMessageLink(
+    `luca://message?channel=${CHANNEL}&id=${MESSAGE}`,
+  );
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.ok && parsed.value, {
+    channelId: CHANNEL,
+    messageId: MESSAGE,
+    threadRootId: null,
+  });
 });
 
 test("parseMessageLink rejects unsupported schemes", () => {

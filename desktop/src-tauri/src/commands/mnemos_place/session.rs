@@ -13,6 +13,7 @@ use super::wire::{self, Answered, Exchange, Greeting, Hello, Refusal};
 use crate::commands::mnemos_view::identity::{self, FileId};
 use std::{
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -27,8 +28,43 @@ use tokio::{
     sync::Mutex,
 };
 
-/// Where programs are found, and nothing else from the app's own environment.
+/// Base system directories for `PATH`.
 pub(crate) const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Fixed tool directories passed on `PATH` to `mnemos interface` without
+/// inheriting the app's ambient environment.
+///
+/// Includes the `mnemos` binary's own directory (when absolute), `~/.local/bin`
+/// (where Claude Code's `claude` CLI and `uv`/`pipx` tools live), Homebrew
+/// tool directories, and the base system directories so Mnemos can locate
+/// installed harnesses for Quiet Hours while keeping `CLAUDECODE`, `AI_AGENT`,
+/// and `MNEMOS_*` cleared.
+pub(crate) fn path_for(home: &Path, program: &OsStr) -> OsString {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !candidate.as_os_str().is_empty() && !entries.contains(&candidate) {
+            entries.push(candidate);
+        }
+    };
+    if let Some(dir) = Path::new(program).parent() {
+        if dir.is_absolute() {
+            push_unique(dir.to_path_buf());
+        }
+    }
+    push_unique(home.join(".local/bin"));
+    for dir in [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ] {
+        push_unique(PathBuf::from(dir));
+    }
+    for dir in PATH.split(':') {
+        push_unique(PathBuf::from(dir));
+    }
+    std::env::join_paths(entries).unwrap_or_else(|_| OsString::from(PATH))
+}
 
 /// Everything a mind's process is started with.
 #[derive(Clone, Debug)]
@@ -164,9 +200,10 @@ impl Fail {
 /// `--as-person --strict-scope`), and an environment cleared of everything
 /// the app had (`CLAUDECODE`, `AI_AGENT` and every `MNEMOS_*` included).
 pub(crate) fn command(mut base: Command, spec: &Spawn, newer: bool) -> Command {
+    let path = path_for(&spec.home, base.as_std().get_program());
     base.env_clear()
         .env("HOME", &spec.home)
-        .env("PATH", PATH)
+        .env("PATH", path)
         .current_dir(&spec.home)
         .arg("interface")
         .arg("--db-path")

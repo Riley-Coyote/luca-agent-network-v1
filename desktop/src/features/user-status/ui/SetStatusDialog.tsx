@@ -14,11 +14,11 @@ import { Input } from "@/shared/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
 const PRESETS = [
-  { text: "In a meeting", emoji: "\uD83D\uDDE3\uFE0F" },
-  { text: "Commuting", emoji: "\uD83D\uDE8C" },
-  { text: "Out sick", emoji: "\uD83E\uDD12" },
-  { text: "Vacationing", emoji: "\uD83C\uDFD6\uFE0F" },
-  { text: "Working remotely", emoji: "\uD83C\uDFE0" },
+  { text: "Focused", emoji: "\uD83C\uDFAF" },
+  { text: "Thinking", emoji: "\uD83D\uDCAD" },
+  { text: "Exploring", emoji: "\uD83E\uDDED" },
+  { text: "Stepped away", emoji: "\u2615" },
+  { text: "Offline", emoji: "\uD83C\uDF19" },
 ] as const;
 
 type SetStatusDialogProps = {

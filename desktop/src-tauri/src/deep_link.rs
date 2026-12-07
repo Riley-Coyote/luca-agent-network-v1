@@ -300,10 +300,29 @@ fn parse_nostr_bind_deep_link(url: &Url) -> Result<NostrBindDeepLinkPayload, Str
     })
 }
 
-/// Handle an incoming `buzz://` deep link URL.
+/// Deep-link URL schemes handled by this desktop app.
+///
+/// `tauri.conf.json` registers `luca` as the OS scheme while internal links
+/// and legacy invites still emit `buzz://`. Accept both so OS-routed `luca://`
+/// links are not silently dropped.
+pub(crate) const SUPPORTED_DEEP_LINK_SCHEMES: &[&str] = &["luca", "buzz"];
+
+pub(crate) fn is_supported_deep_link_scheme(scheme: &str) -> bool {
+    SUPPORTED_DEEP_LINK_SCHEMES
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
+
+pub(crate) fn has_supported_deep_link_prefix(raw: &str) -> bool {
+    Url::parse(raw)
+        .ok()
+        .is_some_and(|url| is_supported_deep_link_scheme(url.scheme()))
+}
+
+/// Handle an incoming `luca://` or `buzz://` deep link URL.
 ///
 /// Currently supports:
-/// - `buzz://connect?relay=<ws(s)://...>` — emits `deep-link-connect` to the frontend
+/// - `luca://connect?relay=<ws(s)://...>` / `buzz://connect?...` — emits `deep-link-connect` to the frontend
 pub(crate) fn handle_deep_link_url(app: &tauri::AppHandle, url_str: &str) {
     let url = match Url::parse(url_str) {
         Ok(u) => u,
@@ -313,7 +332,7 @@ pub(crate) fn handle_deep_link_url(app: &tauri::AppHandle, url_str: &str) {
         }
     };
 
-    if url.scheme() != "buzz" {
+    if !is_supported_deep_link_scheme(url.scheme()) {
         luca_log!(
             info,
             "buzz-desktop: ignoring unsupported deep link scheme: {url_str}"
@@ -416,6 +435,7 @@ mod tests {
     use url::Url;
 
     use super::{
+        has_supported_deep_link_prefix, is_supported_deep_link_scheme,
         parse_add_community_deep_link, parse_join_deep_link, parse_message_deep_link,
         parse_nostr_bind_deep_link, PendingCommunityDeepLink, PendingCommunityDeepLinks,
     };
@@ -511,6 +531,41 @@ mod tests {
         assert_eq!(payload["channelId"], "abc");
         assert_eq!(payload["messageId"], "xyz");
         assert!(payload["threadRootId"].is_null());
+    }
+
+    #[test]
+    fn supported_deep_link_schemes_accept_luca_and_buzz_only() {
+        assert!(is_supported_deep_link_scheme("luca"));
+        assert!(is_supported_deep_link_scheme("LUCA"));
+        assert!(is_supported_deep_link_scheme("buzz"));
+        assert!(!is_supported_deep_link_scheme("https"));
+        assert!(!is_supported_deep_link_scheme("file"));
+        assert!(!is_supported_deep_link_scheme("javascript"));
+
+        assert!(has_supported_deep_link_prefix(
+            "luca://message?channel=abc&id=xyz"
+        ));
+        assert!(has_supported_deep_link_prefix(
+            "buzz://message?channel=abc&id=xyz"
+        ));
+        assert!(!has_supported_deep_link_prefix(
+            "https://example.com/message?channel=abc&id=xyz"
+        ));
+        assert!(!has_supported_deep_link_prefix("--flag=value"));
+    }
+
+    #[test]
+    fn parse_message_deep_link_accepts_luca_and_buzz_schemes() {
+        for raw in [
+            "luca://message?channel=abc&id=xyz",
+            "buzz://message?channel=abc&id=xyz",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert!(is_supported_deep_link_scheme(url.scheme()));
+            let payload = parse_message_deep_link(&url).expect("required params present");
+            assert_eq!(payload["channelId"], "abc");
+            assert_eq!(payload["messageId"], "xyz");
+        }
     }
 
     #[test]

@@ -309,6 +309,7 @@ async fn async_main(cmd: String) -> Result<(), Box<dyn std::error::Error>> {
     if repository_mode || communications_mode {
         for key in [
             "BUZZ_ACP_DIRECT_PRIVATE_KEY",
+            "BUZZ_ACP_DIRECT_MCP_ENABLED",
             "BUZZ_PRIVATE_KEY",
             "NOSTR_PRIVATE_KEY",
             "BUZZ_AUTH_TAG",

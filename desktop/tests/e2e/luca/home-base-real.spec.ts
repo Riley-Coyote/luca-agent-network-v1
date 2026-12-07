@@ -898,7 +898,7 @@ test("the real page: every kind waiting, where you left off, work in motion", as
   ]);
   for (const row of waiting.rows)
     expect(row.answers).toEqual(ANSWERS[row.kind as keyof typeof ANSWERS]);
-  expect(waiting.more).toEqual(["1 more in Activity"]);
+  expect(waiting.more).toEqual(["1 more in Needs you"]);
   expect(waiting.rows.map((row) => [row.face, row.key])).toEqual([
     ["agent", ATLAS],
     ["agent", WREN],
@@ -1103,7 +1103,7 @@ test("each kind answered on Home leaves, Stop is the task card's, the sentence f
     "One thing is waiting on you. Two tasks are in motion.",
   );
   seen.push(await sentence.textContent());
-  await expect(page.getByText("1 more in Activity")).toHaveCount(0);
+  await expect(page.getByText("1 more in Needs you")).toHaveCount(0);
 
   // Stop: the card's call, for this task only, with no confirmation (the
   // card has none).
@@ -1249,7 +1249,7 @@ test("figures above ten, and each more line opens its place", async ({
     "12 things are waiting on you. 11 tasks are in motion.",
   );
   expect(shown.sections[0]?.rows).toHaveLength(5);
-  expect(shown.sections[0]?.more).toEqual(["7 more in Activity"]);
+  expect(shown.sections[0]?.more).toEqual(["7 more in Needs you"]);
   expect(shown.sections[2]?.rows).toHaveLength(5);
   expect(shown.sections[2]?.more).toEqual(["6 more in All work"]);
   await page.getByRole("button", { name: "6 more in All work" }).click();
@@ -1257,7 +1257,7 @@ test("figures above ten, and each more line opens its place", async ({
     page.getByRole("button", { name: "All work", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "Overview", exact: true }).click();
-  await page.getByRole("button", { name: "7 more in Activity" }).click();
+  await page.getByRole("button", { name: "7 more in Needs you" }).click();
   await expect
     .poll(() => page.evaluate(() => location.hash))
     .toContain("/needs-you");

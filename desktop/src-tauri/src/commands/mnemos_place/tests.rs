@@ -161,8 +161,41 @@ async fn every_request_carries_all_four_flags_and_none_of_the_apps_environment()
         assert!(!env.contains(name), "{name} reached the process");
     }
     assert!(env.contains(&format!("HOME={}", rig.dir.path().display())));
-    assert!(env.contains(&format!("PATH={}", session::PATH)));
+    let expected_path = session::path_for(
+        rig.dir.path(),
+        rig.dir.path().join("fake-mnemos").as_os_str(),
+    );
+    assert!(
+        env.contains(&format!("PATH={}", expected_path.to_string_lossy())),
+        "unexpected PATH in env:\n{env}"
+    );
+    assert!(
+        env.contains(&format!("{}/.local/bin", rig.dir.path().display())),
+        "~/.local/bin missing from PATH:\n{env}"
+    );
+    assert!(
+        env.contains("/opt/homebrew/bin"),
+        "/opt/homebrew/bin missing from PATH:\n{env}"
+    );
     rig.place.end().await;
+}
+
+#[test]
+fn path_for_includes_local_bin_homebrew_and_program_dir_deduplicated() {
+    let home = std::path::Path::new("/Users/example");
+    let joined = session::path_for(home, std::ffi::OsStr::new("/opt/homebrew/bin/mnemos"));
+    let parts: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+    assert_eq!(parts[0], PathBuf::from("/opt/homebrew/bin"));
+    assert_eq!(parts[1], PathBuf::from("/Users/example/.local/bin"));
+    assert!(parts.contains(&PathBuf::from("/usr/local/bin")));
+    assert!(parts.contains(&PathBuf::from("/usr/bin")));
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|dir| *dir == &PathBuf::from("/opt/homebrew/bin"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

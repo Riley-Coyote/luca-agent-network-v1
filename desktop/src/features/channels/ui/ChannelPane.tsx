@@ -1435,15 +1435,15 @@ export const ChannelPane = React.memo(function ChannelPane({
                   unfollowThreadById={unfollowThreadById}
                   emptyDescription={
                     activeChannel?.channelType === "forum"
-                      ? "Select a stream or DM to load real message history in this first integration pass."
-                      : "Messages and sub-replies will appear here once the relay has history for this channel."
+                      ? "Open a conversation to view its history."
+                      : "Messages in this conversation will appear here."
                   }
                   emptyTitle={
                     activeChannel
                       ? activeChannel.channelType === "forum"
-                        ? "Forum channels are next"
+                        ? "Forum conversations aren't supported yet"
                         : "No messages yet"
-                      : "No channel selected"
+                      : "No conversation selected"
                   }
                   isLoading={isTimelineLoading}
                   entranceMessageId={entranceMessageId}

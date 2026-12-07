@@ -45,6 +45,7 @@ type SidebarSelectedView =
   | "projects"
   /** The shell's own Chats pages (WP-34); never drawn by this menu. */
   | "needs-you"
+  | "reminders"
   | "app";
 
 type AppSidebarPinnedHeaderProps = {

@@ -600,6 +600,24 @@ export function resolveSystemTheme(
   return pair ?? selectedTheme;
 }
 
+/**
+ * Pick the theme for an explicit light/dark flip (e.g. Home's appearance
+ * button) without clobbering a paired palette. Honors the active theme's
+ * counterpart when it crosses into `targetDark`; otherwise falls back to
+ * the shell's default dark or light palette.
+ */
+export function resolveOppositeAppearanceTheme(
+  activeTheme: SyntaxThemeName,
+  targetDark: boolean,
+  framed = false,
+): SyntaxThemeName {
+  const pair = getThemePair(activeTheme, framed);
+  if (pair && isLightTheme(pair) === !targetDark) {
+    return pair;
+  }
+  return targetDark ? DEFAULT_THEME_NAME : PAPER_THEME_NAME;
+}
+
 // Theme settings type from Shiki
 interface ThemeSetting {
   scope?: string | string[];

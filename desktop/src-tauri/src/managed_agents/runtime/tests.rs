@@ -1512,3 +1512,33 @@ fn owner_pid_stamp_keeps_the_name_the_runner_reads() {
     // import this constant, so a rename here would silently turn that off.
     assert_eq!(super::DESKTOP_OWNER_PID_ENV, "BUZZ_MANAGED_DESKTOP_PID");
 }
+
+#[test]
+fn direct_mcp_env_sets_boolean_toggle_without_private_key() {
+    let mut with_mcp = std::process::Command::new("buzz-acp");
+    super::apply_direct_mcp_env(
+        &mut with_mcp,
+        Some(std::path::Path::new("/usr/local/bin/buzz-dev-mcp")),
+        Some("tag"),
+    );
+    let envs: std::collections::BTreeMap<String, Option<String>> = with_mcp
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        envs.get("BUZZ_ACP_DIRECT_MCP_ENABLED"),
+        Some(&Some("true".to_owned()))
+    );
+    assert_eq!(envs.get("BUZZ_AUTH_TAG"), Some(&Some("tag".to_owned())));
+    assert!(!envs.contains_key("BUZZ_ACP_DIRECT_PRIVATE_KEY"));
+    assert!(!envs.contains_key("BUZZ_PRIVATE_KEY"));
+
+    let mut without_mcp = std::process::Command::new("buzz-acp");
+    super::apply_direct_mcp_env(&mut without_mcp, None, Some("tag"));
+    assert_eq!(without_mcp.get_envs().count(), 0);
+}

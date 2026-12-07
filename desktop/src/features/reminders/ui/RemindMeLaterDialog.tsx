@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { CalendarClock, Clock, Loader2 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
@@ -31,6 +32,7 @@ export function RemindMeLaterDialog({
   onOpenChange: (open: boolean) => void;
   target: ReminderTarget | null;
 }) {
+  const navigate = useNavigate();
   const pubkey = useIdentityQuery().data?.pubkey ?? "";
   const { create } = useReminderMutations(pubkey);
   const [note, setNote] = React.useState("");
@@ -44,7 +46,12 @@ export function RemindMeLaterDialog({
       { target, notBefore, note: note || undefined },
       {
         onSuccess: () => {
-          toast.success("Reminder set");
+          toast.success("Reminder set", {
+            action: {
+              label: "View",
+              onClick: () => void navigate({ to: "/reminders" }),
+            },
+          });
           onOpenChange(false);
           setNote("");
         },

@@ -171,6 +171,7 @@ fn reserved_keys_include_code_execution_surface() {
         "BUZZ_ACP_COMMUNICATIONS_MCP_COMMAND",
         "BUZZ_ACP_COMMUNICATIONS_MCP_CONFIG",
         "BUZZ_ACP_DIRECT_PRIVATE_KEY",
+        "BUZZ_ACP_DIRECT_MCP_ENABLED",
     ] {
         assert!(is_reserved_env_key(key), "{key} should be reserved");
     }

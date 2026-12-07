@@ -17,6 +17,7 @@ import {
   homeBaseTalkLine,
   homeBaseTaskEnded,
   homeBaseWaiting,
+  homeBaseWaitingSlice,
   homeBaseWhen,
 } from "./homeBaseModel.ts";
 import {
@@ -154,6 +155,41 @@ describe("homeBaseWaiting", () => {
       failed: ["permissions", "questions", "proposals", "projects", "paused"],
       known: true,
     });
+  });
+});
+
+describe("homeBaseWaitingSlice", () => {
+  it("fills remaining Home slots with followed sessions after own asks", () => {
+    assert.deepEqual(
+      homeBaseWaitingSlice(["a", "b"], ["f1", "f2", "f3", "f4"], 5),
+      {
+        more: 1,
+        shownFollowed: ["f1", "f2", "f3"],
+        shownItems: ["a", "b"],
+        total: 6,
+      },
+    );
+  });
+
+  it("shows followed sessions even when no own asks are waiting", () => {
+    assert.deepEqual(homeBaseWaitingSlice([], ["f1", "f2"], 5), {
+      more: 0,
+      shownFollowed: ["f1", "f2"],
+      shownItems: [],
+      total: 2,
+    });
+  });
+
+  it("counts overflow followed sessions in total and more when own asks fill the cap", () => {
+    assert.deepEqual(
+      homeBaseWaitingSlice(["1", "2", "3", "4", "5", "6"], ["f1", "f2"], 5),
+      {
+        more: 3,
+        shownFollowed: [],
+        shownItems: ["1", "2", "3", "4", "5"],
+        total: 8,
+      },
+    );
   });
 });
 

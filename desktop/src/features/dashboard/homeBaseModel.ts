@@ -113,6 +113,35 @@ export function homeBaseWaiting(
   };
 }
 
+/**
+ * Split what is waiting on you into the rows shown on Home (at most `limit`,
+ * Polyphonic's own asks first and followed external sessions in any remaining
+ * slots, matching Needs you's order) and how many more wait in Needs you.
+ */
+export function homeBaseWaitingSlice<T, F>(
+  items: readonly T[],
+  followed: readonly F[],
+  limit = 5,
+): {
+  shownItems: T[];
+  shownFollowed: F[];
+  total: number;
+  more: number;
+} {
+  const shownItems = items.slice(0, limit);
+  const shownFollowed = followed.slice(
+    0,
+    Math.max(0, limit - shownItems.length),
+  );
+  const total = items.length + followed.length;
+  return {
+    more: Math.max(0, total - shownItems.length - shownFollowed.length),
+    shownFollowed,
+    shownItems,
+    total,
+  };
+}
+
 /** One of Polyphonic's own conversations, as the rail names and marks it. */
 export type HomeBaseConversation = {
   channelId: string;

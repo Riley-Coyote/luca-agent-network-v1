@@ -155,7 +155,7 @@ function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
   }, []);
   return (
     <span
-      className="shrink-0 text-xs leading-[1.35] tabular-nums text-white/[0.3]"
+      className="shrink-0 text-xs leading-[1.35] tabular-nums text-ink-faint"
       data-testid="resident-elapsed"
     >
       {managedElapsedReadout(now - startedAtMs, true)}
@@ -955,10 +955,10 @@ export const MessageRow = React.memo(
               "inline-flex h-4 select-none items-center rounded-[4px] border px-1.5",
               "text-xs leading-none",
               "transition-[color,background-color,border-color] duration-150",
-              "border-transparent bg-transparent text-white/[0.45]",
-              "hover:text-white/[0.78] active:text-white/50",
-              "focus-visible:border-white/50 focus-visible:!outline-none",
-              "disabled:cursor-default disabled:text-white/[0.45]",
+              "border-transparent bg-transparent text-ink-faint",
+              "hover:text-ink active:text-ink-muted",
+              "focus-visible:border-[hsl(var(--mn-focus))] focus-visible:!outline-none",
+              "disabled:cursor-default disabled:text-ink-faint",
             )}
             data-testid="resident-stop"
             disabled={stopping}

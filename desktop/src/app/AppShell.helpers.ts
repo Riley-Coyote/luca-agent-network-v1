@@ -16,8 +16,9 @@ export type AppView =
   | "workflows"
   | "pulse"
   | "projects"
-  /** Chats' own pages (WP-34): what needs you, and a connected app. */
+  /** Chats' own pages (WP-34): what needs you, reminders, and a connected app. */
   | "needs-you"
+  | "reminders"
   | "app";
 
 const WINDOW_DRAG_HANDLE_HEIGHT = 44;
@@ -224,6 +225,10 @@ export function deriveShellRoute(
 
   if (pathname === "/needs-you") {
     return { selectedChannelId: null, selectedView: "needs-you" };
+  }
+
+  if (pathname === "/reminders") {
+    return { selectedChannelId: null, selectedView: "reminders" };
   }
 
   if (pathname.startsWith("/apps/")) {

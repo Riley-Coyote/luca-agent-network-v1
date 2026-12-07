@@ -42,6 +42,7 @@ export type AppSidebarProps = {
     | "pulse"
     | "projects"
     | "needs-you"
+    | "reminders"
     | "app";
   unreadChannelCounts: ReadonlyMap<string, number>;
   unreadChannelIds: ReadonlySet<string>;

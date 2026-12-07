@@ -86,14 +86,14 @@ export function AgentRuntimeTargetSelector({
               value={selectedKey ?? ""}
             >
               <DropdownMenuRadioItem
-                className="min-h-8 rounded-md py-1.5 text-sm text-white/70 focus:bg-white/[0.08] focus:text-white"
+                className="min-h-8 rounded-md py-1.5 text-sm text-ink-muted focus:bg-accent focus:text-accent-foreground"
                 value=""
               >
                 No default runtime
               </DropdownMenuRadioItem>
               {options.map((option) => (
                 <DropdownMenuRadioItem
-                  className="min-h-8 rounded-md py-1.5 text-sm text-white/88 focus:bg-white/[0.08] focus:text-white data-[disabled]:text-white/30"
+                  className="min-h-8 rounded-md py-1.5 text-sm text-popover-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:text-ink-ghost"
                   disabled={option.readiness === "unavailable"}
                   key={runtimeTargetKey(option.target)}
                   value={runtimeTargetKey(option.target)}
@@ -102,7 +102,7 @@ export function AgentRuntimeTargetSelector({
                     {option.label}
                   </span>
                   {option.recommended ? (
-                    <span className="ml-3 shrink-0 text-2xs uppercase tracking-caps-wide text-white/38">
+                    <span className="ml-3 shrink-0 text-2xs uppercase tracking-caps-wide text-ink-faint">
                       Recommended
                     </span>
                   ) : null}
@@ -128,12 +128,7 @@ export function AgentRuntimeTargetSelector({
       data-testid="default-runtime-picker"
       disabled={disabled}
     >
-      <legend
-        className={cn(
-          "mb-2 text-xs font-medium",
-          framed ? "text-ink-muted" : "text-white/62",
-        )}
-      >
+      <legend className="mb-2 text-xs font-medium text-ink-muted">
         Default runtime
       </legend>
       <div className="grid grid-cols-2 gap-2 max-[520px]:grid-cols-1">
@@ -149,23 +144,13 @@ export function AgentRuntimeTargetSelector({
               aria-pressed={selected}
               className={cn(
                 "flex min-h-14 items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2",
-                framed
-                  ? cn(
-                      "focus-visible:ring-[hsl(var(--mn-ink)/0.55)]",
-                      selected
-                        ? "border-[hsl(var(--mn-ink)/0.3)] bg-[hsl(var(--mn-ink)/0.075)]"
-                        : "border-[hsl(var(--mn-ink)/0.1)] bg-[hsl(var(--mn-ink)/0.03)] hover:bg-[hsl(var(--mn-ink)/0.06)]",
-                      // Unavailable says so in its line, not by fading
-                      // its words below what reads.
-                      unavailable && "cursor-not-allowed",
-                    )
-                  : cn(
-                      "focus-visible:ring-white/60",
-                      selected
-                        ? "border-white/34 bg-white/[0.07]"
-                        : "border-white/10 bg-white/[0.025] hover:bg-white/[0.045]",
-                      unavailable && "cursor-not-allowed opacity-45",
-                    ),
+                "focus-visible:ring-[hsl(var(--mn-ink)/0.55)]",
+                selected
+                  ? "border-[hsl(var(--mn-ink)/0.3)] bg-[hsl(var(--mn-ink)/0.075)]"
+                  : "border-[hsl(var(--mn-ink)/0.1)] bg-[hsl(var(--mn-ink)/0.03)] hover:bg-[hsl(var(--mn-ink)/0.06)]",
+                // Unavailable says so in its line, not by fading
+                // its words below what reads.
+                unavailable && "cursor-not-allowed",
               )}
               disabled={disabled || unavailable}
               key={key}
@@ -173,12 +158,7 @@ export function AgentRuntimeTargetSelector({
               type="button"
             >
               <span className="min-w-0 flex-1">
-                <span
-                  className={cn(
-                    "flex items-center gap-1.5 text-sm",
-                    framed ? "text-ink" : "text-white/88",
-                  )}
-                >
+                <span className="flex items-center gap-1.5 text-sm text-ink">
                   {option.label}
                   {option.recommended ? (
                     <span
@@ -186,39 +166,25 @@ export function AgentRuntimeTargetSelector({
                         framed
                           ? // The shared Fragment Mono label.
                             "type-eyebrow text-ink-muted"
-                          : "text-2xs uppercase tracking-caps-wide text-white/38"
+                          : "text-2xs uppercase tracking-caps-wide text-ink-faint"
                       }
                     >
                       Recommended
                     </span>
                   ) : null}
                 </span>
-                <span
-                  className={cn(
-                    "mt-0.5 block truncate text-xs",
-                    framed ? "text-ink-muted" : "text-white/44",
-                  )}
-                >
+                <span className="mt-0.5 block truncate text-xs text-ink-muted">
                   {option.readiness === "ready"
                     ? "Ready"
                     : (option.reason ?? "Needs setup")}
                 </span>
               </span>
               {selected ? (
-                <Check
-                  aria-label="Selected"
-                  className={cn(
-                    "size-4",
-                    framed ? "text-ink" : "text-white/82",
-                  )}
-                />
+                <Check aria-label="Selected" className="size-4 text-ink" />
               ) : option.readiness === "setup_required" ? (
                 <CircleAlert
                   aria-label="Needs setup"
-                  className={cn(
-                    "size-4",
-                    framed ? "text-ink-muted" : "text-white/42",
-                  )}
+                  className="size-4 text-ink-muted"
                 />
               ) : null}
             </button>
@@ -226,11 +192,7 @@ export function AgentRuntimeTargetSelector({
         })}
       </div>
       <button
-        className={
-          framed
-            ? "text-xs text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--mn-ink)/0.55)]"
-            : "text-xs text-white/42 hover:text-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-        }
+        className="text-xs text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--mn-ink)/0.55)]"
         data-testid="default-runtime-none"
         onClick={() => onChange(null)}
         type="button"

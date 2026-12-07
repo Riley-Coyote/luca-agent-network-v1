@@ -12,7 +12,7 @@ export function StopAllWorkingResidents({
 }): React.ReactElement {
   return (
     <div
-      className="flex justify-end border-t border-white/[0.055] pt-1.5"
+      className="flex justify-end border-t border-border pt-1.5"
       data-testid="stop-all-working-residents"
     >
       <button
@@ -20,11 +20,11 @@ export function StopAllWorkingResidents({
           "inline-flex select-none items-center rounded-[5px] border px-2 py-[3px]",
           "text-xs leading-[1.45]",
           "transition-[color,background-color,border-color] duration-150",
-          "border-transparent bg-transparent text-white/[0.45]",
-          "hover:text-white/[0.78]",
-          "active:text-white/50",
-          "focus-visible:border-white/50 focus-visible:outline-none",
-          "disabled:cursor-default disabled:text-white/[0.45]",
+          "border-transparent bg-transparent text-ink-faint",
+          "hover:text-ink",
+          "active:text-ink-muted",
+          "focus-visible:border-[hsl(var(--mn-focus))] focus-visible:outline-none",
+          "disabled:cursor-default disabled:text-ink-faint",
           "disabled:hover:border-transparent disabled:hover:bg-transparent",
         )}
         disabled={stopping}

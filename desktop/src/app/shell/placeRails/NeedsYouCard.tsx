@@ -233,7 +233,7 @@ export function NeedsYouCard() {
   return (
     <PlacePage testId="needs-you-card">
       <PlacePageHead
-        eyebrow="Activity"
+        eyebrow="Chats"
         face={<Hand />}
         state={state}
         title="Needs you"

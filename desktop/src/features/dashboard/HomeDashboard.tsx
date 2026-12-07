@@ -25,11 +25,12 @@ import {
   type RuntimeTaskProjection,
 } from "@/shared/api/tauriRuntimeTasks";
 import { useHomeBaseEnabled } from "@/shared/features/useHomeBaseEnabled";
+import { useShellFrameEnabled } from "@/shared/features/useShellFrameEnabled";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { useTheme } from "@/shared/theme/ThemeProvider";
 import {
-  DEFAULT_THEME_NAME,
-  PAPER_THEME_NAME,
+  type SyntaxThemeName,
+  resolveOppositeAppearanceTheme,
 } from "@/shared/theme/theme-loader";
 import { useCompanionHome } from "./useCompanionHome";
 import { HomeNativeSessions } from "./HomeNativeSessions";
@@ -184,7 +185,8 @@ export function HomeDashboard({
   const conversation = useHomeConversation(companion, chat);
   const { goChannel, goNeedsYou, goAgents, goPulse } = useAppNavigation();
   const navigate = useNavigate();
-  const { isDark, setTheme } = useTheme();
+  const shellFrame = useShellFrameEnabled();
+  const { isDark, setFollowSystem, setTheme, themeName } = useTheme();
   const now = useVisibleClock();
   const openRuntime = (
     runtime: "claude_code" | "codex",
@@ -295,9 +297,16 @@ export function HomeDashboard({
                 ? "Switch to light appearance"
                 : "Switch to dark appearance"
             }
-            onClick={() =>
-              setTheme(isDark ? PAPER_THEME_NAME : DEFAULT_THEME_NAME)
-            }
+            onClick={() => {
+              setFollowSystem(false);
+              setTheme(
+                resolveOppositeAppearanceTheme(
+                  themeName as SyntaxThemeName,
+                  !isDark,
+                  shellFrame,
+                ),
+              );
+            }}
           >
             {isDark ? <Sun size={16} /> : <Moon size={16} />}
           </button>
