@@ -99,6 +99,12 @@
   --mn-text-micro: var(--type-micro-size);
 }
 
+/* Light ink on dark surfaces blooms slightly; hold body tracking neutral so
+   reading lines keep crisp counterforms without changing light mode. */
+:root[data-luca-shell].dark {
+  --type-body-tracking: 0em;
+}
+
 /* MESSAGE TEXT. Settings → Appearance moves the reading step alone, so message
    copy can sit smaller or larger than the chrome around it. The values stay in
    rem, so the ⌘+/− text scale still multiplies both; leading is a ratio, so it

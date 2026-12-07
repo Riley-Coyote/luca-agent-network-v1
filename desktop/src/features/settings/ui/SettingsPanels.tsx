@@ -5,6 +5,7 @@ import {
   BadgeInfo,
   BellRing,
   Bot,
+  Brain,
   Check,
   Keyboard,
   KeyRound,
@@ -103,6 +104,7 @@ import {
   useSettingsAppName,
 } from "./SettingsSectionHeader";
 import { SettingsAgentsPanel } from "./SettingsAgentsPanel";
+import { SettingsBrainPanel } from "./SettingsBrainPanel";
 import { ConnectionsMcpSettings } from "./ConnectionsMcpSettings";
 import {
   AboutLucaSettings,
@@ -119,6 +121,7 @@ export type SettingsSection =
   | "notifications"
   | "agents"
   | "connections"
+  | "brain"
   | "defaults"
   | "appearance"
   | "mobile"
@@ -135,6 +138,7 @@ const SETTINGS_SECTION_VALUES: readonly SettingsSection[] = [
   "notifications",
   "agents",
   "connections",
+  "brain",
   "defaults",
   "appearance",
   "mobile",
@@ -212,6 +216,11 @@ export const settingsSections: SettingsSectionDescriptor[] = [
     value: "connections",
     label: "Connections & MCP",
     icon: PlugZap,
+  },
+  {
+    value: "brain",
+    label: "What they can read",
+    icon: Brain,
   },
   {
     value: "defaults",
@@ -1287,6 +1296,8 @@ function renderSettingsSectionPanel(
       return <SettingsAgentsPanel />;
     case "connections":
       return <ConnectionsMcpSettings />;
+    case "brain":
+      return <SettingsBrainPanel />;
     case "defaults":
       return <DefaultsPermissionsSettings />;
     case "appearance":

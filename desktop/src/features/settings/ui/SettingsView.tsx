@@ -57,7 +57,7 @@ const settingsNavGroups: Array<{
   },
   {
     label: "Agent system",
-    sections: ["agents", "connections", "defaults"],
+    sections: ["agents", "connections", "brain", "defaults"],
   },
   {
     label: "Application",

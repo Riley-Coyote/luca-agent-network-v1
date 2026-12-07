@@ -362,14 +362,18 @@
 :is(
   .luca-mnemos-chip,
   .luca-mnemos-more,
-  .luca-mnemos-link,
   .luca-mnemos-back,
   .luca-mnemos-step,
   .luca-mnemos-plate-open,
   .luca-mnemos-lately-row
 ):focus-visible {
   outline: 1px solid hsl(var(--mn-ink) / 0.55);
-  outline-offset: 1px;
+  outline-offset: -1px;
+}
+
+.luca-mnemos-link:focus-visible {
+  outline: 1px solid hsl(var(--mn-ink) / 0.55);
+  outline-offset: 2px;
 }
 
 /* ── At a glance: plates of real numbers ──────────────────────────── */
@@ -856,7 +860,7 @@
 
 .luca-mnemos-menu:has(select:focus-visible) {
   outline: 1px solid hsl(var(--mn-ink) / 0.55);
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 
 .luca-mnemos-count {

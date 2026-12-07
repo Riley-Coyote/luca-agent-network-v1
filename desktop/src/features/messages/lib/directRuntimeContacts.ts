@@ -30,11 +30,6 @@ export const DIRECT_RUNTIME_CONTACTS: readonly DirectRuntimeContactSpec[] = [
     runtimeId: "codex",
   },
   {
-    displayName: "Kimi Code",
-    personaId: "builtin:direct-runtime:kimi",
-    runtimeId: "kimi",
-  },
-  {
     displayName: "Grok",
     personaId: "builtin:direct-runtime:grok",
     runtimeId: "grok",

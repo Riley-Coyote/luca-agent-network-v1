@@ -7,9 +7,16 @@ const places = navOrder(true);
 const rail = navOrder(false);
 
 test("frame_movingDownThePlacesDriftsDown", () => {
-  // The places column, top to bottom (NAVIGATION.md): Chats (home), Agents,
-  // Activity, Library, Settings.
-  const column = ["/", "/agents", "/pulse", "/artifacts", "/settings"];
+  // The simplified places column, top to bottom: Home, Chats, Agents,
+  // Mnemos, Library, Settings.
+  const column = [
+    "/dashboard",
+    "/",
+    "/agents",
+    "/mnemos",
+    "/artifacts",
+    "/settings",
+  ];
   for (let index = 1; index < column.length; index += 1) {
     const above = column[index - 1];
     const below = column[index];
@@ -19,12 +26,14 @@ test("frame_movingDownThePlacesDriftsDown", () => {
 });
 
 test("frame_aPlacesOwnPagesShareItsSeat", () => {
-  // New conversation is in Chats, Brain in Agents, the Inbox with Activity:
-  // between them the page crossfades, never drifts.
-  assert.equal(resolveNavMotion("/", "/messages/new", places), "swap");
-  assert.equal(resolveNavMotion("/agents", "/brain", places), "swap");
+  // Activity & Inbox sit under Home, New conversation under Chats, Brain
+  // under Settings: between them the page crossfades, never drifts.
+  assert.equal(resolveNavMotion("/dashboard", "/pulse", places), "swap");
   assert.equal(resolveNavMotion("/pulse", "/inbox", places), "swap");
-  assert.equal(resolveNavMotion("/brain", "/pulse", places), "down");
+  assert.equal(resolveNavMotion("/", "/messages/new", places), "swap");
+  assert.equal(resolveNavMotion("/settings", "/brain", places), "swap");
+  assert.equal(resolveNavMotion("/pulse", "/agents", places), "down");
+  assert.equal(resolveNavMotion("/brain", "/pulse", places), "up");
 });
 
 test("frame_conversationsToLibraryIsDown_whereTheRailSaidUp", () => {
@@ -55,7 +64,7 @@ test("frame_aConversationDriftsByThePlaces_likeEveryPlace", () => {
   assert.equal(resolveNavMotion("/agents", "/channels/x", places), "up");
   assert.equal(resolveNavMotion("/channels/x", "/agents", places), "down");
   assert.equal(resolveNavMotion("/artifacts", "/channels/x", places), "up");
-  assert.equal(resolveNavMotion("/channels/x", "/pulse", places), "down");
+  assert.equal(resolveNavMotion("/channels/x", "/pulse", places), "up");
   assert.equal(resolveNavMotion("/settings", "/channels/x", places), "up");
   assert.equal(resolveNavMotion("/projects/p", "/artifacts", places), "down");
   // Within Chats a conversation is still deeper than its place's own pages.

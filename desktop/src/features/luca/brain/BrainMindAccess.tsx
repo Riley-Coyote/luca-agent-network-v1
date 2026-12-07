@@ -51,7 +51,7 @@ export function BrainMindAccess({
   name: string;
   residentPubkey: string;
 }) {
-  const { goBrain } = useAppNavigation();
+  const { goSettings } = useAppNavigation();
   const connectedQuery = useConnectedBrainInventoryQuery();
   const ownerQuery = useOwnerBrainStateQuery();
   const residentsQuery = useLucaResidentsQuery();
@@ -141,15 +141,11 @@ export function BrainMindAccess({
       <div className="mt-4 flex flex-wrap gap-2">
         <Button
           data-testid="mind-open-brain"
-          // To Connections, whichever view Brain was left on: the row is
-          // about what this mind can read.
-          onClick={() => void goBrain({ view: "connections" })}
+          onClick={() => void goSettings("brain")}
           size="quiet"
           variant="quiet"
         >
-          {/* An in-app move, drawn as the runtime sessions' Open Brain
-              draws it: ArrowRight at 16, after the words. */}
-          Open Brain <ArrowRight className="!size-4" />
+          All-agent defaults <ArrowRight className="!size-4" />
         </Button>
       </div>
 

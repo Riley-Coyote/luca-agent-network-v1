@@ -88,7 +88,11 @@
   opacity: 0.45;
 }
 
-.luca-quiet-button:focus-visible,
+.luca-quiet-button:focus-visible {
+  outline: 1px solid hsl(var(--mn-ink) / 0.55);
+  outline-offset: -1px;
+}
+
 .luca-ask-link:focus-visible {
   outline: 1px solid hsl(var(--mn-ink) / 0.55);
   outline-offset: 2px;

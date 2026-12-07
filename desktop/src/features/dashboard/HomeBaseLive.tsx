@@ -258,6 +258,7 @@ export function HomeBaseLive({
   taskQuery: Answerable;
   tasks: readonly RuntimeTaskProjection[];
 }) {
+  const { goPulse } = useAppNavigation();
   const name = useProfileQuery().data?.displayName;
   const standing = useNeedsYouStanding();
   const needs = useNeedsYouItemsOf(standing);
@@ -526,6 +527,11 @@ export function HomeBaseLive({
               Needs a sign-in: {mac.signIn.join(", ")}
             </p>
           ) : null}
+          <p className="pf-home-base-mac">
+            <PlaceAskLink onClick={() => void goPulse()}>
+              Activity &amp; signed record
+            </PlaceAskLink>
+          </p>
         </>
       ) : null}
     </div>

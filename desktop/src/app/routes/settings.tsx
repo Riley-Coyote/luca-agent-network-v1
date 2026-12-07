@@ -7,6 +7,7 @@ import {
 
 type SettingsRouteSearch = {
   section?: SettingsSection;
+  view?: "connections" | "activity";
 };
 
 function validateSettingsSearch(
@@ -18,6 +19,10 @@ function validateSettingsSearch(
 
   return {
     section: isSettingsSection(search.section) ? search.section : undefined,
+    view:
+      search.view === "connections" || search.view === "activity"
+        ? search.view
+        : undefined,
   };
 }
 

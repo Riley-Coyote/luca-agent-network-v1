@@ -118,7 +118,7 @@ test("pin changes filter only the presentation projection", () => {
     false,
   );
 
-  assert.deepEqual(withoutClaude.pinnedFamilies, ["codex", "kimi", "grok"]);
+  assert.deepEqual(withoutClaude.pinnedFamilies, ["codex", "grok"]);
   assert.deepEqual(
     filterPinnedRuntimeRailConnections(connections, withoutClaude).map(
       ({ runtimeId }) => runtimeId,

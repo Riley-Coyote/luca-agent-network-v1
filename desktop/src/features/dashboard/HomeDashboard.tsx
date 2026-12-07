@@ -182,7 +182,7 @@ export function HomeDashboard({
     }
   }, [selectedTask, companion.contextScope, aboutTaskId]);
   const conversation = useHomeConversation(companion, chat);
-  const { goChannel, goNeedsYou, goAgents } = useAppNavigation();
+  const { goChannel, goNeedsYou, goAgents, goPulse } = useAppNavigation();
   const navigate = useNavigate();
   const { isDark, setTheme } = useTheme();
   const now = useVisibleClock();
@@ -263,6 +263,13 @@ export function HomeDashboard({
                   : "Usage"}
             </button>
           ))}
+          <button
+            data-testid="home-open-activity"
+            onClick={() => void goPulse()}
+            type="button"
+          >
+            Activity
+          </button>
         </nav>
         <div className="pf-home-bar-tools">
           <button
