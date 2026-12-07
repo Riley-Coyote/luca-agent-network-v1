@@ -291,6 +291,32 @@ test("the notebook's words: titles, who wrote it, how it was found", () => {
     signedBy({ author: "unknown" }, who),
     "no one can say who wrote it",
   );
+  // feedback-nov28: memories signed with the mind's given agentName are its own.
+  assert.equal(
+    signedBy({ author: "agent", model: "Wren" }, who),
+    "written by Wren, a colleague",
+  );
+  assert.equal(
+    signedBy(
+      { author: "agent", model: " wren " },
+      { ...who, agentName: "Wren" },
+    ),
+    "signed Wren",
+  );
+  assert.equal(
+    signedBy(
+      { author: "agent", model: "Wren" },
+      { name: "Wren", model: "", agentName: "Wren" },
+    ),
+    "signed Wren",
+  );
+  assert.equal(
+    signedBy(
+      { author: "agent", model: "claude-fable-5-2" },
+      { ...who, agentName: "Wren" },
+    ),
+    "written by Fable 5.2, a colleague",
+  );
 });
 
 test("the one adapter: the interface's answers in the notebook's shapes", async () => {

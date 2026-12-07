@@ -5,7 +5,7 @@
  * mind page's `warm`). Pure, so each rule is tested without React.
  */
 import type { BookHour, BookMemory } from "./book";
-import { modelName } from "./notebook";
+import { modelName, ownSignature } from "./notebook";
 
 /** The notebook's filters, by its own names. */
 export type MemoryFilter =
@@ -42,6 +42,8 @@ export type ArrangeContext = {
   heat: ReadonlyMap<string, number>;
   /** The model that signs this mind's memories. */
   model: string;
+  /** The given name that may also sign this mind's own memories. */
+  agentName?: string;
 };
 
 /** Warm enough to say so, as the notebook's page says it. */
@@ -62,8 +64,8 @@ export const isNew = (m: BookMemory, since: number) =>
 export const isWarm = (m: BookMemory, heat: ReadonlyMap<string, number>) =>
   (heat.get(m.id) ?? 0) > WARM;
 
-export const byColleague = (m: BookMemory, model: string) =>
-  !!m.model && !sameModel(m.model, model);
+export const byColleague = (m: BookMemory, model: string, agentName?: string) =>
+  !!m.model && !ownSignature(m.model, { model, agentName });
 
 function passes(m: BookMemory, filter: MemoryFilter, ctx: ArrangeContext) {
   switch (filter) {
@@ -80,7 +82,7 @@ function passes(m: BookMemory, filter: MemoryFilter, ctx: ArrangeContext) {
     case "quiet":
       return m.state === "dormant";
     case "colleagues":
-      return byColleague(m, ctx.model);
+      return byColleague(m, ctx.model, ctx.agentName);
     default:
       return true;
   }

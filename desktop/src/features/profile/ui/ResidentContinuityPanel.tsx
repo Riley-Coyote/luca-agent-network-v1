@@ -19,7 +19,7 @@ import {
   getThreadReference,
 } from "@/features/messages/lib/threading";
 import { getEventById } from "@/shared/api/tauri";
-import { mnemosView } from "@/shared/api/mnemosView";
+import { mnemosView, type ViewStatus } from "@/shared/api/mnemosView";
 import {
   correctResidentHandoff,
   forgetResidentHandoff,
@@ -47,6 +47,7 @@ import { ResidentNotebookPanel } from "@/features/profile/ui/notebook/ResidentNo
 import {
   handoffFailureDetail,
   handoffJobLabel,
+  linkedMnemosPresentation,
   savedHandoffPresentation,
 } from "./continuityPresentation";
 
@@ -190,25 +191,34 @@ export function ResidentHandoffPanel({
     void refresh();
   }, [refresh]);
 
-  // Linked to a Mnemos mind, the resident remembers there and this notebook
-  // stays off (one memory): its switch can't turn it back on until unlinked.
-  const [linkedMemory, setLinkedMemory] = React.useState(false);
+  // Linked to a Mnemos mind, the resident keeps one memory and this notebook
+  // stays off until unlinked — even if the linked store or command can't be
+  // reached right now. Show honest status instead of assuming healthy memory.
+  const [mnemosStatus, setMnemosStatus] = React.useState<ViewStatus | null>(
+    null,
+  );
   React.useEffect(() => {
     let live = true;
+    setMnemosStatus(null);
     mnemosView
       .status(residentPubkey)
       .then((status) => {
-        if (live) setLinkedMemory(status.linked);
+        if (live) setMnemosStatus(status);
       })
       .catch(() => {});
     return () => {
       live = false;
     };
   }, [residentPubkey]);
-  const linkedNote = linkedMemory ? (
-    <span className="luca-mind-help" data-testid="notebook-linked-memory">
-      Off while this agent remembers with its Mnemos memory. Unlink it in the
-      Mnemos tab to use these notes again.
+  const linkedMnemos = linkedMnemosPresentation(mnemosStatus);
+  const linkedMemory = linkedMnemos.state !== "unlinked";
+  const linkedNote = linkedMnemos.note ? (
+    <span
+      className="luca-mind-help"
+      data-mnemos-link-state={linkedMnemos.state}
+      data-testid="notebook-linked-memory"
+    >
+      {linkedMnemos.note}
     </span>
   ) : null;
 

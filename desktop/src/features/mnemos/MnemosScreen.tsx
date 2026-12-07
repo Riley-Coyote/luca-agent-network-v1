@@ -27,6 +27,7 @@ import { MemoriesRoom } from "./MemoriesRoom";
 import { MindRoom } from "./mind/MindRoom";
 import { DIDNT_ANSWER, type NotebookView, type RoomProps } from "./roomKit";
 import { PlaceLine } from "./MnemosParts";
+import { MnemosMissingState, MnemosNoMindsState } from "./MnemosSetupState";
 import { linkedWords, stateLine, threads } from "./notebook";
 import { bookOfNotebook, readerOfNotebook } from "./notebookLoad";
 import { letGoMindWordsDrafts } from "./drafts";
@@ -144,17 +145,9 @@ export function MnemosScreen() {
     );
   else if (!facts.minds) body = null;
   else if (!facts.minds.mnemosReady)
-    body = (
-      <PlaceLine testId="mnemos-state-missing">
-        Mnemos isn’t on this Mac.
-      </PlaceLine>
-    );
+    body = <MnemosMissingState onCheckAgain={() => loadMinds(true)} />;
   else if (!mind)
-    body = (
-      <PlaceLine testId="mnemos-state-no-minds">
-        Mnemos is installed, but it doesn’t keep a memory on this Mac yet.
-      </PlaceLine>
-    );
+    body = <MnemosNoMindsState onCheckAgain={() => loadMinds(true)} />;
 
   return (
     <div className="luca-mnemos-place relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

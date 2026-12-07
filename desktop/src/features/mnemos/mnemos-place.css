@@ -49,6 +49,86 @@
   max-width: 560px;
 }
 
+.luca-mnemos-setup {
+  gap: 14px;
+  max-width: 560px;
+  padding: 16px 18px;
+}
+
+.luca-mnemos-setup-empty {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  max-width: 560px;
+}
+
+.luca-mnemos-setup-head,
+.luca-mnemos-setup-step {
+  display: grid;
+  gap: 6px;
+}
+
+.luca-mnemos-setup-title {
+  color: hsl(var(--mn-ink));
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.luca-mnemos-setup-body {
+  color: hsl(var(--mn-ink-muted));
+  line-height: 1.5;
+}
+
+.luca-mnemos-setup-command {
+  align-items: center;
+  background: hsl(var(--mn-ink) / 0.04);
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 0.5px hsl(var(--mn-ink) / 0.12);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 5px 5px 5px 12px;
+}
+
+.luca-mnemos-setup-code {
+  border-radius: 4px;
+  color: hsl(var(--mn-ink));
+  min-width: 0;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  padding: 2px 0;
+  user-select: all;
+  white-space: nowrap;
+}
+
+.luca-mnemos-setup-note {
+  color: hsl(var(--mn-ink-faint));
+  line-height: 1.5;
+}
+
+.luca-mnemos-setup-note code {
+  color: hsl(var(--mn-ink-muted));
+}
+
+.luca-mnemos-setup-foot {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 2px;
+}
+
+.luca-mnemos-setup-status {
+  color: hsl(var(--mn-ink-muted));
+}
+
+.luca-mnemos-setup .luca-button-quiet:focus-visible,
+.luca-mnemos-setup-empty .luca-button-quiet:focus-visible {
+  outline: 1px solid hsl(var(--mn-ink) / 0.55);
+  outline-offset: -1px;
+}
+
 .luca-mnemos-quiet {
   color: hsl(var(--mn-ink-muted));
   line-height: 1.5;

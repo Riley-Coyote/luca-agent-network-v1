@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { webOfHour, webPage } from "./hourWeb.ts";
 import { lifeOf, quietHoursOf } from "./notebookShapes.ts";
+import { hourRanAs } from "./notebookWords.ts";
 import {
   clockWords,
   confirmOnce,
@@ -12,6 +13,7 @@ import {
   hoursAsk,
   hoursChanged,
   hoursHint,
+  hoursLede,
   hoursWrite,
   LENGTHS,
   lengthsFor,
@@ -135,6 +137,59 @@ test("reading quietHours with cant, inside Hermes, unreadable, and missing", () 
     assert.equal(quietHoursOf(none), null, String(none));
   assert.equal(lifeOf({}).quietHours, null);
   assert.equal(lifeOf({ quietHours: HERE }).quietHours.where, "here");
+  // Older v0.7.0 payloads omit `via`; newer feedback-nov28 payloads pass host or "".
+  assert.equal(quietHoursOf(HERE).via, "");
+  assert.equal(quietHoursOf({ ...HERE, via: null }).via, "");
+  assert.equal(
+    quietHoursOf({ ...HERE, via: "llm.internal.example" }).via,
+    "llm.internal.example",
+  );
+  assert.equal("via" in hermes, false);
+});
+
+test("hoursLede and hourRanAs surface via and guarded without breaking older payloads", () => {
+  assert.equal(
+    hoursLede("Kestrel", "Pat"),
+    "Time between conversations that’s Kestrel’s own. They run Claude on its own and use Pat’s Claude plan.",
+  );
+  assert.equal(
+    hoursLede("Kestrel", null, ""),
+    "Time between conversations that’s Kestrel’s own. They run Claude on its own and use your Claude plan.",
+  );
+  assert.equal(
+    hoursLede("Kestrel", "Pat", "llm.internal.example"),
+    "Time between conversations that’s Kestrel’s own. They run Claude Code on its own, through the endpoint Pat’s Claude Code uses (llm.internal.example), on that account.",
+  );
+  assert.equal(
+    hoursLede("Atlas", null, " llm.internal.example "),
+    "Time between conversations that’s Atlas’ own. They run Claude Code on its own, through the endpoint your Claude Code uses (llm.internal.example), on that account.",
+  );
+
+  assert.equal(
+    hourRanAs({
+      model: "claude-opus-5-5",
+      modelName: "Opus 5.5",
+      guarded: false,
+    }),
+    "ran as Opus 5.5",
+  );
+  assert.equal(
+    hourRanAs({
+      model: "claude-sonnet-5",
+      modelName: "Sonnet 5",
+      guarded: true,
+    }),
+    "ran as Sonnet 5; nothing it wrote was kept",
+  );
+  assert.equal(
+    hourRanAs({ model: "claude-sonnet-5", modelName: "", guarded: true }),
+    "ran as Sonnet 5; nothing it wrote was kept",
+  );
+  assert.equal(
+    hourRanAs({ model: "", modelName: "", guarded: true }),
+    "nothing it wrote was kept",
+  );
+  assert.equal(hourRanAs({ model: "", modelName: "", guarded: false }), null);
 });
 
 test("the lengths menu: the notebook's seven, and an odd saved length in its place", () => {

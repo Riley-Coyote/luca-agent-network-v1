@@ -18,6 +18,7 @@ import {
 import {
   firstLine,
   modelName,
+  ownSignature,
   type Thread,
   threads,
   titleOf,
@@ -25,7 +26,6 @@ import {
   withNote,
   writtenWords,
 } from "./notebook";
-import { sameModel } from "./memoryArrange";
 import { answers } from "./notebookShapes";
 import { setRoomCounts } from "./placeStore";
 import { DIDNT_ANSWER, type RoomProps, useAddressItem } from "./roomKit";
@@ -52,10 +52,12 @@ export function JournalRoom({
   // Who signed an entry, where the notebook says who signs this mind's:
   // a colleague is named as one.
   const own = notebook?.life.identity.model ?? "";
+  const ownName = notebook?.life.identity.agentName ?? "";
+  const hasOwn = Boolean(own || ownName.trim());
   const signed = (model: string) =>
     !model
       ? null
-      : own && !sameModel(model, own)
+      : hasOwn && !ownSignature(model, { model: own, agentName: ownName })
         ? `${modelName(model)}, a colleague`
         : `signed ${modelName(model)}`;
   const entries = useLoad(() => book.journal(JOURNAL_LAST), [book]);

@@ -136,6 +136,14 @@ test("Journal and Carrying forward: the newest, and who left it", () => {
     carriedBy(life.handoffs[1], life.identity.model),
     "Left by Sonnet 5, a colleague",
   );
+  assert.equal(
+    carriedBy(
+      { text: "Check tide.", model: "Kestrel" },
+      life.identity.model,
+      "Kestrel",
+    ),
+    "The note it left itself",
+  );
 });
 
 test("Made lately: its pictures newest first, each with the hour that made it", () => {

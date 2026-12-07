@@ -146,6 +146,9 @@ export type BookHour = {
   tokens: number | null;
   /** Whether it wrote nothing to the real memory, where that was checked. */
   untouched: boolean | null;
+  /** Whether the hour's guard set aside what it wrote (it ran as another
+   *  model than it was started as); false when absent from older Mnemos. */
+  guarded: boolean;
   journal: BookEntry[];
   notes: BookNote[];
   /** Studio paths it made. */
@@ -191,6 +194,10 @@ export type BookQuietHours =
       where: "here";
       hours: Record<HourKind, BookHourSetting> | null;
       cant: string | null;
+      /** Host of the endpoint Claude Code routes quiet hours through, or ""
+       *  when running on the person's Claude plan (or absent before
+       *  feedback-nov28). */
+      via: string;
     }
   | {
       where: "hermes";
@@ -245,6 +252,9 @@ export type BookStudioItem = {
 /** Who the mind is (export `life.identity`). */
 export type BookIdentity = {
   agentId: string;
+  /** The given name alone; "" when unnamed or absent from older Mnemos.
+   *  Memories signed with it are the mind's own, alongside its model. */
+  agentName: string;
   name: string;
   model: string;
   person: string | null;

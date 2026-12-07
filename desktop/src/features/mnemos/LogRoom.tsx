@@ -2,8 +2,7 @@ import type * as React from "react";
 
 import { PlaceList, PlaceListRow } from "@/app/shell/placeRails/PlacePage";
 import { ItemsRoom } from "./ItemsRoom";
-import { sameModel } from "./memoryArrange";
-import { firstLine, modelName, titleOf } from "./notebook";
+import { firstLine, modelName, ownSignature, titleOf } from "./notebook";
 import {
   dayItemKey,
   dayName,
@@ -52,6 +51,7 @@ export function LogRoom(props: RoomProps) {
               summary: dayWords(day),
               opened: () => (
                 <Day
+                  agentName={who?.agentName ?? ""}
                   day={day}
                   goTo={props.goTo}
                   model={who?.model ?? ""}
@@ -70,11 +70,13 @@ export function LogRoom(props: RoomProps) {
 }
 
 function Day({
+  agentName,
   day,
   goTo,
   model,
   person,
 }: {
+  agentName: string;
   day: LogDay;
   goTo: RoomProps["goTo"];
   model: string;
@@ -97,6 +99,7 @@ function Day({
   const row: Row = (...args) => rows.push(line(...args));
   for (const event of day.events)
     eventRows(event, {
+      agentName,
       goTo,
       line,
       model,
@@ -130,6 +133,7 @@ type Row = (...args: Parameters<Line>) => void;
 function eventRows(
   event: LogEvent,
   {
+    agentName,
     goTo,
     line,
     model,
@@ -137,6 +141,7 @@ function eventRows(
     push,
     row,
   }: {
+    agentName: string;
     goTo: RoomProps["goTo"];
     line: Line;
     model: string;
@@ -145,8 +150,9 @@ function eventRows(
     row: Row;
   },
 ) {
+  const hasOwn = Boolean(model || agentName.trim());
   const colleague = (signed: string) =>
-    signed && model && !sameModel(signed, model)
+    signed && hasOwn && !ownSignature(signed, { model, agentName })
       ? `signed ${modelName(signed)}`
       : null;
   const join = (...parts: (string | null | false)[]) =>
@@ -195,7 +201,11 @@ function eventRows(
             null,
             <>
               <span className="luca-mnemos-log-kind">
-                {join(KIND[h.kind] ?? "An hour", h.practice && "practice")}
+                {join(
+                  KIND[h.kind] ?? "An hour",
+                  h.practice && "practice",
+                  h.guarded && "nothing it wrote was kept",
+                )}
               </span>
               <span
                 className="luca-mnemos-log-span"

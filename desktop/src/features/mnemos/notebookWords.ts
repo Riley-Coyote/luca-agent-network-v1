@@ -4,7 +4,7 @@
  * the place says what the notebook says.
  */
 import type { BookHour } from "./book";
-import { modelName } from "./notebook";
+import { modelName, ownSignature } from "./notebook";
 
 /** A quiet hour's kind. */
 export const KIND: Record<string, string> = {
@@ -115,6 +115,20 @@ export function trailSentence(hour: BookHour, inMemory: number | null = null) {
     : said;
 }
 
+/** What model a quiet hour ran as, and whether its guard set aside what it
+ *  wrote (`room.js` `eventHTML`, `log.js`). */
+export function hourRanAs(
+  hour: Pick<BookHour, "model" | "modelName" | "guarded">,
+): string | null {
+  const ran = hour.modelName || (hour.model ? modelName(hour.model) : "");
+  if (ran) {
+    return hour.guarded
+      ? `ran as ${ran}; nothing it wrote was kept`
+      : `ran as ${ran}`;
+  }
+  return hour.guarded ? "nothing it wrote was kept" : null;
+}
+
 /**
  * What a belief rests on, in the notebook's sentence (`room.js`
  * `beliefsHTML`: "rests on a memory of its own", "rests on a memory Sonnet
@@ -125,10 +139,12 @@ export function trailSentence(hour: BookHour, inMemory: number | null = null) {
 export function restsOnWords(
   memories: readonly { model?: string }[],
   model: string,
+  agentName?: string,
 ): string {
   if (!memories.length) return "resting on no memory in view";
+  const hasOwn = Boolean(model || agentName?.trim());
   const name = (m: { model?: string }) =>
-    m.model && model && modelName(m.model) !== modelName(model)
+    m.model && hasOwn && !ownSignature(m.model, { model, agentName })
       ? modelName(m.model)
       : null;
   const own = memories.filter((m) => name(m) === null).length;

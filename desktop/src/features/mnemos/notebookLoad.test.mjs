@@ -311,6 +311,64 @@ test("the notebook's shapes are guarded, forgivingly", () => {
   assert.equal(life.shared.rows[0].content, "S.");
   assert.equal(life.jev, null);
   assert.deepEqual(life.memory.states, { active: 0, dormant: 0, archived: 0 });
+  // Additive feedback-nov28 fields default cleanly when omitted by v0.7.0.
+  assert.equal(life.identity.agentName, "");
+  assert.equal(life.hours[0].guarded, false);
+});
+
+test("lifeOf syncs feedback-nov28 additive fields forgivingly across old and new payloads", () => {
+  const older = lifeOf({
+    identity: {
+      agentId: "wren",
+      name: "Opus 5.5",
+      model: "claude-opus-5-5",
+      person: "Pat",
+      personId: "pat",
+      project: "default",
+      store: "~/.mnemos/wren.db",
+    },
+    hours: [{ id: "h-old", kind: "mine", modelName: "Opus 5.5" }],
+    quietHours: { where: "here", hours: null, cant: null },
+  });
+  assert.equal(older.identity.agentName, "");
+  assert.equal(older.hours[0].guarded, false);
+  assert.equal(older.quietHours.via, "");
+
+  const malformed = lifeOf({
+    identity: { agentId: "wren", agentName: 42 },
+    hours: [{ id: "h-odd", guarded: "yes" }],
+    quietHours: { where: "here", hours: null, cant: null, via: 99 },
+  });
+  assert.equal(malformed.identity.agentName, "");
+  assert.equal(malformed.hours[0].guarded, false);
+  assert.equal(malformed.quietHours.via, "");
+
+  const newer = lifeOf({
+    identity: {
+      agentId: "wren",
+      agentName: "Wren",
+      name: "Wren",
+      model: "claude-opus-5-5",
+      person: "Pat",
+      personId: "pat",
+      project: "default",
+      store: "~/.mnemos/wren.db",
+    },
+    hours: [
+      { id: "h-guard", kind: "mine", modelName: "Sonnet 5", guarded: true },
+      { id: "h-ok", kind: "dream", modelName: "Opus 5.5", guarded: false },
+    ],
+    quietHours: {
+      where: "here",
+      hours: null,
+      cant: null,
+      via: "proxy.example.com",
+    },
+  });
+  assert.equal(newer.identity.agentName, "Wren");
+  assert.equal(newer.hours[0].guarded, true);
+  assert.equal(newer.hours[1].guarded, false);
+  assert.equal(newer.quietHours.via, "proxy.example.com");
 });
 
 test("only counts moved: every unchanged memory keeps its object, the changed one is new", async () => {
