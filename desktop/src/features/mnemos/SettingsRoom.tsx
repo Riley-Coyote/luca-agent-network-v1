@@ -110,7 +110,11 @@ const sizeWords = (bytes: number | undefined) => {
 function About({ notebook }: { notebook: NotebookView }) {
   const { identity, memory } = notebook.life;
   const rows = [
-    { key: "name", title: "Name", value: identity.name },
+    {
+      key: "name",
+      title: "Name",
+      value: identity.agentName || identity.name,
+    },
     {
       key: "model",
       title: "Model",

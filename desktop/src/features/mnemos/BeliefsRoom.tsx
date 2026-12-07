@@ -84,6 +84,7 @@ function NotebookBeliefs({
             summary: placeNoteTime(belief.revised ?? belief.born) || undefined,
             opened: () => (
               <BeliefOpened
+                agentName={life.identity.agentName}
                 belief={belief}
                 model={life.identity.model}
                 onOpen={(id) => props.goTo("memories", id)}
@@ -103,11 +104,13 @@ function NotebookBeliefs({
 }
 
 function BeliefOpened({
+  agentName,
   belief,
   model,
   onOpen,
   restsOn,
 }: {
+  agentName: string;
   belief: BookBelief;
   model: string;
   onOpen: (memory: string) => void;
@@ -117,7 +120,7 @@ function BeliefOpened({
   const history = belief.history ?? [];
   const down = history.filter((h) => (h.to ?? 0) < (h.from ?? 0)).length;
   const up = history.filter((h) => (h.to ?? 0) > (h.from ?? 0)).length;
-  const rests = restsOnWords(restsOn, model);
+  const rests = restsOnWords(restsOn, model, agentName);
   return (
     <article aria-label="A belief" data-testid="mnemos-belief-opened">
       <Words text={belief.text} />

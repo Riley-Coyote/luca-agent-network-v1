@@ -445,7 +445,7 @@ function CarryPlate({ goTo, life, now }: PlateProps) {
             {h.text}
           </Cut>
           <p className="luca-mnemos-quiet text-xs">
-            {carriedBy(h, life.identity.model)}
+            {carriedBy(h, life.identity.model, life.identity.agentName)}
           </p>
         </>
       ) : (

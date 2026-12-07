@@ -19,7 +19,13 @@ import {
   shortDay,
   tagsOf,
 } from "../boardWords";
-import { countPerDay, dayKey, firstLine, modelName } from "../notebook";
+import {
+  countPerDay,
+  dayKey,
+  firstLine,
+  modelName,
+  ownSignature,
+} from "../notebook";
 import { ASK, ASK_ORDER, trailSentence } from "../notebookWords";
 
 const time = (iso: string | null | undefined) => {
@@ -81,7 +87,7 @@ export function newestDayKept(
       key: `m:${m.id}`,
       at,
       time: clock(new Date(at)),
-      tag: tagsOf(m, life.identity.model)[0] ?? null,
+      tag: tagsOf(m, life.identity.model, life.identity.agentName)[0] ?? null,
       text: firstLine(m.content, 150),
       room: "memories",
       item: m.id,
@@ -223,8 +229,15 @@ export function newest<T extends { at?: string | null }>(
 }
 
 /** Who left a note to carry forward: itself, or a colleague by name. */
-export function carriedBy(h: BookHandoff, ownModel: string): string {
-  return !h.model || !ownModel || modelName(h.model) === modelName(ownModel)
+export function carriedBy(
+  h: BookHandoff,
+  ownModel: string,
+  agentName?: string,
+): string {
+  const hasOwn = Boolean(ownModel || agentName?.trim());
+  return !h.model ||
+    !hasOwn ||
+    ownSignature(h.model, { model: ownModel, agentName })
     ? "The note it left itself"
     : `Left by ${modelName(h.model)}, a colleague`;
 }

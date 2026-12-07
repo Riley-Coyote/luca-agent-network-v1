@@ -10,6 +10,22 @@
 import type { HourChange, HourKind, HoursChange } from "./api";
 import type { BookHermesHour, BookHourSetting, BookQuietHours } from "./book";
 import { clock } from "./boardWords";
+import { possessive } from "./notebookWords";
+
+/** Opening line for quiet hours run here (`room.js` `hoursHTML`). When `via`
+ *  names a custom endpoint host, say so instead of assuming a Claude plan. */
+export function hoursLede(
+  name: string,
+  person: string | null,
+  via = "",
+): string {
+  const whose = person ? possessive(person) : "your";
+  const endpoint = via.trim();
+  const cost = endpoint
+    ? `They run Claude Code on its own, through the endpoint ${whose} Claude Code uses (${endpoint}), on that account.`
+    : `They run Claude on its own and use ${whose} Claude plan.`;
+  return `Time between conversations that’s ${possessive(name)} own. ${cost}`;
+}
 
 /** The quiet hours, each its own row, in the notebook's order and words. */
 export const HOUR_ROWS: readonly {

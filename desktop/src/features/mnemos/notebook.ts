@@ -268,16 +268,32 @@ export function foundWords(found: string): string {
   return "through a link";
 }
 
+/** Whether a signature is the mind's own: its model's, or the name it was
+ *  given (`words.js` `ownSignature`). */
+export function ownSignature(
+  model: string | null | undefined,
+  who: { model?: string; agentName?: string },
+): boolean {
+  if (!model) return false;
+  if (
+    who.model &&
+    (model === who.model || modelName(model) === modelName(who.model))
+  ) {
+    return true;
+  }
+  const given = (who.agentName ?? "").trim().toLowerCase();
+  return given !== "" && model.trim().toLowerCase() === given;
+}
+
 /** Who wrote a memory (`words.js` `signedBy`). Where the engine doesn't say
  *  which model signed it (`model` absent, as today's interface gives it), an
  *  agent's memory is said to be the mind's own. */
 export function signedBy(
   m: Pick<BookMemory, "author" | "model">,
-  who: { name: string; model?: string },
+  who: { name: string; model?: string; agentName?: string },
 ): string {
   if (m.author === "person") return "in your words";
-  if (m.model && who.model && modelName(m.model) === modelName(who.model))
-    return `signed ${who.name}`;
+  if (ownSignature(m.model, who)) return `signed ${who.name}`;
   if (m.model) return `written by ${modelName(m.model)}, a colleague`;
   if (m.author === "agent")
     return m.model === undefined

@@ -7,7 +7,7 @@
  * without a clock.
  */
 import type { BookHour, BookLife, BookMemory } from "./book";
-import { modelName } from "./notebook";
+import { modelName, ownSignature } from "./notebook";
 import { KIND, plural } from "./notebookWords";
 
 const HOUR_MS = 3_600_000;
@@ -190,9 +190,14 @@ export function railStateLine(
 }
 
 /** The small words a memory carries (the lab's `tagsOf`). */
-export function tagsOf(m: BookMemory, ownModel: string): string[] {
+export function tagsOf(
+  m: BookMemory,
+  ownModel: string,
+  agentName?: string,
+): string[] {
+  const hasOwn = Boolean(ownModel || agentName?.trim());
   const colleague =
-    m.model && ownModel && modelName(m.model) !== modelName(ownModel)
+    m.model && hasOwn && !ownSignature(m.model, { model: ownModel, agentName })
       ? modelName(m.model)
       : null;
   return [

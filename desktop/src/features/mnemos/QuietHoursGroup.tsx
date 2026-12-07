@@ -23,6 +23,7 @@ import {
   hoursAsk,
   hoursChanged,
   hoursHint,
+  hoursLede,
   hoursWrite,
   isChanged,
   lengthsFor,
@@ -49,7 +50,7 @@ export function QuietHours({
   notebook: NotebookView;
 }) {
   const { life } = notebook;
-  const name = life.identity.name || "it";
+  const name = life.identity.agentName || life.identity.name || "it";
   const quiet = life.quietHours;
   if (!quiet)
     return (
@@ -146,8 +147,7 @@ function HoursHere({
       className="luca-mnemos-settings-lede text-sm"
       data-testid="mnemos-hours-lede"
     >
-      Time between conversations that’s {name}’s own. They run Claude on its own
-      and use {person ? `${person}’s` : "your"} Claude plan.
+      {hoursLede(name, person, quiet.via)}
     </p>
   );
   if (!saved)

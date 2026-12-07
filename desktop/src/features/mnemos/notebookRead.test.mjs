@@ -700,4 +700,13 @@ test("what a belief rests on agrees with what is under it", () => {
   );
   // A memory with no signature is counted as its own, as the notebook does.
   assert.equal(restsOnWords([{}], me), "rests on a memory of its own");
+  // A memory signed with the mind's given agentName is its own, not a colleague's.
+  assert.equal(
+    restsOnWords([{ model: "Wren" }, sonnet], me, "Wren"),
+    "rests on a memory of its own and one Sonnet 5 wrote, a colleague",
+  );
+  assert.equal(
+    restsOnWords([{ model: "wren" }], "", "Wren"),
+    "rests on a memory of its own",
+  );
 });

@@ -15,8 +15,14 @@ import { HoursDial } from "./HoursDial";
 import { webOfHour } from "./hourWeb";
 import { ItemsRoom } from "./ItemsRoom";
 import { NeedsNewer } from "./MnemosParts";
-import { firstLine, modelName, threads, titleOf } from "./notebook";
-import { KIND, KIND_LONG, plural, trailSentence } from "./notebookWords";
+import { firstLine, threads, titleOf } from "./notebook";
+import {
+  hourRanAs,
+  KIND,
+  KIND_LONG,
+  plural,
+  trailSentence,
+} from "./notebookWords";
 import { PictureView, Thumbs, usePictureView } from "./Pictures";
 import type { NotebookView, RoomProps } from "./roomKit";
 
@@ -41,7 +47,7 @@ export function HoursRoom(props: RoomProps) {
   const view = usePictureView();
   if (!notebook) return <NeedsNewer what="Hours" />;
   const { life } = notebook;
-  const name = life.identity.name || mind.name;
+  const name = life.identity.agentName || life.identity.name || mind.name;
   const now = Date.now();
   return (
     <div className="luca-mnemos-hours" data-testid="mnemos-hours-section">
@@ -66,6 +72,9 @@ export function HoursRoom(props: RoomProps) {
                 title: [
                   KIND[hour.kind] ?? hour.kind,
                   hour.practice ? "practice" : null,
+                  hour.guarded && !hour.reason
+                    ? "nothing it wrote was kept"
+                    : null,
                   stateOf(hour, now),
                 ]
                   .filter(Boolean)
@@ -128,9 +137,7 @@ function HourOpened({
   const head = [
     `${when(hour.start, now)}${end && !Number.isNaN(end.getTime()) ? ` to ${clock(end)}` : ""}`,
     stateOf(hour, now.getTime()).replace(/^./, (c) => c.toUpperCase()),
-    hour.modelName || hour.model
-      ? `ran as ${hour.modelName || modelName(hour.model)}`
-      : null,
+    hourRanAs(hour),
     refused.length
       ? `${plural(refused.length, "tool")} refused`
       : "nothing refused",

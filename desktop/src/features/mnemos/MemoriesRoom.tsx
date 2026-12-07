@@ -484,6 +484,7 @@ export function MemoriesRoom(props: RoomProps) {
             }
             drawn={notebook !== null && memory.whole}
             key={memory.memory.id}
+            mindAgentName={notebook?.life.identity.agentName}
             mindModel={notebook?.life.identity.model}
             mindName={mind.name}
             onCorrect={async (text) => {
@@ -565,6 +566,7 @@ function MemoryOpened({
   detail,
   draft,
   drawn,
+  mindAgentName,
   mindModel,
   mindName,
   onCorrect,
@@ -583,6 +585,7 @@ function MemoryOpened({
   toMind: (() => void) | null;
   /** The model that signs this mind's memories, where the notebook says. */
   mindModel?: string;
+  mindAgentName?: string;
   mindName: string;
   onCorrect: (text: string) => Promise<void>;
   onLetGo: () => Promise<void>;
@@ -653,7 +656,11 @@ function MemoryOpened({
                 seen.memory.corrected
                   ? `corrected ${longDay(seen.memory.corrected)}`
                   : "never corrected",
-                signedBy(seen.memory, { name: mindName, model: mindModel }),
+                signedBy(seen.memory, {
+                  name: mindName,
+                  model: mindModel,
+                  agentName: mindAgentName,
+                }),
               ]
             : [`Kept ${longDay(memory.born)}`]
         }
@@ -917,6 +924,7 @@ function useNotebookList(
       since: visitOf(mind, now, store),
       heat: heatOf(life.hours, now),
       model: life.identity.model,
+      agentName: life.identity.agentName,
     };
     const all = memories.memories;
     const filters = filtersFor(all, ctx);

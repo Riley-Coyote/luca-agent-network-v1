@@ -246,6 +246,7 @@ const hourOf = (o: Loose): BookHour | null => {
     modelName: str(o.modelName),
     tokens: num(o.tokens),
     untouched: typeof untouched === "boolean" ? untouched : null,
+    guarded: bool(o.guarded),
     journal: items(o.journal, entryOfNotebook),
     notes: items(o.notes, noteOfNotebook),
     made: strings(o.made),
@@ -318,6 +319,7 @@ export function quietHoursOf(v: unknown): BookQuietHours | null {
         }
       : null,
     cant: strOrNull(q.cant),
+    via: str(q.via),
   };
 }
 
@@ -394,6 +396,7 @@ function identityOf(v: unknown): BookIdentity {
   const o = obj(v);
   return {
     agentId: str(o.agentId),
+    agentName: str(o.agentName),
     name: str(o.name),
     model: str(o.model),
     person: strOrNull(o.person),
