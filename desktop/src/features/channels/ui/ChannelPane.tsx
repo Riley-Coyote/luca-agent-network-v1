@@ -1238,7 +1238,7 @@ export const ChannelPane = React.memo(function ChannelPane({
   const roomAskCount =
     activePermissionRequests.length +
     activeInputRequests.length +
-    (runtimeTaskProposalsQuery.data?.length ? 1 : 0) +
+    (runtimeTaskProposalsQuery.data?.length ?? 0) +
     projectAsks.count;
   // Under the shell, "Jump to latest" sits above the room's stack, never
   // across it (WP-23, Decided 4): the overlay's height, for the pill.
