@@ -8,9 +8,15 @@ import {
   privateAskAccessSelection,
 } from "./RuntimeTaskConfirmationCard.tsx";
 import {
+  RuntimeTaskProposalConfirmation,
   runtimeTaskProposalDefaultResponse,
   runtimeTaskProposalDefaultsLine,
 } from "./RuntimeTaskProposalConfirmation.tsx";
+import { InRoomStack } from "../../channels/ui/roomStackNeedsSlot.ts";
+import { SHELL_FRAME_FEATURE_ID } from "../../../shared/features/shellFrame.ts";
+import { ShellFrameDrawn } from "../../../shared/features/shellFrameDrawn.ts";
+import { OVERRIDES_KEY } from "../../../shared/features/store.ts";
+import { emitChange } from "../../../shared/features/useFeatureEnabled.ts";
 
 const draft = {
   conversationId: "private-chat",
@@ -426,4 +432,176 @@ test("under a face a new task's note says what happens, as an existing session's
     render({ options: undefined }),
     /Confirming authorizes this exact task/,
   );
+});
+
+const stackedProposals = [
+  {
+    proposalId: "proposal-1",
+    conversationId: "room-1",
+    residentPubkey: "resident-luca",
+    runtimeFamily: "claude_code",
+    summary: "Audit the migration script",
+    createdAt: "2026-12-06T10:00:00Z",
+  },
+  {
+    proposalId: "proposal-2",
+    conversationId: "room-1",
+    residentPubkey: "resident-atlas",
+    runtimeFamily: "codex",
+    operation: "send_message",
+    sourceId: "source-1",
+    sessionId: "session-1",
+    targetLabel: "Release notes",
+    targetWorkingFolder: "/repo/app",
+    summary: "Tighten the release notes",
+    message: "Please keep the changelog to one screen.",
+    createdAt: "2026-12-06T10:01:00Z",
+  },
+  {
+    proposalId: "proposal-3",
+    conversationId: "room-1",
+    residentPubkey: "resident-unknown",
+    runtimeFamily: "claude_code",
+    operation: "continue_session",
+    sourceId: "source-2",
+    sessionId: "session-2",
+    targetLabel: "Install guide",
+    targetWorkingFolder: "/repo/docs",
+    summary: "Finish the install guide",
+    message: "Pick up where macOS setup left off.",
+    createdAt: "2026-12-06T10:02:00Z",
+  },
+];
+
+const stackedResidentNames = new Map([
+  ["resident-luca", "Luca"],
+  ["resident-atlas", "Atlas"],
+]);
+
+function renderProposals(
+  proposals,
+  {
+    framed = false,
+    inStack = framed,
+    residentNames = stackedResidentNames,
+  } = {},
+) {
+  const prevWindow = globalThis.window;
+  const prevConsoleError = console.error;
+  const consoleErrors = [];
+  const store = new Map(
+    framed
+      ? [[OVERRIDES_KEY, JSON.stringify({ [SHELL_FRAME_FEATURE_ID]: true })]]
+      : [],
+  );
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, value),
+      removeItem: (key) => store.delete(key),
+    },
+  };
+  console.error = (...args) => {
+    consoleErrors.push(args.map(String).join(" "));
+  };
+  emitChange();
+  try {
+    const client = new QueryClient();
+    const content = createElement(RuntimeTaskProposalConfirmation, {
+      proposals,
+      projectSourceIds: [],
+      residentNames,
+    });
+    const tree = framed
+      ? createElement(
+          ShellFrameDrawn.Provider,
+          { value: true },
+          createElement(InRoomStack.Provider, { value: inStack }, content),
+        )
+      : content;
+    const html = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, tree),
+    );
+    assert.deepEqual(
+      consoleErrors,
+      [],
+      `unexpected React errors: ${consoleErrors.join("; ")}`,
+    );
+    return html;
+  } finally {
+    console.error = prevConsoleError;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    emitChange();
+  }
+}
+
+test("empty proposal lists render nothing in both framed and classic modes", () => {
+  assert.equal(renderProposals([], { framed: true }), "");
+  assert.equal(renderProposals([], { framed: false }), "");
+});
+
+test("under the shell frame every pending proposal renders in order as its own ask li with WP-80b answer order", () => {
+  const html = renderProposals(stackedProposals, { framed: true });
+  // Direct <li> siblings only so every proposal sits cleanly in the room's <ul>.
+  assert.equal(html.startsWith("<li "), true);
+  assert.equal(html.endsWith("</li>"), true);
+
+  const items = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map(
+    (match) => match[0],
+  );
+  assert.equal(items.length, 3);
+  assert.deepEqual(
+    items.map((item) => item.match(/data-proposal-id="([^"]+)"/)?.[1]),
+    ["proposal-1", "proposal-2", "proposal-3"],
+  );
+  for (const item of items) {
+    assert.match(item, /data-testid="runtime-task-proposal-row"/);
+    assert.match(item, /data-answers-right=""/);
+  }
+
+  assert.match(items[0], /Audit the migration script/);
+  assert.match(items[0], /Luca asks/);
+  assert.match(items[1], /Tighten the release notes/);
+  assert.match(items[1], /Atlas asks to send this to /);
+  assert.match(items[1], /Please keep the changelog to one screen\./);
+  assert.match(items[2], /Finish the install guide/);
+  assert.match(items[2], /Your resident asks to continue /);
+  assert.match(items[2], /Pick up where macOS setup left off\./);
+
+  const buttonOrder = (item) =>
+    [
+      ...item.matchAll(
+        /data-testid="needs-you-proposal-(?:not-now|run)"[^>]*>([^<]+)</g,
+      ),
+    ].map((match) => match[1]);
+  assert.deepEqual(buttonOrder(items[0]), ["Not now", "Run"]);
+  assert.deepEqual(buttonOrder(items[1]), ["Not now", "Send"]);
+  assert.deepEqual(buttonOrder(items[2]), ["Not now", "Continue"]);
+  for (const item of items) {
+    assert.match(
+      item,
+      /data-ask-main=""[^>]*data-testid="needs-you-proposal-run"/,
+    );
+  }
+});
+
+test("without the shell frame every pending proposal renders in order as its own confirmation card", () => {
+  const html = renderProposals(stackedProposals, { framed: false });
+  const cards = [...html.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/g)].map(
+    (match) => match[0],
+  );
+  assert.equal(cards.length, 3);
+  for (const card of cards) {
+    assert.match(card, /data-testid="runtime-task-confirmation"/);
+    assert.match(card, /\bmb-2\b/);
+  }
+  assert.match(cards[0], /Audit the migration script/);
+  assert.match(cards[0], /Requested with Luca/);
+  assert.match(cards[1], /Release notes/);
+  assert.match(cards[1], /Please keep the changelog to one screen\./);
+  assert.match(cards[1], /Requested with Atlas/);
+  assert.match(cards[2], /Install guide/);
+  assert.match(cards[2], /Pick up where macOS setup left off\./);
+  assert.match(cards[2], /Requested with Your resident/);
 });

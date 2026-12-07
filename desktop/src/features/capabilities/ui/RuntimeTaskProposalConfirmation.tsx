@@ -88,12 +88,12 @@ export function useProposalDraft(
   };
 }
 
-/** A proposal's card in its conversation. Under the frame, the one drawing
- *  every ask has (SHELL_BUILD.md WP-16, Decided 2): Needs you's row, Run ·
- *  Not now with its defaults, Details opening them under it, as one item
- *  (`li`) of the room's one list of asks (WP-23, ChannelPane.tsx). Without
- *  the frame, the card itself, with its own X and buttons: the only answer
- *  there. */
+/** Every pending proposal in a conversation, in order. Under the frame, the one
+ *  drawing every ask has (SHELL_BUILD.md WP-16, Decided 2; WP-80b): Needs you's
+ *  row, Not now · Run with its defaults, Details opening them under it, one
+ *  item (`li`) per proposal inside the room's one list of asks (WP-23,
+ *  ChannelPane.tsx). Without the frame, the cards themselves stacked in order,
+ *  each with its own `mb-2` spacing, X and buttons: the only answer there. */
 export function RuntimeTaskProposalConfirmation({
   proposals,
   projectSourceIds,
@@ -104,30 +104,41 @@ export function RuntimeTaskProposalConfirmation({
   residentNames: ReadonlyMap<string, string>;
 }) {
   const shellFrame = useShellFrameEnabled();
-  const proposal = proposals[0];
+  if (proposals.length === 0) return null;
   if (shellFrame) {
-    if (!proposal) return null;
-    const who = residentNames.get(proposal.residentPubkey) ?? "Your resident";
     return (
-      <ProposalAsk
-        common={{
-          "data-proposal-id": proposal.proposalId,
-          "data-testid": "runtime-task-proposal-row",
-        }}
-        key={proposal.proposalId}
-        projectSourceIds={projectSourceIds}
-        proposal={proposal}
-        summary={`${who} asks`}
-        who={who}
-      />
+      <>
+        {proposals.map((proposal) => {
+          const who =
+            residentNames.get(proposal.residentPubkey) ?? "Your resident";
+          return (
+            <ProposalAsk
+              common={{
+                "data-proposal-id": proposal.proposalId,
+                "data-testid": "runtime-task-proposal-row",
+              }}
+              key={proposal.proposalId}
+              projectSourceIds={projectSourceIds}
+              proposal={proposal}
+              summary={`${who} asks`}
+              who={who}
+            />
+          );
+        })}
+      </>
     );
   }
   return (
-    <RuntimeTaskProposalForm
-      projectSourceIds={projectSourceIds}
-      proposal={proposal}
-      residentNames={residentNames}
-    />
+    <>
+      {proposals.map((proposal) => (
+        <RuntimeTaskProposalForm
+          key={proposal.proposalId}
+          projectSourceIds={projectSourceIds}
+          proposal={proposal}
+          residentNames={residentNames}
+        />
+      ))}
+    </>
   );
 }
 
@@ -137,17 +148,16 @@ function RuntimeTaskProposalForm({
   projectSourceIds,
   residentNames,
 }: {
-  proposal: RuntimeTaskProposal | undefined;
+  proposal: RuntimeTaskProposal;
   projectSourceIds: string[];
   residentNames: ReadonlyMap<string, string>;
 }) {
   const draft = useProposalDraft(proposal, projectSourceIds, residentNames);
-  if (!proposal || !draft) return null;
+  if (!draft) return null;
 
   return (
     <RuntimeTaskConfirmationCard
       draft={draft}
-      key={proposal.proposalId}
       onCancel={() => {
         void respondRuntimeTaskProposal({
           proposalId: proposal.proposalId,
