@@ -37,6 +37,14 @@ export type MindLight = {
   /** In linear light, like the rest of the scene. */
   fire: Rgb;
   pulse: Rgb;
+  /** The last pass's per-channel grade, and the factors on the page's own
+   *  exposure and bloom: by night [1,1,1], 1 and 1, the page as it is; by
+   *  day the grade turns the picture's baked blue so after the flip its mass
+   *  lands on the ink, the exposure gives it presence and the bloom is
+   *  turned down (`DAY_GRADE`, `DAY_EXPOSURE`, `DAY_BLOOM`). */
+  grade: Rgb;
+  exposure: number;
+  bloom: number;
   /** The floor as CSS, for the frame's page and its edge. */
   floorCss: string;
   /** The app's primary and secondary inks as CSS, for the words the page
@@ -129,6 +137,16 @@ export function inkOnPaper([r0, g0, b0]: Rgb): Rgb {
   return [clamp(2 * y - r), clamp(2 * y - g), clamp(2 * y - b)];
 }
 
+/** What to hand the frame by day for it to land on `c`: its flip is
+ *  `invert(1) hue-rotate(180deg) saturate(DAY_TRIM)`, so the trim is undone
+ *  first (saturate's own matrix, by its reciprocal, within what can be
+ *  shown), then the flip. */
+function printed(c: Rgb): Rgb {
+  const y = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
+  const clamp = (x: number) => Math.max(0, Math.min(1, x));
+  return inkOnPaper(c.map((v) => clamp(y + (v - y) / DAY_TRIM)) as Rgb);
+}
+
 const css = ([r, g, b]: Rgb) =>
   `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
 
@@ -162,6 +180,28 @@ function cardOf(el: Element): Rgb {
   return out;
 }
 
+/** By day, the last pass's grade. The page bakes its letters blue (its
+ *  build's `INK`); this turns that blue so the nuclei print neutral, and the
+ *  trim below pulls the rest back onto the page's ink, on its cool side, so
+ *  nothing in the print is warm (measured, WP-87a ink by day). It holds the
+ *  baked blue's luminance. */
+const DAY_GRADE: Rgb = [1.131, 1.015, 0.792];
+/** By day, the trim the frame's flip ends with: `saturate(0.4)` in
+ *  mnemos-mind.css. Everything handed in at its own colour is handed in
+ *  untrimmed (`printed`), so it still lands where it says. */
+const DAY_TRIM = 0.4;
+/** By day, what the lit parts burn, as the frame is handed it: blue at full
+ *  and red equal to green, the line along which the flip prints its bluest
+ *  darks, at the depth that set a picked memory furthest from its
+ *  neighbours once trimmed (measured, WP-87a ink by day). */
+const DAY_FIRE: Rgb = [0.3, 0.3, 1];
+/** By day, the picture's presence: ink on paper reads quieter than light on
+ *  the dark, so the day print is exposed more. */
+const DAY_EXPOSURE = 6;
+/** By day, the bloom's share: ink does not glow, and the scatter would lay
+ *  a haze between the bodies. */
+const DAY_BLOOM = 0.35;
+
 /**
  * The app's light, as the picture takes it (the lab's `mindLight`): the
  * card as its floor, the page's ink as the colour light burns, the place's
@@ -169,8 +209,8 @@ function cardOf(el: Element): Rgb {
  * renderer can only add light to its floor (its last pass is
  * `floor + (1 − floor) × light`), so on a light card it would draw almost
  * nothing; instead it is drawn in the night colours that, turned to ink on
- * paper (`inkOnPaper`, the frame's CSS filter), land exactly on the card,
- * the ink and the blue.
+ * paper (`printed`: the frame's CSS filter, flip and trim), land on the
+ * card and the ink; its lit parts burn blue (`DAY_FIRE`).
  */
 export function lightOf(host: HTMLElement): MindLight {
   const style = getComputedStyle(host);
@@ -182,15 +222,26 @@ export function lightOf(host: HTMLElement): MindLight {
   const second = muted ? srgbOf(`hsl(${muted})`) : ink;
   const invert = luma(card) > 0.5;
   const [floor, fire, pulse, secondary] = invert
-    ? [inkOnPaper(card), inkOnPaper(ink), inkOnPaper(blue), inkOnPaper(second)]
+    ? [printed(card), printed(ink), printed(blue), printed(second)]
     : [card, ink, blue, second];
   const linear = (c: Rgb) => c.map(toLinear) as Rgb;
+  // The grade multiplies all the last pass draws, so what is handed in at
+  // its own colour (what a lit part burns, the blue of a pulse) is handed
+  // in divided by it, to land where it says.
+  const grade: Rgb = invert ? DAY_GRADE : [1, 1, 1];
+  const graded = (c: Rgb) => linear(c).map((v, k) => v / grade[k]) as Rgb;
   return {
     floor,
-    fire: linear(fire),
-    pulse: linear(pulse),
+    // By night the lit parts burn the page's ink, white among the blue; by
+    // day the mass is the ink, so they burn blue: the picked memory, and the
+    // memories a recall gathers, in the second ink.
+    fire: graded(invert ? DAY_FIRE : fire),
+    pulse: graded(pulse),
+    grade,
+    exposure: invert ? DAY_EXPOSURE : 1,
+    bloom: invert ? DAY_BLOOM : 1,
     floorCss: css(floor),
-    primaryCss: css(invert ? inkOnPaper(ink) : ink),
+    primaryCss: css(invert ? printed(ink) : ink),
     secondaryCss: css(secondary),
     invert,
   };
@@ -213,7 +264,8 @@ export const NAMES_AFTER_MS = 400;
  *  shows it only when there are some), and its regions' names, in the
  *  app's caption type and primary ink, name at 500 and count at 400, as a
  *  map sets names and figures, haloed in the floor's colour as a map's
- *  names are in the paper's (WP-87a, Decided 4, as ruled). Its own top block
+ *  names are in the paper's (WP-87a, Decided 4, as ruled), and by day cased
+ *  in it as well (ink by day). Its own top block
  *  is kept, unseen, at the app's head's box (`placeCss`), so the page sets
  *  no name under the head. Its reading room is laid out but never seen
  *  (opening a memory its own way draws that memory finely, where the room
@@ -223,6 +275,13 @@ export const NAMES_AFTER_MS = 400;
 function dress(doc: Document, light: MindLight) {
   const floor = light.floorCss;
   const halo = `0 0 2px ${floor},0 0 4px ${floor},0 0 6px ${floor}`;
+  // By day the regions' names are knocked out of the ink as a printed map's
+  // are: a solid casing in the paper's colour under the letters (half the
+  // stroke shows outside each glyph), with only the soft outer halo left.
+  const regions = light.invert
+    ? `text-shadow:0 0 4px ${floor},0 0 6px ${floor}}
+.region .nm,.region .ct{-webkit-text-stroke:2px ${floor};paint-order:stroke fill}`
+    : `text-shadow:${halo}}`;
   const style = doc.createElement("style");
   style.dataset.polyphonic = "mind";
   style.textContent = `html,body{background:${floor};overflow:hidden}
@@ -240,7 +299,7 @@ function dress(doc: Document, light: MindLight) {
 #r-axis{top:26px;height:18px;font:400 11px/1 var(--mono);font-variant-numeric:tabular-nums lining-nums}
 #r-axis span{top:6px}
 #regions{opacity:0;visibility:hidden}
-.region{gap:6px;padding:0 8px;font:500 11px/26px var(--sans);letter-spacing:.01em;color:var(--app-ink-1);text-shadow:${halo}}
+.region{gap:6px;padding:0 8px;font:500 11px/26px var(--sans);letter-spacing:.01em;color:var(--app-ink-1);${regions}
 .region.on{opacity:1}
 .region.on:hover,.region.on:focus-visible{background:none}
 .region .ct{font:inherit;font-weight:400;color:var(--app-ink-1);font-variant-numeric:tabular-nums}
@@ -301,9 +360,16 @@ async function giveLight(win: FrameWindow, light: MindLight) {
   const finish = Post.finish as (o?: object, seed?: number) => void;
   const draw = Tissue.draw as (into: unknown, o?: object) => void;
   Post.finish = function (this: unknown, o: object = {}, seed?: number) {
+    const page = o as { exposure?: number; bloom?: number };
     return finish.call(
       this,
-      { ...o, floor: light.floor },
+      {
+        ...o,
+        exposure: (page.exposure ?? 1) * light.exposure,
+        bloom: (page.bloom ?? 0.12) * light.bloom,
+        floor: light.floor,
+        grade: light.grade,
+      },
       calm.matches ? 1 : seed,
     );
   };

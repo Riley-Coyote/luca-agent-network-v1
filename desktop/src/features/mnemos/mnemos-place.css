@@ -33,6 +33,20 @@
     0 0 6px hsl(var(--mn-surface));
 }
 
+/* By day the picture is ink, and the head's lines are knocked out of it as
+ * a printed map's names are: a casing in the card's colour under the
+ * letters, 1px outside them, with the soft edge kept outside it. */
+.luca-mnemos-place:has(
+  .luca-mnemos-mind[data-shown="true"] .luca-mnemos-mind-frame[data-ink]
+)
+:is(.luca-place-page-name, .luca-place-page-state) {
+  -webkit-text-stroke: 2px hsl(var(--mn-surface));
+  paint-order: stroke fill;
+  text-shadow:
+    0 0 4px hsl(var(--mn-surface)),
+    0 0 6px hsl(var(--mn-surface));
+}
+
 /* One rule for every piece of a mind's text, in lists and opened alike: it
  * wraps anywhere it must, and never makes what holds it wider. A section
  * added later is inside the place, so it can't forget it. */

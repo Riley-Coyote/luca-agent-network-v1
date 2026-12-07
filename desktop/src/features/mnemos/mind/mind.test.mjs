@@ -216,6 +216,9 @@ test("the frame is destroyed, not hidden: its element, its timers, its listener"
       floorCss: "rgb(0 0 0)",
       primaryCss: "rgb(230 230 230)",
       secondaryCss: "rgb(128 128 128)",
+      grade: [1, 1, 1],
+      exposure: 1,
+      bloom: 1,
       invert: false,
     },
     ids: () => [],
@@ -247,6 +250,9 @@ const LIGHT = {
   floorCss: "rgb(0 0 0)",
   primaryCss: "rgb(230 230 230)",
   secondaryCss: "rgb(128 128 128)",
+  grade: [1, 1, 1],
+  exposure: 1,
+  bloom: 1,
   invert: false,
 };
 

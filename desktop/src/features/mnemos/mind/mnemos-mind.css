@@ -133,11 +133,12 @@
 }
 
 /* The picture is printed on the card's own colour. By day it is drawn in
- * night colours and turned to ink on paper: its floor lands on the card,
- * its light on the page's ink, its blue on the place's (mindFrame.ts,
- * `lightOf`). */
+ * night colours and turned to ink on paper, then trimmed so nothing in the
+ * print is warm: its floor lands on the card, its mass on the page's ink,
+ * its lit parts on the place's blue (mindFrame.ts, `lightOf`; the trim is
+ * its `DAY_TRIM`, and the two must agree). */
 .luca-mnemos-mind-frame[data-ink] {
-  filter: invert(1) hue-rotate(180deg);
+  filter: invert(1) hue-rotate(180deg) saturate(0.4);
 }
 
 /* The card's grain laid back over the picture, tiled from the window's
