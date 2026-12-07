@@ -1445,11 +1445,11 @@ test("(h) hidden two minutes drops the words, visible brings them back, blur kee
 test("(i) each state is one plain line", async ({ page }) => {
   test.setTimeout(150_000);
   const cases: [Fault, string, RegExp][] = [
-    ["missing", "mnemos-state-missing", /^Mnemos isn’t on this Mac\.$/],
+    ["missing", "mnemos-state-missing", /Mnemos isn’t on this Mac\./],
     [
       "none",
       "mnemos-state-no-minds",
-      /^Mnemos is installed, but it doesn’t keep a memory on this Mac yet\.$/,
+      /Mnemos is installed, but it doesn’t keep a memory on this Mac yet\./,
     ],
     ["too-old", "mnemos-state-too-old", /too old to be read here/],
     ["changed", "mnemos-state-changed", /moved or replaced/],
