@@ -36,6 +36,8 @@ export function skillRuntimeLabel(runtimeId: string): string {
       return "Hermes";
     case "goose":
       return "Goose";
+    case "antigravity":
+      return "Antigravity";
     case "polyphonic":
       return "Polyphonic";
     default:

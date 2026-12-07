@@ -132,8 +132,8 @@ export async function load(url, context, nextLoad) {
     };
   }
 
-  // `?inline` PNG imports become base64 data URLs in Vite; serve the same
-  // string so code that compares against one sees the real value.
+  // `?inline` PNG and SVG imports become data URLs in Vite; serve the real
+  // payload so components and asset comparisons can run in Node unit tests.
   if (/\.png\?inline$/.test(url)) {
     const file = fileURLToPath(url.slice(0, -"?inline".length));
     const encoded = fs.readFileSync(file).toString("base64");
@@ -141,6 +141,15 @@ export async function load(url, context, nextLoad) {
       format: "module",
       shortCircuit: true,
       source: `export default ${JSON.stringify(`data:image/png;base64,${encoded}`)};`,
+    };
+  }
+  if (/\.svg\?inline$/.test(url)) {
+    const file = fileURLToPath(url.slice(0, -"?inline".length));
+    const svg = fs.readFileSync(file, "utf8");
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: `export default ${JSON.stringify(`data:image/svg+xml,${encodeURIComponent(svg)}`)};`,
     };
   }
 

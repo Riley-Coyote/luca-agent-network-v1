@@ -43,6 +43,7 @@ test("runtime defaults are exact matches, while uploaded photos remain photos", 
   assert.equal(isCustomAgentPhotoUrl(` ${CODEX_FALLBACK} `), false);
   assert.equal(isCustomAgentPhotoUrl(`${CODEX_FALLBACK}?custom=1`), true);
   assert.equal(isCustomAgentPhotoUrl(SAVED_PHOTO), true);
+  assert.equal(isCustomAgentPhotoUrl(""), false);
   assert.equal(isCustomAgentPhotoUrl(null), false);
 });
 

@@ -1083,6 +1083,8 @@ function runtimeSearchLabel(runtimeId: string): string {
       return "Kimi Code";
     case "grok":
       return "Grok";
+    case "antigravity":
+      return "Antigravity";
     case "hermes":
       return "Hermes";
     case "openclaw":

@@ -1,3 +1,4 @@
+import antigravityLogoUrl from "@/features/onboarding/assets/harness-logos/antigravity-mark.svg?inline";
 import chatgptLogoUrl from "@/features/onboarding/assets/harness-logos/chatgpt.png?inline";
 import claudeLogoUrl from "@/features/onboarding/assets/harness-logos/claude.png?inline";
 import gooseLogoUrl from "@/features/onboarding/assets/harness-logos/goose.png?inline";
@@ -13,6 +14,7 @@ import { cn } from "@/shared/lib/cn";
  * `openclaw`); `other` is any command we cannot name.
  */
 export type HarnessId =
+  | "antigravity"
   | "claude"
   | "codex"
   | "goose"
@@ -25,6 +27,7 @@ export type HarnessId =
 
 /** One map for every surface; the onboarding picker and Doctor read it too. */
 export const HARNESS_LOGOS: Partial<Record<HarnessId, string>> = {
+  antigravity: antigravityLogoUrl,
   claude: claudeLogoUrl,
   codex: chatgptLogoUrl,
   goose: gooseLogoUrl,
@@ -35,6 +38,7 @@ export const HARNESS_LOGOS: Partial<Record<HarnessId, string>> = {
 };
 
 export const HARNESS_LABELS: Record<HarnessId, string> = {
+  antigravity: "Antigravity",
   "buzz-agent": "Polyphonic runtime",
   claude: "Claude Code",
   codex: "Codex",
@@ -58,6 +62,14 @@ export function harnessIdFromRuntimeId(
   if (normalized.includes("goose")) return "goose";
   if (normalized.includes("grok")) return "grok";
   if (normalized.includes("kimi")) return "kimi";
+  const basename = normalized
+    .replaceAll("\\", "/")
+    .split("/")
+    .pop()
+    ?.replace(/\.exe$/, "");
+  if (normalized.includes("antigravity") || basename === "agy") {
+    return "antigravity";
+  }
   if (normalized === "buzz-agent") return "buzz-agent";
   return "other";
 }
@@ -146,7 +158,8 @@ export function HarnessLogo({
         className={cn(
           "block shrink-0 object-contain",
           harness === "codex" && "brightness-0 dark:invert",
-          harness === "grok" && "brightness-0 dark:brightness-100",
+          (harness === "grok" || harness === "antigravity") &&
+            "brightness-0 dark:brightness-100",
           harness === "kimi" &&
             "drop-shadow-[0_0_0.7px_rgba(0,0,0,0.9)] dark:drop-shadow-none",
           className,

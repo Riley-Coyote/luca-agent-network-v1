@@ -36,7 +36,8 @@ export function RuntimeIcon({
   const { isDark } = useTheme();
   const runtimeLogoUrl = getRuntimeLogoUrl(runtime);
   const imageUrl = runtimeLogoUrl ?? runtime.avatarUrl;
-  const shouldForceForegroundColor = !runtimeLogoUrl && runtime.id === "goose";
+  const shouldForceForegroundColor =
+    (!runtimeLogoUrl && runtime.id === "goose") || runtime.id === "antigravity";
 
   if (isBuzzRuntime(runtime)) {
     return (
