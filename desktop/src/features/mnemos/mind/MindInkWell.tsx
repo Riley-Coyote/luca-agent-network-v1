@@ -11,19 +11,15 @@
 import * as React from "react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
+import { type MindInk, type Rgb, swatchOf } from "./mindInk";
 import {
-  dayGrade,
-  discColour,
-  discLightness,
-  type MindInk,
-  type Rgb,
-  swatchOf,
-} from "./mindInk";
-import {
+  type DiscPaint,
   defaultInk,
+  discPaint,
   inkAt,
   MAGNET_PX,
   pointOf,
+  stepDisc,
   stepped,
   wordsOf,
 } from "./mindWheel";
@@ -58,6 +54,9 @@ export function MindInkWell({ ink, day, onSteer, onChoose }: Props) {
     if (!open) setKnob(ink);
   }, [ink, open]);
   const swatch = React.useMemo(() => css(swatchOf(knob, day)), [knob, day]);
+  // The disc is made in idle moments while the well is on the page, so it
+  // is ready when the wheel opens.
+  React.useEffect(() => prepareDisc(day), [day]);
   return (
     <Popover
       onOpenChange={(next) => {
@@ -243,88 +242,64 @@ function Wheel({
 
 // ── the disc's paint ────────────────────────────────────────────────
 
-/** The table the disc is filled from: hue every 2 degrees by amount every
- *  sixteenth, each the colour the mind prints there at the theme's one
- *  lightness. */
-const TABLE_HUES = 180;
-const TABLE_AMOUNTS = 17;
-/** Each theme's disc, painted once per pixel scale for as long as the app
+/** Each theme's disc, made once per pixel scale for as long as the app
  *  runs: colours only, nothing of a mind. */
-const painted = new Map<string, ImageData>();
+const discs = new Map<
+  string,
+  { job: DiscPaint; image?: ImageData; queued?: boolean }
+>();
 
-/** A fixed noise per pixel (an integer hash), so the dither is the same
- *  every time the disc is painted. */
-function noise(i: number) {
-  let x = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
-  x ^= x >>> 13;
-  x = Math.imul(x, 0xc2b2ae35) >>> 0;
-  x ^= x >>> 16;
-  return x / 4294967296;
+function discFor(day: boolean) {
+  const n = Math.round(DISC * Math.min(2, window.devicePixelRatio || 1));
+  const key = `${day ? "day" : "night"}:${n}`;
+  let disc = discs.get(key);
+  if (!disc) {
+    disc = { job: discPaint(n, day) };
+    discs.set(key, disc);
+  }
+  return disc;
 }
 
-function discImage(n: number, day: boolean): ImageData {
-  const key = `${day ? "day" : "night"}:${n}`;
-  const kept = painted.get(key);
-  if (kept) return kept;
-  const L = discLightness(day);
-  const table = new Float32Array(TABLE_HUES * TABLE_AMOUNTS * 3);
-  for (let i = 0; i < TABLE_HUES; i++) {
-    const h = (i * 360) / TABLE_HUES;
-    const full = day ? dayGrade(h) : undefined;
-    for (let j = 0; j < TABLE_AMOUNTS; j++)
-      table.set(
-        discColour(h, j / (TABLE_AMOUNTS - 1), day, L, full),
-        (i * TABLE_AMOUNTS + j) * 3,
-      );
-  }
-  const image = new ImageData(n, n);
-  const r = n / 2;
-  for (let y = 0; y < n; y++)
-    for (let x = 0; x < n; x++) {
-      const dx = x + 0.5 - r;
-      const dy = y + 0.5 - r;
-      const d = Math.hypot(dx, dy);
-      const edge = Math.max(0, Math.min(1, r - d + 0.5));
-      if (edge <= 0) continue;
-      const hf =
-        ((((Math.atan2(-dy, dx) * 180) / Math.PI + 360) % 360) * TABLE_HUES) /
-        360;
-      const i0 = Math.floor(hf) % TABLE_HUES;
-      const i1 = (i0 + 1) % TABLE_HUES;
-      const ti = hf - Math.floor(hf);
-      const af = Math.min(1, d / r) * (TABLE_AMOUNTS - 1);
-      const j0 = Math.min(TABLE_AMOUNTS - 2, Math.floor(af));
-      const tj = af - j0;
-      const p = (y * n + x) * 4;
-      for (let k = 0; k < 3; k++) {
-        const at = (i: number, j: number) =>
-          table[(i * TABLE_AMOUNTS + j) * 3 + k];
-        const v =
-          (at(i0, j0) * (1 - ti) + at(i1, j0) * ti) * (1 - tj) +
-          (at(i0, j0 + 1) * (1 - ti) + at(i1, j0 + 1) * ti) * tj;
-        const dither = noise(p + k) + noise(p + k + 1_000_003) - 1;
-        image.data[p + k] = Math.max(
-          0,
-          Math.min(255, Math.round(v * 255 + dither)),
-        );
-      }
-      image.data[p + 3] = Math.round(edge * 255);
-    }
-  painted.set(key, image);
-  return image;
+/** The longest a piece of the disc may take in an idle moment, ms. */
+const SLICE_MS = 8;
+const later = (run: () => void) =>
+  typeof window.requestIdleCallback === "function"
+    ? window.requestIdleCallback(run, { timeout: 1000 })
+    : window.setTimeout(run, 16);
+
+/**
+ * Makes the theme's disc in idle moments, a piece at a time and none over
+ * `SLICE_MS`, so it is ready before the wheel opens: when the well first
+ * shows, and again when the theme changes.
+ */
+function prepareDisc(day: boolean) {
+  const disc = discFor(day);
+  if (disc.job.done || disc.queued) return;
+  disc.queued = true;
+  const run = () => {
+    const until = performance.now() + SLICE_MS;
+    if (stepDisc(disc.job, () => performance.now() >= until))
+      disc.queued = false;
+    else later(run);
+  };
+  later(run);
 }
 
 /**
  * The disc for a theme: each point the colour the mind prints at its hue
  * and amount, at the theme's one lightness, so the yellow on the day wheel
  * is the ochre the mind will be. Dithered by a step of one level so it
- * never bands; its rim drawn soft. Painted once, then put back.
+ * never bands; its rim drawn soft. Made ahead (`prepareDisc`), finished
+ * here if the wheel opens first, then put back.
  */
 function paintDisc(el: HTMLCanvasElement, day: boolean) {
-  const n = Math.round(DISC * Math.min(2, window.devicePixelRatio || 1));
+  const disc = discFor(day);
+  const { n } = disc.job;
   if (el.width !== n) {
     el.width = n;
     el.height = n;
   }
-  el.getContext("2d")?.putImageData(discImage(n, day), 0, 0);
+  stepDisc(disc.job, () => false);
+  disc.image ??= new ImageData(disc.job.pixels, n, n);
+  el.getContext("2d")?.putImageData(disc.image, 0, 0);
 }

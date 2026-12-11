@@ -48,7 +48,7 @@ import {
   burnChroma,
   burnLightness,
   CELL_INKS,
-  colourShown,
+  colourTravelled,
   dayGrade,
   discColour,
   FIRE_SHARE,
@@ -61,17 +61,20 @@ import {
   litShare,
   massGrade,
   NIGHT_MASS,
+  OPEN_L,
   nightGrade,
   printWeight,
   oklab,
   readInk,
   swatchOf,
+  TIE_L,
   tieKeep,
   trimOf,
   writeInk,
 } from "./mindInk.ts";
 import {
   defaultInk,
+  discPaint,
   FOLLOW_TAU,
   followed,
   followStep,
@@ -80,6 +83,7 @@ import {
   NAMES,
   nameOf,
   pointOf,
+  stepDisc,
   stepped,
   wordsOf,
 } from "./mindWheel.ts";
@@ -726,22 +730,24 @@ test("the amount set is the share of the colour seen, per hue, in both themes", 
     for (let h = 0; h < 360; h += 15) {
       assert.equal(innerAmount(h, 0, day), 0);
       assert.equal(innerAmount(h, 1, day), 1);
-      const ink = colourShown(h, 0, day);
-      const full = colourShown(h, 1, day);
+      assert.equal(colourTravelled(h, 0, day), 0);
+      const full = colourTravelled(h, 1, day);
       let was = 0;
       for (let k = 1; k < 20; k++) {
         const seen = k / 20;
         const inner = innerAmount(h, seen, day);
         assert.ok(inner > was && inner < 1, `${day} ${h} ${seen}: ${inner}`);
         was = inner;
-        // the colour shown at that inner amount is that share of the way
-        // from the ink's to the full colour's
+        // the colour has travelled that share of its way from the ink to
+        // the full colour, lightness and colour both
         assert.ok(
-          Math.abs((colourShown(h, inner, day) - ink) / (full - ink) - seen) <
-            0.01,
+          Math.abs(colourTravelled(h, inner, day) / full - seen) < 0.01,
           `${day} ${h} ${seen}`,
         );
       }
+      // nothing jumps: the first twentieth of the amount moves the inner
+      // amount by little more than its share, at every hue
+      assert.ok(innerAmount(h, 0.05, day) < 0.15, `${day} ${h} first step`);
     }
   // Default is untouched; the grade and the trim at the ends are the ends'
   assert.deepEqual(gradeOf(null, false), [1, 1, 1]);
@@ -912,6 +918,9 @@ test("the open memory's dials are the picked ones, per theme; by night a colour'
     else if (ink.a >= 1)
       assert.ok(Math.abs(keep - 0.6) < 0.02, `${ink.h} ${ink.a}`);
   }
+  // and the open memory stands Default's 15.3 L* above the strongest tie,
+  // read where Default's open and tie burn at their measured lightness
+  assert.equal(Math.round((OPEN_L - TIE_L) * 10) / 10, 15.3);
   // as the engine is handed them: the memory being read keeps its light and
   // is thinned by the theme's share; every other cell keeps the theme's share
   near(openLight(0.5, 0.4, 1, true, NIGHT_OPEN), [0.5, 0.4, 0.3]);
@@ -923,6 +932,25 @@ test("the open memory's dials are the picked ones, per theme; by night a colour'
 });
 
 // ── the wheel (WP-87b, decisions 7 to 9) ─────────────────────────────
+
+test("the disc is made in pieces ahead of the wheel, the same as at once", () => {
+  for (const day of [false, true]) {
+    const whole = discPaint(24, day);
+    assert.equal(
+      stepDisc(whole, () => false),
+      true,
+    );
+    const pieces = discPaint(24, day);
+    let slices = 0;
+    while (!stepDisc(pieces, () => true)) slices++;
+    // a piece is one hue of the table or one row of pixels
+    assert.ok(slices >= 180 + 23, `${slices}`);
+    assert.deepEqual(pieces.pixels, whole.pixels);
+    // inside the rim every point is painted, outside it nothing is
+    assert.equal(whole.pixels[(12 * 24 + 12) * 4 + 3], 255);
+    assert.equal(whole.pixels[3], 0);
+  }
+});
 
 test("a point on the disc is a hue by angle and an amount by distance, and back", () => {
   const was = { h: 120, a: 0.5 };

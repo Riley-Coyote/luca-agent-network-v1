@@ -7,7 +7,13 @@
  * OKLab plane's own axes: a to the right, b up); amount is the distance
  * from the centre over the disc's radius. The centre is Ink.
  */
-import { BAKED_HUE, type MindInk } from "./mindInk";
+import {
+  BAKED_HUE,
+  dayGrade,
+  discColour,
+  discLightness,
+  type MindInk,
+} from "./mindInk";
 
 /** Within this many pixels of the centre, the knob settles on it (Ink). */
 export const MAGNET_PX = 10;
@@ -169,4 +175,108 @@ export function followStep(
   const at = followed(shown ?? home, to, Math.max(0, dt), tau);
   const settled = at === to;
   return { ink: settled ? target : at, settled };
+}
+
+// ── the disc's paint ────────────────────────────────────────────────
+
+/** The table the disc is filled from: hue every 2 degrees by amount every
+ *  sixteenth, each the colour the mind prints there at the theme's one
+ *  lightness. */
+export const TABLE_HUES = 180;
+export const TABLE_AMOUNTS = 17;
+
+/** The disc for a theme at `n` pixels across, made a piece at a time: the
+ *  table a hue at a time, then the pixels a row at a time, so it can be made
+ *  in the idle moments before the wheel is opened. `pixels` is RGBA. */
+export type DiscPaint = {
+  day: boolean;
+  n: number;
+  table: Float32Array;
+  hues: number;
+  rows: number;
+  pixels: Uint8ClampedArray<ArrayBuffer>;
+  done: boolean;
+};
+
+export function discPaint(n: number, day: boolean): DiscPaint {
+  return {
+    day,
+    n,
+    table: new Float32Array(TABLE_HUES * TABLE_AMOUNTS * 3),
+    hues: 0,
+    rows: 0,
+    pixels: new Uint8ClampedArray(n * n * 4),
+    done: false,
+  };
+}
+
+/** A fixed noise per pixel (an integer hash), so the dither is the same
+ *  every time the disc is painted. */
+function noise(i: number) {
+  let x = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35) >>> 0;
+  x ^= x >>> 16;
+  return x / 4294967296;
+}
+
+function paintRow(job: DiscPaint, y: number) {
+  const { n, table, pixels } = job;
+  const r = n / 2;
+  const at = (i: number, j: number, k: number) =>
+    table[(i * TABLE_AMOUNTS + j) * 3 + k];
+  for (let x = 0; x < n; x++) {
+    const dx = x + 0.5 - r;
+    const dy = y + 0.5 - r;
+    const d = Math.hypot(dx, dy);
+    const edge = Math.max(0, Math.min(1, r - d + 0.5));
+    if (edge <= 0) continue;
+    const hf =
+      ((((Math.atan2(-dy, dx) * 180) / Math.PI + 360) % 360) * TABLE_HUES) /
+      360;
+    const i0 = Math.floor(hf) % TABLE_HUES;
+    const i1 = (i0 + 1) % TABLE_HUES;
+    const ti = hf - Math.floor(hf);
+    const af = Math.min(1, d / r) * (TABLE_AMOUNTS - 1);
+    const j0 = Math.min(TABLE_AMOUNTS - 2, Math.floor(af));
+    const tj = af - j0;
+    const p = (y * n + x) * 4;
+    for (let k = 0; k < 3; k++) {
+      const v =
+        (at(i0, j0, k) * (1 - ti) + at(i1, j0, k) * ti) * (1 - tj) +
+        (at(i0, j0 + 1, k) * (1 - ti) + at(i1, j0 + 1, k) * ti) * tj;
+      const dither = noise(p + k) + noise(p + k + 1_000_003) - 1;
+      pixels[p + k] = Math.round(v * 255 + dither);
+    }
+    pixels[p + 3] = Math.round(edge * 255);
+  }
+}
+
+/**
+ * Makes more of a disc until it is done or `enough()` says to stop (checked
+ * after every hue of the table and every row of pixels, each well under a
+ * millisecond); true when the disc is done. Made in pieces or at once, the
+ * pixels are the same.
+ */
+export function stepDisc(job: DiscPaint, enough: () => boolean): boolean {
+  if (job.done) return true;
+  const L = discLightness(job.day);
+  while (job.hues < TABLE_HUES) {
+    const h = (job.hues * 360) / TABLE_HUES;
+    const full = job.day ? dayGrade(h) : undefined;
+    for (let j = 0; j < TABLE_AMOUNTS; j++)
+      job.table.set(
+        discColour(h, j / (TABLE_AMOUNTS - 1), job.day, L, full),
+        (job.hues * TABLE_AMOUNTS + j) * 3,
+      );
+    job.hues++;
+    if (enough()) return false;
+  }
+  while (job.rows < job.n) {
+    paintRow(job, job.rows);
+    job.rows++;
+    if (job.rows < job.n && enough()) return false;
+  }
+  job.done = true;
+  return true;
 }

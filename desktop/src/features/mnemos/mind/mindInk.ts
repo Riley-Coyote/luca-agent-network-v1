@@ -369,39 +369,58 @@ export function litBurn(lit: Rgb, ink: Rgb): Rgb {
   return at((lo + hi) / 2);
 }
 
-/** By night, how light a memory's tie burns while another is open: it
- *  keeps `keep` of its light and of its lit share (`openLight`), lit with
- *  `fire` over the mass at `grade`; the mean lightness over the mass's
- *  densities, as `burnLightness` reads a burn. */
-function tieBurn(fire: Rgb, grade: Rgb, keep: number) {
-  const w = FIRE_SHARE * keep;
-  let sum = 0;
-  for (const d of DENSITIES)
-    sum += lightness(
-      NIGHT_MASS.map((m, k) =>
-        encode(filmic(d * keep * (m * grade[k] * (1 - w) + fire[k] * w))),
-      ) as Rgb,
-    );
-  return sum / DENSITIES.length;
+/** By night, Default's open memory and its strongest tie, in L*, as the
+ *  R1 sheet measured them (Dec 10): the open stands 15.3 above the tie. */
+export const OPEN_L = 81.4;
+export const TIE_L = 66.1;
+
+const lstar = (c: Rgb) => {
+  const y = luminance(c.map(decode) as Rgb);
+  return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (24389 / 27) * y;
+};
+
+/** By night, the L* a lit part burns at `depth` (how much light the last
+ *  pass is handed there), lit by `fire` over the mass at `grade` with a lit
+ *  share `w`: the open memory is all its fire (w 1); a tie keeps `keep` of
+ *  its light and its lit share (`openLight`). */
+function litL(fire: Rgb, grade: Rgb, w: number, depth: number) {
+  return lstar(
+    NIGHT_MASS.map((m, k) =>
+      encode(filmic(depth * (m * grade[k] * (1 - w) + fire[k] * w))),
+    ) as Rgb,
+  );
+}
+
+/** The depth at which a lit part of Default burns at L* `want`. */
+function depthOf(ink: Rgb, w: number, want: number) {
+  let lo = 1 / 64;
+  let hi = 64;
+  for (let i = 0; i < 50; i++) {
+    const d = Math.sqrt(lo * hi);
+    if (litL(ink, [1, 1, 1], w, d) < want) lo = d;
+    else hi = d;
+  }
+  return Math.sqrt(lo * hi);
 }
 
 /**
  * By night, how much of their light the ties keep while a memory is open,
- * for a choice (WP-87b step c, ruling 2): one fire lights the open memory
- * and its ties, and a fire raised to the ink's lightness in the place's
- * blue burns brighter in a tie's fainter light than the ink does, so the
- * ties keep what makes them burn as Default's ties do (`others`, lit with
- * the page's `ink`), and the open memory stands as far above them as it
- * does in Default. Found from the burn itself; `others` when the fire is
- * the ink on Default's mass.
+ * for a choice (WP-87b step d): one fire lights the open memory and its
+ * ties, so the ties keep what puts the strongest of them Default's 15.3 L*
+ * under the open memory, at the open memory's own lightness with this fire.
+ * The open and the tie are read where Default's burn at their measured
+ * lightness (`OPEN_L`, `TIE_L`); a tie's light and lit share both scale with
+ * what it keeps. `others` when the fire is the ink on Default's mass.
  */
 export function tieKeep(fire: Rgb, grade: Rgb, ink: Rgb, others: number) {
-  const want = tieBurn(ink, [1, 1, 1], others);
+  const open = depthOf(ink, 1, OPEN_L);
+  const tie = depthOf(ink, others, TIE_L) / others;
+  const want = litL(fire, grade, 1, open) - (OPEN_L - TIE_L);
   let lo = 0.05;
   let hi = 1;
   for (let i = 0; i < 40; i++) {
     const k = (lo + hi) / 2;
-    if (tieBurn(fire, grade, k) > want) hi = k;
+    if (litL(fire, grade, k, tie * k) > want) hi = k;
     else lo = k;
   }
   return (lo + hi) / 2;
@@ -447,73 +466,85 @@ function innerGrade(h: number, a: number, day: boolean, full: Rgb): Rgb {
  *  and burn toward white). */
 const HULL = DENSITIES.slice(0, 2);
 
-/** The mass's mean colour in the OKLab plane (a, b) at an inner amount,
- *  printed over its hull: by night what the grade turns onto the hue
- *  (`nightFrom`), by day the baked mass flipped to paper and trimmed. */
-function massPlane(h: number, a: number, day: boolean, full: Rgb) {
+/** The mass's mean colour in OKLab at an inner amount, printed over its
+ *  hull: by night what the grade turns onto the hue (`nightFrom`), by day
+ *  the baked mass flipped to paper and trimmed. */
+function massLab(h: number, a: number, day: boolean, full: Rgb): Rgb {
   const grade = innerGrade(h, a, day, full);
   const trim = innerTrim(a, day);
   const from = day ? BAKED_MASS : nightFrom(a);
-  let x = 0;
-  let y = 0;
+  const mean: Rgb = [0, 0, 0];
   for (const d of HULL) {
     const lab = toLab(printOf(grade, trim, d, day, from));
-    x += lab[1];
-    y += lab[2];
+    for (let k = 0; k < 3; k++) mean[k] += lab[k] / HULL.length;
   }
-  return [x / HULL.length, y / HULL.length] as const;
+  return mean;
 }
 
-/**
- * How much colour the mass is predicted to show at an inner amount: the
- * chroma of its print in the OKLab plane, after the flip by day. By night
- * the ink prints neutral, so this starts at none; by day the paper's ink has
- * a faint cool cast of its own, which a warm colour first cancels, so for
- * those hues the chroma dips before it rises.
- */
-export function colourShown(h: number, a: number, day: boolean, full?: Rgb) {
-  const [x, y] = massPlane(h, a, day, full ?? (day ? dayGrade(h) : BAKED_MASS));
-  return Math.hypot(x, y);
-}
+const fullOf = (h: number, day: boolean, full?: Rgb) =>
+  full ?? (day ? dayGrade(h) : BAKED_MASS);
 
-/** How finely the curve from the amount set to the inner amount is
- *  sampled: the colour shown at every 32nd of the inner amount. */
+/** How finely the mass's path is followed: its colour at every 32nd of the
+ *  inner amount. */
 const CURVE_STEPS = 32;
-/** Each hue's curve, kept once found: colours only, nothing of a mind. */
+/** Each hue's path, kept once found: colours only, nothing of a mind. */
 const curves = new Map<string, Float64Array>();
 
-/** The most colour the mass has shown by each 32nd of the inner amount.
- *  Where a warm colour is still cancelling the day's cool cast the chroma
- *  dips, and the curve holds at the cast's own chroma until the colour
- *  passes it: the first trace of the colour shows as much as the cast did. */
+/** How far the mass's colour has travelled in OKLab (lightness and colour
+ *  both, after the flip by day) by each 32nd of the inner amount, from the
+ *  page's ink. It only grows, at every hue: by day a warm colour first
+ *  cancels the paper's cool cast, and that is travel too, though its chroma
+ *  dips. */
 function curveOf(h: number, day: boolean, full?: Rgb) {
   const key = `${day ? "day" : "night"}:${h}`;
   const kept = curves.get(key);
   if (kept) return kept;
-  const f = full ?? (day ? dayGrade(h) : BAKED_MASS);
+  const f = fullOf(h, day, full);
   const c = new Float64Array(CURVE_STEPS + 1);
-  c[0] = colourShown(h, 0, day, f);
-  for (let i = 1; i <= CURVE_STEPS; i++)
-    c[i] = Math.max(c[i - 1], colourShown(h, i / CURVE_STEPS, day, f));
+  let was = massLab(h, 0, day, f);
+  for (let i = 1; i <= CURVE_STEPS; i++) {
+    const now = massLab(h, i / CURVE_STEPS, day, f);
+    c[i] =
+      c[i - 1] + Math.hypot(now[0] - was[0], now[1] - was[1], now[2] - was[2]);
+    was = now;
+  }
   if (curves.size >= 1024) curves.clear();
   curves.set(key, c);
   return c;
 }
 
 /**
+ * How far the mass's colour has travelled from the page's ink by an inner
+ * amount: along its path, every 32nd, and the rest of the way straight.
+ */
+export function colourTravelled(
+  h: number,
+  a: number,
+  day: boolean,
+  full?: Rgb,
+) {
+  const f = fullOf(h, day, full);
+  const c = curveOf(h, day, f);
+  const i = Math.min(CURVE_STEPS - 1, Math.floor(a * CURVE_STEPS));
+  const from = massLab(h, i / CURVE_STEPS, day, f);
+  const to = massLab(h, a, day, f);
+  return c[i] + Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+}
+
+/**
  * The amount a person sets is the share of the full colour they see
- * (WP-87b step c, ruling 5): the first inner amount at which the mass's
- * chroma (`colourShown`) has gone that share of the way from the ink's to
- * the full colour's, per hue and theme, so the colour rises evenly as the
- * amount does. 0 is 0 and 1 is 1
- * exactly; found from the grade itself (its colour at every 32nd of the
- * inner amount, read between), never from a table of hand numbers.
+ * (WP-87b steps c and d): the inner amount at which the mass's colour has
+ * travelled that share of its way from the page's ink to the full colour
+ * (`colourTravelled`), per hue and theme, so the colour moves evenly as the
+ * amount does. 0 is 0 and 1 is 1 exactly; found from the grade itself (its
+ * colour at every 32nd of the inner amount, read between), never from a
+ * table of hand numbers.
  */
 export function innerAmount(h: number, seen: number, day: boolean, full?: Rgb) {
   if (!(seen > 0)) return 0;
   if (seen >= 1) return 1;
   const c = curveOf(h, day, full);
-  const want = c[0] + (c[CURVE_STEPS] - c[0]) * seen;
+  const want = c[CURVE_STEPS] * seen;
   let lo = 0;
   let hi = CURVE_STEPS;
   while (hi - lo > 1) {
