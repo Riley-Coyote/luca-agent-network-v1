@@ -13,6 +13,17 @@ import {
   type FeedLog,
   logLine,
 } from "./mindFeed";
+import {
+  DAY_TRIM,
+  gradeOf,
+  litBurn,
+  litShare,
+  type MindInk,
+  mixLight,
+  type Rgb,
+  tieKeep,
+  trimOf,
+} from "./mindInk";
 
 /** Where the copy is served from, in the browser build and the app alike
  *  (Vite copies `public/` into the bundle). */
@@ -25,12 +36,11 @@ export type MindState =
    *  start. `why` is the engine's own reason, for the record only. */
   | { kind: "cannot"; why: string };
 
-/** A colour as three channels, 0 to 1. */
-export type Rgb = [number, number, number];
+export type { Rgb };
 
 /** The picture's light, from the app's: the floor it prints on (the card
  *  it sits on), the colour light burns, its one colour. `invert` turns the
- *  picture into ink on a light card (see `lightOf`). */
+ *  picture into ink on a light card (see `lightFor`). */
 export type MindLight = {
   /** In display (sRGB) values: the renderer adds it after its own encode. */
   floor: Rgb;
@@ -41,10 +51,14 @@ export type MindLight = {
    *  exposure and bloom: by night [1,1,1], 1 and 1, the page as it is; by
    *  day the grade turns the picture's baked blue so after the flip its mass
    *  lands on the ink, the exposure gives it presence and the bloom is
-   *  turned down (`DAY_GRADE`, `DAY_EXPOSURE`, `DAY_BLOOM`). */
+   *  turned down (`DAY_EXPOSURE`, `DAY_BLOOM`; the grade and the trim for
+   *  a choice of ink are `gradeOf` and `trimOf` in mindInk). */
   grade: Rgb;
   exposure: number;
   bloom: number;
+  /** By day, the trim the frame's flip ends with (its `saturate`); 1 by
+   *  night, where there is no flip. */
+  trim: number;
   /** The floor as CSS, for the frame's page and its edge. */
   floorCss: string;
   /** The app's primary and secondary inks as CSS, for the words the page
@@ -53,6 +67,9 @@ export type MindLight = {
   primaryCss: string;
   secondaryCss: string;
   invert: boolean;
+  /** The open memory's light (WP-87 R1): its dials for this theme
+   *  (`openLight`). */
+  open: OpenDials;
 };
 
 /**
@@ -138,13 +155,13 @@ export function inkOnPaper([r0, g0, b0]: Rgb): Rgb {
 }
 
 /** What to hand the frame by day for it to land on `c`: its flip is
- *  `invert(1) hue-rotate(180deg) saturate(DAY_TRIM)`, so the trim is undone
+ *  `invert(1) hue-rotate(180deg) saturate(trim)`, so the trim is undone
  *  first (saturate's own matrix, by its reciprocal, within what can be
  *  shown), then the flip. */
-function printed(c: Rgb): Rgb {
+export function printed(c: Rgb, trim = DAY_TRIM): Rgb {
   const y = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
   const clamp = (x: number) => Math.max(0, Math.min(1, x));
-  return inkOnPaper(c.map((v) => clamp(y + (v - y) / DAY_TRIM)) as Rgb);
+  return inkOnPaper(c.map((v) => clamp(y + (v - y) / trim)) as Rgb);
 }
 
 const css = ([r, g, b]: Rgb) =>
@@ -180,16 +197,7 @@ function cardOf(el: Element): Rgb {
   return out;
 }
 
-/** By day, the last pass's grade. The page bakes its letters blue (its
- *  build's `INK`); this turns that blue so the nuclei print neutral, and the
- *  trim below pulls the rest back onto the page's ink, on its cool side, so
- *  nothing in the print is warm (measured, WP-87a ink by day). It holds the
- *  baked blue's luminance. */
-const DAY_GRADE: Rgb = [1.131, 1.015, 0.792];
-/** By day, the trim the frame's flip ends with: `saturate(0.4)` in
- *  mnemos-mind.css. Everything handed in at its own colour is handed in
- *  untrimmed (`printed`), so it still lands where it says. */
-const DAY_TRIM = 0.4;
+export { DAY_TRIM };
 /** By day, what the lit parts burn, as the frame is handed it: blue at full
  *  and red equal to green, the line along which the flip prints its bluest
  *  darks, at the depth that set a picked memory furthest from its
@@ -201,6 +209,67 @@ const DAY_EXPOSURE = 6;
 /** By day, the bloom's share: ink does not glow, and the scatter would lay
  *  a haze between the bodies. */
 const DAY_BLOOM = 0.35;
+/** The page's bloom when it names none: `Post.finish`'s own default in the
+ *  engine (post.js), so a page that leaves it out is scaled from the same. */
+export const PAGE_BLOOM = 0.12;
+
+/** The two dials on an open memory's light (WP-87 R1): the read value handed
+ *  on to the engine (how far the open memory is thinned to its fine drawing),
+ *  and the light left to every other cell while a memory is open. */
+export type OpenDials = { read: number; others: number };
+/** By night the open memory is thinned to 0.3 of the page's own look-through,
+ *  so it reads white and keeps its texture, and the rest keeps 0.6 of its
+ *  light, so its ties keep their blue (picked on the R1 sheet, Dec 10). */
+export const NIGHT_OPEN: OpenDials = { read: 0.3, others: 0.6 };
+/** By day the open memory is not thinned at all, so it prints the darkest,
+ *  densest cell, and the rest keeps 0.35 of its light, which keeps the ties'
+ *  texture (picked on the R1 day sheet, Dec 10). */
+export const DAY_OPEN: OpenDials = { read: 0, others: 0.35 };
+
+/**
+ * One cell as the engine is handed it, given the dials: its read value
+ * times `read`; and while a memory is open, its glow and flash times
+ * `1 − (1 − read)(1 − others)`, so the memory being read keeps its light
+ * and the rest has `others` of theirs, easing between as the read value
+ * does (the page eases it as a memory opens and closes). Pure: the cell's
+ * values in, the three handed on out.
+ *
+ * Keyed on the read value and on whether a memory is open, it cannot tell
+ * a memory's ties from the rest of the mind: they are quieted with it.
+ */
+export function openLight(
+  glow: number,
+  flash: number,
+  read: number,
+  open: boolean,
+  dials: OpenDials,
+): [number, number, number] {
+  const keep = open ? 1 - (1 - read) * (1 - dials.others) : 1;
+  return [glow * keep, flash * keep, read * dials.read];
+}
+
+/** The place's own colours, as the picture takes its light from them, all
+ *  sRGB: the card it sits on, the page's ink, the place's blue, its second
+ *  ink. Read once for a frame (they change only with the app's look, which
+ *  makes the frame again). */
+export type PlaceColours = { card: Rgb; text: Rgb; blue: Rgb; second: Rgb };
+
+export function coloursOf(host: HTMLElement): PlaceColours {
+  const style = getComputedStyle(host);
+  const text = srgbOf(style.color);
+  const signal = style.getPropertyValue("--mn-signal").trim();
+  const muted = style.getPropertyValue("--mn-ink-muted").trim();
+  return {
+    card: cardOf(host),
+    text,
+    blue: srgbOf(signal ? `hsl(${signal})` : "#6d93c9"),
+    second: muted ? srgbOf(`hsl(${muted})`) : text,
+  };
+}
+
+/** Whether the app's card is light, so the picture is printed as ink. */
+export const isDay = (colours: Pick<PlaceColours, "card">) =>
+  luma(colours.card) > 0.5;
 
 /**
  * The app's light, as the picture takes it (the lab's `mindLight`): the
@@ -211,39 +280,71 @@ const DAY_BLOOM = 0.35;
  * nothing; instead it is drawn in the night colours that, turned to ink on
  * paper (`printed`: the frame's CSS filter, flip and trim), land on the
  * card and the ink; its lit parts burn blue (`DAY_FIRE`).
+ *
+ * For a choice of ink on the place's colours; pure, so a knob moving
+ * recomputes only this.
  */
-export function lightOf(host: HTMLElement): MindLight {
-  const style = getComputedStyle(host);
-  const card = cardOf(host);
-  const ink = srgbOf(style.color);
-  const signal = style.getPropertyValue("--mn-signal").trim();
-  const blue = srgbOf(signal ? `hsl(${signal})` : "#6d93c9");
-  const muted = style.getPropertyValue("--mn-ink-muted").trim();
-  const second = muted ? srgbOf(`hsl(${muted})`) : ink;
-  const invert = luma(card) > 0.5;
-  const [floor, fire, pulse, secondary] = invert
-    ? [printed(card), printed(ink), printed(blue), printed(second)]
-    : [card, ink, blue, second];
+export function lightFor(
+  { card, text, blue, second }: PlaceColours,
+  ink: MindInk | null = null,
+): MindLight {
+  const invert = isDay({ card });
   const linear = (c: Rgb) => c.map(toLinear) as Rgb;
+  // The mind's ink (WP-87b): by night the mass takes the colour; by day the
+  // ink takes a cast of it, the grade moving from the day's own toward the
+  // colour's and the trim easing off. The lit parts are whatever the mass
+  // is not: the place's blue while the mass is ink, the page's ink once it
+  // has colour.
+  const trim = trimOf(ink, invert);
+  const grade = gradeOf(ink, invert);
+  const [floor, fire, pulse, secondary] = invert
+    ? [
+        printed(card, trim),
+        printed(text, trim),
+        printed(blue, trim),
+        printed(second, trim),
+      ]
+    : [card, text, blue, second];
+  // By night a lit part in the place's blue burns as light as one in the
+  // page's ink, and still blue (`litBurn`), so an open memory keeps
+  // Default's lightness.
+  const nightLit = (c: Rgb) => litBurn(c, linear(text));
+  const lit: Rgb = !invert
+    ? ink
+      ? nightLit(mixLight(linear(blue), linear(text), litShare(ink.a)))
+      : linear(fire)
+    : ink
+      ? mixLight(linear(DAY_FIRE), linear(fire), litShare(ink.a))
+      : linear(DAY_FIRE);
   // The grade multiplies all the last pass draws, so what is handed in at
   // its own colour (what a lit part burns, the blue of a pulse) is handed
   // in divided by it, to land where it says.
-  const grade: Rgb = invert ? DAY_GRADE : [1, 1, 1];
-  const graded = (c: Rgb) => linear(c).map((v, k) => v / grade[k]) as Rgb;
+  const graded = (c: Rgb) => c.map((v, k) => v / grade[k]) as Rgb;
   return {
     floor,
     // By night the lit parts burn the page's ink, white among the blue; by
     // day the mass is the ink, so they burn blue: the picked memory, and the
     // memories a recall gathers, in the second ink.
-    fire: graded(invert ? DAY_FIRE : fire),
-    pulse: graded(pulse),
+    fire: graded(lit),
+    pulse: graded(linear(pulse)),
     grade,
     exposure: invert ? DAY_EXPOSURE : 1,
     bloom: invert ? DAY_BLOOM : 1,
+    trim,
     floorCss: css(floor),
-    primaryCss: css(invert ? printed(ink) : ink),
+    primaryCss: css(invert ? printed(text, trim) : text),
     secondaryCss: css(secondary),
     invert,
+    // By night with a colour the ties keep what burns as Default's do
+    // (`tieKeep`), so the open memory stands as far above them.
+    open: invert
+      ? DAY_OPEN
+      : ink
+        ? {
+            read: NIGHT_OPEN.read,
+            others: tieKeep(lit, grade, linear(text), NIGHT_OPEN.others),
+          }
+        : NIGHT_OPEN,
   };
 }
 
@@ -273,7 +374,7 @@ export const NAMES_AFTER_MS = 400;
  *  the middle raised above the strip), and an edge that melts into the card. The page's own world is in pixels, so these are
  *  too. */
 function dress(doc: Document, light: MindLight) {
-  const floor = light.floorCss;
+  const floor = "var(--floor)";
   const halo = `0 0 2px ${floor},0 0 4px ${floor},0 0 6px ${floor}`;
   // By day the regions' names are knocked out of the ink as a printed map's
   // are: a solid casing in the paper's colour under the letters (half the
@@ -285,7 +386,7 @@ function dress(doc: Document, light: MindLight) {
   const style = doc.createElement("style");
   style.dataset.polyphonic = "mind";
   style.textContent = `html,body{background:${floor};overflow:hidden}
-:root{--floor:${floor};--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--display:var(--sans);--own:var(--sans);--house:var(--sans);--app-ink-1:${light.primaryCss};--app-ink-2:${light.secondaryCss}}
+:root{--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--display:var(--sans);--own:var(--sans);--house:var(--sans)}
 .hero > .ui:not(.recenter):not(.top):not(.foot),#full,.paper,#loading,.aside{display:none !important}
 .hero > .ui.top{display:block !important;visibility:hidden !important;pointer-events:none !important;left:var(--app-head-left,0px);top:var(--app-head-top,0px);width:var(--app-head-width,0px);height:var(--app-head-height,0px);margin:0;overflow:hidden}
 .hero > .ui.foot{display:block !important;left:var(--app-left,30px);right:var(--app-right,30px);bottom:20px;max-width:none;text-shadow:${halo}}
@@ -308,10 +409,20 @@ function dress(doc: Document, light: MindLight) {
 .hero::before{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 28px 26px ${floor}}
 .recenter{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;font-family:var(--sans)}
 .hero:has(#recall:not([hidden])) .recenter{bottom:104px}`;
+  const inks = doc.createElement("style");
+  inks.dataset.polyphonic = "mind-inks";
+  inks.textContent = inkCss(light);
   const place = doc.createElement("style");
   place.dataset.polyphonic = "mind-place";
-  doc.head.append(style, place);
-  return place;
+  doc.head.append(style, inks, place);
+  return { inks, place };
+}
+
+/** The page's floor and its two inks, as its look reads them: they move
+ *  with the trim, so a change of ink sets them in the same frame as the
+ *  light (`MindFrame.setLight`). */
+export function inkCss(light: MindLight) {
+  return `:root{--floor:${light.floorCss};--app-ink-1:${light.primaryCss};--app-ink-2:${light.secondaryCss}}`;
 }
 
 /** The part of the page's look that follows the app: where its head and
@@ -342,9 +453,14 @@ export function placeCss(
  * runs (one copy per frame, imported in its own realm), wrapped so every
  * frame it draws is printed on the app's card, in its ink and blue.
  * Reduce Motion: the engine turns nothing and walks nothing; held to one
- * print of its grain, the picture is still.
+ * print of its grain, the picture is still. The light is read at every
+ * pass, so a change of ink shows on the next frame drawn.
  */
-async function giveLight(win: FrameWindow, light: MindLight) {
+async function giveLight(
+  win: FrameWindow,
+  lightNow: () => MindLight,
+  shows: (light: MindLight) => void,
+) {
   const load = (path: string) =>
     new win.Function(
       `return import(${JSON.stringify(new URL(path, win.location.href).href)})`,
@@ -359,21 +475,55 @@ async function giveLight(win: FrameWindow, light: MindLight) {
   const calm = win.matchMedia("(prefers-reduced-motion: reduce)");
   const finish = Post.finish as (o?: object, seed?: number) => void;
   const draw = Tissue.draw as (into: unknown, o?: object) => void;
+  const cell = Tissue.cell as (
+    i: number,
+    glow: number,
+    flash: number,
+    pulse: number,
+    read: number,
+  ) => void;
+  // Whether the page has a memory open: its own `__mind`, set once its
+  // script has run (before that, nothing is open).
+  const pageMind = win as unknown as { __mind?: { selected: number } };
   Post.finish = function (this: unknown, o: object = {}, seed?: number) {
     const page = o as { exposure?: number; bloom?: number };
+    const light = lightNow();
+    // The one place a light becomes visible: the frame's trim and the
+    // page's inks are set for the light being drawn, in this same frame.
+    shows(light);
     return finish.call(
       this,
       {
         ...o,
         exposure: (page.exposure ?? 1) * light.exposure,
-        bloom: (page.bloom ?? 0.12) * light.bloom,
+        bloom: (page.bloom ?? PAGE_BLOOM) * light.bloom,
         floor: light.floor,
         grade: light.grade,
       },
       calm.matches ? 1 : seed,
     );
   };
+  // Every cell the page hands the engine, the whole mind's and a fine
+  // drawing's alike, takes the open memory's light (`openLight`).
+  Tissue.cell = function (
+    this: unknown,
+    i: number,
+    glow: number,
+    flash: number,
+    pulse: number,
+    read: number,
+  ) {
+    const [g, f, r] = openLight(
+      glow,
+      flash,
+      read,
+      (pageMind.__mind?.selected ?? -1) >= 0,
+      lightNow().open,
+    );
+    return cell.call(this, i, g, f, pulse, r);
+  };
   Tissue.draw = function (this: unknown, into: unknown, o: object = {}) {
+    const light = lightNow();
     return draw.call(this, into, {
       ...o,
       fire: light.fire,
@@ -568,6 +718,13 @@ export class MindFrame {
   private startTimer: ReturnType<typeof setTimeout> | null = null;
   /** The page's look that follows the app (`placeCss`). */
   private placeStyle: HTMLStyleElement | null = null;
+  /** The page's floor and inks (`inkCss`). */
+  private inkStyle: HTMLStyleElement | null = null;
+  /** The light its passes read at every call (`setLight`). */
+  private light: MindLight;
+  /** The light whose trim and inks are on the frame now. */
+  private shown: MindLight;
+  private revealFrame = 0;
   private insets: MindInsets | null = null;
   private named = false;
   private stripQuiet = false;
@@ -576,6 +733,8 @@ export class MindFrame {
 
   constructor(host: HTMLElement, options: MindFrameOptions) {
     this.options = options;
+    this.light = options.light;
+    this.shown = options.light;
     this.paused = !options.shown;
     const frame = document.createElement("iframe");
     frame.className = "luca-mnemos-mind-frame";
@@ -583,7 +742,10 @@ export class MindFrame {
     frame.tabIndex = -1;
     frame.dataset.testid = "mnemos-mind-frame";
     frame.dataset.feed = logLine(this.log);
-    if (options.light.invert) frame.dataset.ink = "";
+    if (options.light.invert) {
+      frame.dataset.ink = "";
+      frame.style.setProperty("--mind-trim", String(options.light.trim));
+    }
     this.frame = frame;
     host.append(frame);
     const onMessage = (event: MessageEvent) => this.heard(event);
@@ -669,10 +831,46 @@ export class MindFrame {
     } catch {
       // Already gone with its window.
     }
+    if (this.revealFrame) cancelAnimationFrame(this.revealFrame);
+    this.revealFrame = 0;
     this.win = null;
     this.api = null;
     this.placeStyle = null;
+    this.inkStyle = null;
     this.frame.remove();
+  }
+
+  /**
+   * A change of ink, on the living frame (WP-87b, decision 10 as ruled):
+   * never a new frame. It sets only the light the passes read (the last
+   * one set wins); the passes put the frame's trim and the page's inks with
+   * the light they draw (`shows`). Shown, the page's own reveal is posted
+   * with no hash, at most once an animation frame: it only stirs the page
+   * so it draws (a hash would open the memory again and run its light
+   * along its ties). Not shown, the light waits for its next draw.
+   */
+  setLight(light: MindLight) {
+    if (this.gone) return;
+    this.light = light;
+    if (this.paused || this.revealFrame) return;
+    this.revealFrame = requestAnimationFrame(() => {
+      this.revealFrame = 0;
+      if (!this.gone && !this.paused)
+        this.win?.postMessage({ mnemos: "reveal" }, "/");
+    });
+  }
+
+  /** The frame's trim and the page's inks for the light being drawn, set
+   *  only when they change. */
+  private shows(light: MindLight) {
+    if (this.gone || light === this.shown) return;
+    const was = this.shown;
+    this.shown = light;
+    if (light.invert && light.trim !== was.trim)
+      this.frame.style.setProperty("--mind-trim", String(light.trim));
+    const text = inkCss(light);
+    if (this.inkStyle && this.inkStyle.textContent !== text)
+      this.inkStyle.textContent = text;
   }
 
   /** The page has a minute to draw its first picture, counted while it's
@@ -817,7 +1015,9 @@ export class MindFrame {
     // Dressed as soon as its head is parsed, before anything is laid out:
     // its own words never show, so their faces are never asked for.
     const dressed = () => {
-      this.placeStyle = dress(doc, this.options.light);
+      const { inks, place } = dress(doc, this.shown);
+      this.inkStyle = inks;
+      this.placeStyle = place;
       this.restyle();
     };
     if (doc.head) dressed();
@@ -833,7 +1033,11 @@ export class MindFrame {
       "DOMContentLoaded",
       () => {
         if (this.gone) return;
-        giveLight(win, this.options.light).catch(() => {
+        giveLight(
+          win,
+          () => this.light,
+          (light) => this.shows(light),
+        ).catch(() => {
           // The picture keeps its own light.
         });
         win.postMessage({ mnemos: "reveal" }, "/");

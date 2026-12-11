@@ -1785,6 +1785,272 @@ test.describe("WP-87a, the mind owns its page", () => {
   });
 });
 
+test.describe("WP-87b, the mind's ink", () => {
+  for (const mode of ["dark", "light"] as const)
+    test(`the words on the picture read in both themes: a halo by night, a casing by day (${mode})`, async ({
+      page,
+    }) => {
+      const errors = await boot(page, { mode, count: 2400 });
+      const frame = await drawn(page);
+      await regionNames(page, frame);
+      const day = mode === "light";
+      const split = (shadow: string) =>
+        shadow === "none" ? [] : shadow.split(/,(?![^(]*\))/);
+      // The regions' names in the page: the floor's halo by night; by day a
+      // casing in the paper's colour under the letters, and the soft outer
+      // halo only.
+      const names = await frame.evaluate(() => {
+        const floor = getComputedStyle(document.documentElement)
+          .getPropertyValue("--floor")
+          .trim();
+        const nm = getComputedStyle(
+          document.querySelector(".region.on .nm") as Element,
+        );
+        const region = getComputedStyle(
+          document.querySelector(".region.on") as Element,
+        );
+        return {
+          floor,
+          shadow: region.textShadow,
+          stroke: nm.getPropertyValue("-webkit-text-stroke-width"),
+          strokeColor: nm.getPropertyValue("-webkit-text-stroke-color"),
+          paint: nm.getPropertyValue("paint-order"),
+        };
+      });
+      expect(names.floor).not.toBe("");
+      if (day) {
+        expect(names.stroke).toBe("2px");
+        // the stroke under the fill: "stroke fill", which Chromium gives
+        // back in its shortest form, "stroke"
+        expect(names.paint).toMatch(/^stroke( fill)?$/);
+        expect(split(names.shadow)).toHaveLength(2);
+      } else {
+        expect(names.stroke).toBe("0px");
+        expect(split(names.shadow)).toHaveLength(3);
+      }
+      // The head over the picture: the same, in the app's own surface.
+      const head = await page.evaluate(() =>
+        [".luca-place-page-name", "[data-testid='place-page-state']"].map(
+          (q) => {
+            const cs = getComputedStyle(document.querySelector(q) as Element);
+            return {
+              shadow: cs.textShadow,
+              stroke: cs.getPropertyValue("-webkit-text-stroke-width"),
+              paint: cs.getPropertyValue("paint-order"),
+            };
+          },
+        ),
+      );
+      for (const h of head) {
+        if (day) {
+          expect(h.stroke).toBe("2px");
+          expect(h.paint).toMatch(/^stroke( fill)?$/);
+          expect(split(h.shadow)).toHaveLength(2);
+        } else {
+          expect(h.stroke).toBe("0px");
+          expect(split(h.shadow)).toHaveLength(3);
+        }
+      }
+      expect(errors).toEqual([]);
+      measure(`wp87b-look-${mode}`, { names, head });
+    });
+
+  const INK = "luca-mind-ink";
+  const stored = (page: Page) =>
+    page.evaluate((key) => localStorage.getItem(key), INK);
+  const wordsNow = (page: Page) =>
+    page.getByTestId("mnemos-mind-ink-disc").getAttribute("aria-valuetext");
+
+  test("the well: a 14px disc in a 28px target at the pane's top right; the wheel opens under it; Escape gives focus back", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1311, height: 995 });
+    const errors = await boot(page);
+    await drawn(page);
+    const well = page.getByTestId("mnemos-mind-ink-well");
+    await expect(well).toHaveAccessibleName("The mind's colour");
+    const target = await well.boundingBox();
+    const disc = await page.locator(".luca-mnemos-ink-well-disc").boundingBox();
+    const pane = await page.getByTestId("mnemos-mind-frame").boundingBox();
+    const name = await page.locator(".luca-place-page-name").boundingBox();
+    if (!target || !disc || !pane || !name) throw new Error("no boxes");
+    expect(target.width).toBeGreaterThanOrEqual(28);
+    expect(target.height).toBeGreaterThanOrEqual(28);
+    expect(Math.abs(disc.width - 14)).toBeLessThan(0.5);
+    // at the pane's top right, on the name's line, clear of the name
+    expect(pane.x + pane.width - (target.x + target.width)).toBeLessThan(32);
+    expect(
+      Math.abs(target.y + target.height / 2 - (name.y + name.height / 2)),
+    ).toBeLessThan(6);
+    expect(target.x).toBeGreaterThan(name.x + name.width);
+    await well.click();
+    const wheel = page.getByTestId("mnemos-mind-ink-wheel");
+    await expect(wheel).toBeVisible();
+    await waitForAnimations(page);
+    const open = await wheel.boundingBox();
+    if (!open) throw new Error("no wheel");
+    // anchored under the well, right edges aligned
+    expect(open.y).toBeGreaterThanOrEqual(target.y + target.height);
+    expect(
+      Math.abs(open.x + open.width - (target.x + target.width)),
+    ).toBeLessThan(1.5);
+    await expect(page.getByTestId("mnemos-mind-ink-disc")).toHaveAttribute(
+      "role",
+      "slider",
+    );
+    await page.getByTestId("mnemos-mind-ink-disc").focus();
+    await page.keyboard.press("Escape");
+    await expect(wheel).toHaveCount(0);
+    await expect(well).toBeFocused();
+    // nothing was chosen, so nothing was kept
+    expect(await stored(page)).toBeNull();
+    expect(errors).toEqual([]);
+    measure("wp87b-well", { target, disc, pane, name, open });
+  });
+
+  test("the wheel's keys: 5 degrees, 5 percent, Shift three times, Home to Ink; kept as two numbers, said in the caption's words", async ({
+    page,
+  }) => {
+    const errors = await boot(page);
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await disc.focus();
+    await expect(disc).toHaveAttribute("aria-valuetext", "Default");
+    const keep = async () => {
+      const raw = await stored(page);
+      const v = JSON.parse(raw ?? "null") as Record<string, number>;
+      // the stored shape holds the hue and the amount, and nothing else
+      expect(Object.keys(v).sort()).toEqual(["a", "h"]);
+      expect(typeof v.h).toBe("number");
+      expect(typeof v.a).toBe("number");
+      // what a reader hears is what the caption shows
+      await expect(page.getByTestId("mnemos-mind-ink-words")).toHaveText(
+        (await wordsNow(page)) ?? "",
+      );
+      return v;
+    };
+    const path: { key: string; h: number; a: number; said: string | null }[] =
+      [];
+    const press = async (key: string) => {
+      await page.keyboard.press(key);
+      const v = await keep();
+      path.push({ key, ...v, said: await wordsNow(page) } as never);
+      return v;
+    };
+    const ink = await press("Home");
+    expect(ink.a).toBe(0);
+    await expect(disc).toHaveAttribute("aria-valuetext", "Ink");
+    expect((await press("ArrowUp")).a).toBe(0.05);
+    expect((await press("ArrowUp")).a).toBe(0.1);
+    await expect(disc).toHaveAttribute("aria-valuetext", /^[A-Z][a-z]+, 10%$/);
+    expect((await press("Shift+ArrowUp")).a).toBe(0.25);
+    expect((await press("ArrowDown")).a).toBe(0.2);
+    const turned = await press("ArrowRight");
+    expect(turned.h).toBeCloseTo((ink.h + 5) % 360, 5);
+    const back = await press("Shift+ArrowLeft");
+    expect(back.h).toBeCloseTo((ink.h - 10 + 360) % 360, 5);
+    await expect(disc).toHaveAttribute("aria-valuetext", /, 20%$/);
+    await expect(disc).toHaveAttribute("aria-valuenow", "20");
+    expect((await press("Home")).a).toBe(0);
+    await expect(disc).toHaveAttribute("aria-valuetext", "Ink");
+    // one Tab stop: the hint is said once, by the disc
+    await expect(disc).toHaveAccessibleDescription(
+      "Left and right change the colour, up and down change how much. Home for ink.",
+    );
+    expect(errors).toEqual([]);
+    measure("wp87b-keys", path);
+  });
+
+  test("Default: the button forgets the choice, the keyboard stays on the wheel", async ({
+    page,
+  }) => {
+    await page.addInitScript((key) => {
+      if (window === window.top)
+        localStorage.setItem(key, JSON.stringify({ h: 145, a: 0.6 }));
+    }, INK);
+    const errors = await boot(page);
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await expect(disc).toHaveAttribute("aria-valuetext", "Green, 60%");
+    await page.getByTestId("mnemos-mind-ink-default").click();
+    expect(await stored(page)).toBeNull();
+    await expect(disc).toHaveAttribute("aria-valuetext", "Default");
+    await expect(disc).toBeFocused();
+    await expect(page.getByTestId("mnemos-mind-ink-default")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("the colour survives a reload, a change of theme and another mind", async ({
+    page,
+  }) => {
+    // The app follows the Mac's appearance, so the theme can change while
+    // the mind is shown.
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      if (!sessionStorage.getItem("wp87b-booted")) {
+        localStorage.setItem("buzz-follow-system", "true");
+        sessionStorage.setItem("wp87b-booted", "1");
+      }
+    });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const errors = await boot(page, { second: true });
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await disc.focus();
+    await page.keyboard.press("Home");
+    for (let k = 0; k < 8; k++) await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Escape");
+    const chosen = await stored(page);
+    expect(chosen).not.toBeNull();
+    const words = async () => {
+      await page.getByTestId("mnemos-mind-ink-well").click();
+      const said = await wordsNow(page);
+      await page.keyboard.press("Escape");
+      return said;
+    };
+    const said = await words();
+    const swatch = () =>
+      page
+        .locator(".luca-mnemos-ink-well-disc")
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+    const night = await swatch();
+    // a reload
+    await page.reload();
+    await drawn(page);
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(await swatch()).toBe(night);
+    // the theme changes: the frame is made again, in the day's print
+    const first = await drawn(page);
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
+    await expect.poll(() => first.isDetached(), { timeout: 15_000 }).toBe(true);
+    await drawn(page);
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveAttribute(
+      "data-ink",
+      "",
+    );
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(await swatch()).not.toBe(night);
+    // another mind on this Mac: the colour is the device's, not the mind's
+    await page.getByTestId("mnemos-rail-mind-button").click();
+    await page.getByTestId("mnemos-mind-egret").click();
+    await expect(page.getByTestId("mnemos-rail-mind-button")).toContainText(
+      "Egret",
+    );
+    await drawn(page);
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(errors).toEqual([]);
+    measure("wp87b-survives", { chosen, said, night });
+  });
+});
+
 test("drawn in software: the one line, and the way to the Log", async ({
   baseURL,
 }) => {

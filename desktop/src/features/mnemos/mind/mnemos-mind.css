@@ -135,10 +135,10 @@
 /* The picture is printed on the card's own colour. By day it is drawn in
  * night colours and turned to ink on paper, then trimmed so nothing in the
  * print is warm: its floor lands on the card, its mass on the page's ink,
- * its lit parts on the place's blue (mindFrame.ts, `lightOf`; the trim is
- * its `DAY_TRIM`, and the two must agree). */
+ * its lit parts on the place's blue (mindFrame.ts, `lightOf`, which sets
+ * the trim as `--mind-trim`; 0.4 unless the mind's ink eases it). */
 .luca-mnemos-mind-frame[data-ink] {
-  filter: invert(1) hue-rotate(180deg) saturate(0.4);
+  filter: invert(1) hue-rotate(180deg) saturate(var(--mind-trim, 0.4));
 }
 
 /* The card's grain laid back over the picture, tiled from the window's
@@ -351,6 +351,118 @@
 
 @media (prefers-reduced-motion: reduce) {
   .luca-mnemos-mind-frame {
+    transition: none;
+  }
+}
+
+/* ── The mind's colour (WP-87b) ────────────────────────────────────────
+ * The well: a 14px disc of the colour the mind is printed in, at the
+ * pane's top right on the name's line, cased in the card's colour so it
+ * reads on any ground; its target 28px. The head keeps clear of it. Above
+ * the picked panel's top (12 under the head's line) and far from the
+ * strip, it is never under either. */
+.luca-mnemos-place:has(
+  .luca-mnemos-mind[data-shown="true"] .luca-mnemos-ink-place
+)
+.luca-place-page-head {
+  padding-inline-end: 36px;
+}
+
+.luca-mnemos-ink-place {
+  position: absolute;
+  right: calc(var(--mind-pad-right, 24px) - 7px);
+  top: calc(var(--mind-name-mid, 36px) - 14px);
+  z-index: 2;
+}
+
+.luca-mnemos-ink-well {
+  align-items: center;
+  border-radius: 999px;
+  display: flex;
+  height: 28px;
+  justify-content: center;
+  width: 28px;
+}
+
+.luca-mnemos-ink-well:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 0;
+}
+
+.luca-mnemos-ink-well-disc {
+  border-radius: 999px;
+  box-shadow:
+    0 0 0 2px hsl(var(--mn-surface)),
+    0 0 0 2.5px hsl(var(--mn-ink) / 0.16);
+  height: 14px;
+  width: 14px;
+}
+
+/* The wheel: the disc, a hairline ring in ink round it, one knob; under
+ * it one line of small type. */
+.luca-mnemos-ink-wheel {
+  display: grid;
+  gap: 10px;
+  width: 168px;
+}
+
+.luca-mnemos-ink-disc {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px hsl(var(--mn-ink) / 0.14);
+  cursor: crosshair;
+  height: 168px;
+  outline: none;
+  position: relative;
+  touch-action: none;
+  width: 168px;
+}
+
+.luca-mnemos-ink-disc-paint {
+  border-radius: 999px;
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+
+/* The knob: a 16px ring filled with the colour, cased in the card's. Let
+ * go, it settles on the shell's line spring (overshoot under 1%); held, it
+ * is exactly under the pointer. */
+.luca-mnemos-ink-knob {
+  border-radius: 999px;
+  box-shadow:
+    0 0 0 2px hsl(var(--mn-surface)),
+    0 0 0 2.5px hsl(var(--mn-ink) / 0.32),
+    0 1px 3px hsl(0 0% 0% / 0.18);
+  height: 16px;
+  left: calc(50% - 8px);
+  pointer-events: none;
+  position: absolute;
+  top: calc(50% - 8px);
+  transition: transform 600ms var(--motion-ease-line);
+  width: 16px;
+}
+
+.luca-mnemos-ink-disc[data-held] .luca-mnemos-ink-knob {
+  transition: none;
+}
+
+.luca-mnemos-ink-disc:focus-visible .luca-mnemos-ink-knob {
+  box-shadow:
+    0 0 0 2px hsl(var(--mn-surface)),
+    0 0 0 4px hsl(var(--ring));
+}
+
+.luca-mnemos-ink-caption {
+  align-items: baseline;
+  display: flex;
+  font-variant-numeric: tabular-nums;
+  gap: 12px;
+  justify-content: space-between;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .luca-mnemos-ink-knob {
     transition: none;
   }
 }

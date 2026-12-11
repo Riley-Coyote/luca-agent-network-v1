@@ -10,12 +10,18 @@ import type { NotebookMemories } from "../notebookLoad";
 import { type FeedHoldings, nothingToDraw, sameReading } from "./mindFeed";
 import { firstLine } from "./drawingShape";
 import {
-  lightOf,
+  coloursOf,
+  isDay,
+  lightFor,
   MindFrame,
   type MindInsets,
   type MindState,
+  type PlaceColours,
 } from "./mindFrame";
 import { MemoryDrawing } from "./MemoryDrawing";
+import { MindInkWell } from "./MindInkWell";
+import { type MindInk, readInk, writeInk } from "./mindInk";
+import { FOLLOW_TAU, followStep } from "./mindWheel";
 import type { MindLine } from "./mindLine";
 
 /** The line when the mind can't be drawn here (Decided 6). */
@@ -194,6 +200,12 @@ function measureSection(section: HTMLElement) {
     px(s.right - (a.right - Number.parseFloat(style.paddingRight))),
   );
   section.style.setProperty("--mind-top", px(h.bottom + 12 - s.top));
+  const name = head.querySelector(".luca-place-page-name") ?? head;
+  const n = name.getBoundingClientRect();
+  section.style.setProperty(
+    "--mind-name-mid",
+    px(n.top + n.height / 2 - s.top),
+  );
   const stage = section.querySelector(".luca-mnemos-mind-host");
   if (stage) {
     const st = stage.getBoundingClientRect();
@@ -323,6 +335,61 @@ function Mind({
   handlers.current = { openItem };
   const shownNow = React.useRef(shown);
   shownNow.current = shown;
+  // The mind's colour (WP-87b): the choice kept on this device, and the
+  // colour the picture is printed in now, following the knob through OKLab
+  // (decision 7) and handed to the living frame, never a new one (decision
+  // 10 as ruled).
+  const [ink, setInk] = React.useState<MindInk | null>(readInk);
+  // The theme read at mount, so the well's first paint by day is the day's.
+  const [day, setDay] = React.useState(() => isDay(coloursOf(document.body)));
+  const inkTarget = React.useRef<MindInk | null>(ink);
+  const inkShown = React.useRef<MindInk | null>(ink);
+  const dayNow = React.useRef(day);
+  // The place's colours for the frame now: read once when it is made, so a
+  // step of the follow recomputes only the light (`lightFor`, pure).
+  const colours = React.useRef<PlaceColours | null>(null);
+  const following = React.useRef(0);
+  const followedAt = React.useRef(0);
+  const follow = React.useRef<(now: number) => void>(() => {});
+  follow.current = (now) => {
+    following.current = 0;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const dt = Math.min(0.1, (now - followedAt.current) / 1000);
+    followedAt.current = now;
+    const step = followStep(
+      inkShown.current,
+      inkTarget.current,
+      dayNow.current,
+      dt,
+      still ? 0 : FOLLOW_TAU,
+    );
+    inkShown.current = step.ink;
+    if (colours.current)
+      frame.current?.setLight(lightFor(colours.current, step.ink));
+    if (!step.settled)
+      following.current = requestAnimationFrame((t) => follow.current(t));
+  };
+  const steer = React.useCallback((next: MindInk | null) => {
+    inkTarget.current = next;
+    if (following.current) return;
+    followedAt.current = performance.now();
+    following.current = requestAnimationFrame((t) => follow.current(t));
+  }, []);
+  const choose = React.useCallback(
+    (next: MindInk | null) => {
+      steer(next);
+      setInk(next);
+      writeInk(next);
+    },
+    [steer],
+  );
+  React.useEffect(
+    () => () => {
+      cancelAnimationFrame(following.current);
+      following.current = 0;
+    },
+    [],
+  );
   // The app's look, as the picture was last shown in it: a change while
   // it isn't shown waits until it is.
   const look = useLookKey();
@@ -339,9 +406,13 @@ function Mind({
     if (!el) return;
     setState({ kind: "drawing" });
     setHovered(null);
+    colours.current = coloursOf(el);
+    const light = lightFor(colours.current, inkShown.current);
+    dayNow.current = light.invert;
+    setDay(light.invert);
     const made = new MindFrame(el, {
       holdings: () => holdings.current,
-      light: lightOf(el),
+      light,
       ids: () => ids.current,
       onState: setState,
       onPick: (id) => {
@@ -445,6 +516,16 @@ function Mind({
       ref={section}
     >
       <div className="luca-mnemos-mind-body">
+        {shown && state.kind !== "cannot" ? (
+          <div className="luca-mnemos-ink-place">
+            <MindInkWell
+              day={day}
+              ink={ink}
+              onChoose={choose}
+              onSteer={steer}
+            />
+          </div>
+        ) : null}
         <div className="luca-mnemos-mind-stage">
           <div className="luca-mnemos-mind-host" ref={host} />
           {state.kind === "drawing" ? (
