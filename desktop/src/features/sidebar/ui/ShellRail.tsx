@@ -553,7 +553,10 @@ export function ShellRail({
     revealedFor.current = target;
     revealRow(row);
   }, []);
+  // Each render may be the one that draws the row; once its target is
+  // revealed, renders ask for no frame and search nothing (WP-88).
   React.useEffect(() => {
+    if (revealedFor.current === revealing.current.target) return;
     const frame = requestAnimationFrame(() => reveal(false));
     return () => cancelAnimationFrame(frame);
   });

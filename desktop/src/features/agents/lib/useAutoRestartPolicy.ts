@@ -12,16 +12,23 @@ import {
 import { listManagedAgents } from "@/shared/api/tauri";
 import type { ManagedAgent } from "@/shared/api/types";
 import { hasLiveManagedPresentationForResident } from "@/features/messages/managedPresentationStore";
-import { getAgentObserverSnapshot } from "../observerRelayStore";
-import { getAgentWorkingState } from "../agentWorkingSignal";
+import {
+  getAgentObserverSnapshot,
+  subscribeAgentObserverStore,
+} from "../observerRelayStore";
+import {
+  getAgentWorkingState,
+  subscribeAgentWorkingSignal,
+} from "../agentWorkingSignal";
 import {
   decideAutoRestart,
   nextEdgeState,
   type AutoRestartEdgeState,
 } from "./autoRestartPolicy";
 
-/** How often the policy re-evaluates between summary refetches. Keeps the
- * continuity clock honest without waiting for the next 5s poll. */
+/** How often the policy re-evaluates between summary refetches and store
+ * changes. Keeps the continuity clock honest without waiting for the next 5s
+ * poll. */
 const POLICY_TICK_MS = 15_000;
 
 /**
@@ -33,28 +40,22 @@ const POLICY_TICK_MS = 15_000;
  * calls the existing stop/start commands — both idempotent and serialized
  * on the backend store lock, so a cross-window double-fire is benign (and
  * further shrunk by the pre-fire summary re-fetch).
+ *
+ * It renders nothing of its own and holds no state, so evaluating never
+ * redraws anything (WP-88): it evaluates on an interval, whenever the
+ * summaries change, and whenever the working signal or the observer store
+ * changes, so a burst of work between ticks still resets the quiet clock.
  */
 export function useAutoRestartPolicy() {
   const queryClient = useQueryClient();
   const agents: ManagedAgent[] | undefined = useManagedAgentsQuery().data;
   const edgesRef = React.useRef(new Map<string, AutoRestartEdgeState>());
   const inFlightRef = React.useRef(new Set<string>());
-  const [, setTick] = React.useState(0);
 
-  // Re-evaluate on an interval so the quiescence clock advances even when
-  // summaries and observer stores are quiet.
-  React.useEffect(() => {
-    const timer = setInterval(() => setTick((t) => t + 1), POLICY_TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
-
-  // No dependency array by design: the tick pattern re-runs this effect
-  // every render so it reads live store state; all mutation is ref-local.
-  React.useEffect(() => {
+  const evaluate = React.useEffectEvent(() => {
     if (!agents) return;
     const now = Date.now();
     const edges = edgesRef.current;
-
     for (const agent of agents) {
       const isRunning = agent.status === "running";
       const edge = nextEdgeState(edges.get(agent.pubkey), {
@@ -140,4 +141,27 @@ export function useAutoRestartPolicy() {
       if (!known.has(pubkey)) edges.delete(pubkey);
     }
   });
+
+  // When the summaries change.
+  React.useEffect(() => {
+    if (agents) evaluate();
+  }, [agents]);
+
+  // On the interval, and when work or an observer connection moves.
+  React.useEffect(() => {
+    const timer = setInterval(() => evaluate(), POLICY_TICK_MS);
+    const stopWorking = subscribeAgentWorkingSignal(() => evaluate());
+    const stopObserver = subscribeAgentObserverStore(() => evaluate());
+    return () => {
+      clearInterval(timer);
+      stopWorking();
+      stopObserver();
+    };
+  }, []);
+}
+
+/** The policy loop, mounted where the shell wants it: renders nothing. */
+export function AutoRestartPolicy(): null {
+  useAutoRestartPolicy();
+  return null;
 }

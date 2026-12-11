@@ -95,14 +95,17 @@ export function useActiveChannelHeader(
   // lip, a pane's quiet name, the window a pop-out opens (WP-04b).
   const shellFrame = useShellFrameEnabled();
   const namesGroup = shellFrame && activeDmParticipants.length > 1;
-  const agentsQuery = useManagedAgentsQuery({ enabled: namesGroup });
-  const channelsQuery = useChannelsQuery({ enabled: namesGroup });
+  // Read on every render, group or not: a query whose result is never read
+  // redraws its reader on every fetch, and the agents are polled every few
+  // seconds while one runs (WP-88).
+  const agents = useManagedAgentsQuery({ enabled: namesGroup }).data;
+  const channels = useChannelsQuery({ enabled: namesGroup }).data;
   const primaryPubkey = useCanonicalLucaPubkey();
   const groupName =
     namesGroup && activeChannel
       ? resolveGroupChatMembersName(activeChannel, {
-          agents: agentsQuery.data ?? [],
-          channels: channelsQuery.data ?? [],
+          agents: agents ?? [],
+          channels: channels ?? [],
           currentPubkey,
           primaryPubkey,
           profiles: activeDmProfilesQuery.data?.profiles,

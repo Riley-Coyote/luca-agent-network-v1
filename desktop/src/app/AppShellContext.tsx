@@ -8,7 +8,8 @@ import { ShellFrameDrawn } from "@/shared/features/shellFrameDrawn";
 
 const EMPTY_SET = new Set<string>();
 
-type AppShellContextValue = {
+/** What the shell shares with every part of the app beneath it. */
+export type AppShellContextValue = {
   markAllChannelsRead: () => void;
   markChannelRead: (
     channelId: string,

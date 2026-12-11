@@ -158,15 +158,20 @@ export function useSidebarRelayConnectionCard(
     return () => window.clearTimeout(timeout);
   }, [isRelayConnectionSuccess, isWindowVisible, relayUrl]);
 
+  // Whether the window is shown matters only while the "connected again"
+  // card is up (its timer waits for the window); watched only then, so
+  // hiding the window at rest redraws nothing (WP-88).
   React.useEffect(() => {
+    if (!isRelayConnectionSuccess) return;
     const updateWindowVisible = () => setIsWindowVisible(isDocumentVisible());
+    updateWindowVisible();
 
     document.addEventListener("visibilitychange", updateWindowVisible);
 
     return () => {
       document.removeEventListener("visibilitychange", updateWindowVisible);
     };
-  }, []);
+  }, [isRelayConnectionSuccess]);
 
   React.useEffect(() => {
     return () => {

@@ -61,25 +61,92 @@ import { homeBaseSample } from "./homeBaseFixture";
 import { HomeBaseLive } from "./HomeBaseLive";
 import { homeBaseNowKey } from "./HomeBaseTop";
 
+/** Home's minute clock, one for every part that shows the time: it runs
+ *  only while the window is shown and something reads it, and only those
+ *  parts redraw when it moves, never the whole page (WP-88). */
+const clockReaders = new Set<() => void>();
+let clockNow = Date.now();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+
+function tellClockReaders() {
+  for (const reader of clockReaders) reader();
+}
+
+function syncClock() {
+  clearInterval(clockTimer);
+  clockTimer = undefined;
+  if (document.hidden || clockReaders.size === 0) return;
+  // Back on screen: the time moves only if its minute has.
+  const at = Date.now();
+  if (Math.floor(at / 60_000) !== Math.floor(clockNow / 60_000)) {
+    clockNow = at;
+    tellClockReaders();
+  }
+  clockTimer = setInterval(() => {
+    clockNow = Date.now();
+    tellClockReaders();
+  }, 60_000);
+}
+
+function subscribeClock(reader: () => void) {
+  clockReaders.add(reader);
+  if (clockReaders.size === 1) {
+    document.addEventListener("visibilitychange", syncClock);
+    syncClock();
+  }
+  return () => {
+    clockReaders.delete(reader);
+    if (clockReaders.size === 0) {
+      document.removeEventListener("visibilitychange", syncClock);
+      syncClock();
+    }
+  };
+}
+
+/** The time, as of its latest minute: while nobody reads the clock it has
+ *  stood still, so the first reader takes the time again. */
+function clockSnapshot() {
+  if (
+    clockReaders.size === 0 &&
+    Math.floor(Date.now() / 60_000) !== Math.floor(clockNow / 60_000)
+  )
+    clockNow = Date.now();
+  return clockNow;
+}
+
 function useVisibleClock() {
-  const [now, setNow] = React.useState(Date.now);
-  React.useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const sync = () => {
-      clearInterval(timer);
-      if (!document.hidden) {
-        setNow(Date.now());
-        timer = setInterval(() => setNow(Date.now()), 60_000);
-      }
-    };
-    document.addEventListener("visibilitychange", sync);
-    sync();
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", sync);
-    };
-  }, []);
-  return now;
+  return React.useSyncExternalStore(subscribeClock, clockSnapshot);
+}
+
+/** Today's date, as Home's heading shows it. */
+function HomeDate() {
+  const now = useVisibleClock();
+  return new Date(now).toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+/** The timeline, on Home's clock. */
+function HomeTimeline(
+  props: Omit<React.ComponentProps<typeof DashboardTimeline>, "now">,
+) {
+  return <DashboardTimeline {...props} now={useVisibleClock()} />;
+}
+
+/** Home base's study, on Home's clock. */
+function HomeBaseStudyOnClock(
+  props: Omit<React.ComponentProps<typeof HomeBaseStudy>, "now">,
+) {
+  return <HomeBaseStudy {...props} now={useVisibleClock()} />;
+}
+
+/** Home base, on Home's clock. */
+function HomeBaseLiveOnClock(
+  props: Omit<React.ComponentProps<typeof HomeBaseLive>, "now">,
+) {
+  return <HomeBaseLive {...props} now={useVisibleClock()} />;
 }
 
 /** Approved Home composition, driven only by real task receipts and existing asks. */
@@ -187,7 +254,6 @@ export function HomeDashboard({
   const navigate = useNavigate();
   const shellFrame = useShellFrameEnabled();
   const { isDark, setFollowSystem, setTheme, themeName } = useTheme();
-  const now = useVisibleClock();
   const openRuntime = (
     runtime: "claude_code" | "codex",
     task?: RuntimeTaskProjection,
@@ -319,16 +385,14 @@ export function HomeDashboard({
           ) : homeBase ? (
             <div className="pf-home-scroll">
               {sample ? (
-                <HomeBaseStudy
+                <HomeBaseStudyOnClock
                   fixture={sample}
-                  now={now}
                   nowKey={homeBaseNowKey(companion)}
                 />
               ) : (
-                <HomeBaseLive
+                <HomeBaseLiveOnClock
                   companion={companion}
                   connections={connections}
-                  now={now}
                   nowKey={homeBaseNowKey(companion)}
                   onAllWork={() => setTab("work")}
                   openSession={openSession}
@@ -345,11 +409,7 @@ export function HomeDashboard({
               <div className="pf-home-page-heading">
                 <div>
                   <span className="pf-home-eyebrow">
-                    {new Date(now).toLocaleDateString(undefined, {
-                      weekday: "long",
-                      month: "long",
-                      day: "numeric",
-                    })}
+                    <HomeDate />
                     <span>·</span>On this Mac
                   </span>
                   <h1>
@@ -564,7 +624,7 @@ export function HomeDashboard({
                 />
               ) : null}
               {tab === "overview" && modules.timeline ? (
-                <DashboardTimeline tasks={tasks} now={now} onOpen={openTask} />
+                <HomeTimeline tasks={tasks} onOpen={openTask} />
               ) : null}
               {tab === "overview" && modules.results ? (
                 <DashboardResults tasks={tasks} onOpen={openTask} />

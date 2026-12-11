@@ -44,62 +44,102 @@ export function createManagedPermissionRefresh(
  *  Home's Try again, and nothing else (WP-68 round 3). */
 const READ_AGAIN = "luca:managed-permissions-read-again";
 
-/** The pending permissions, read and kept current. `settle`, when given, is
- *  told where each latest read left them. */
-function usePendingPermissions(settle?: Settle): PendingManagedPermission[] {
-  const [pending, setPending] = React.useState<PendingManagedPermission[]>([]);
+/**
+ * The pending permissions, read and kept current once for the whole app
+ * (WP-88): every reader shares one list, one pair of listeners and one read
+ * per change. A read that finds the same permissions keeps the same list, so
+ * nothing redraws for it. It starts with its first subscriber and stops,
+ * forgetting everything, with its last, so a community switch (which
+ * unmounts every reader) starts it afresh.
+ */
+const NONE: PendingManagedPermission[] = [];
+let rows: PendingManagedPermission[] = NONE;
+let standing: ListStanding = "unanswered";
+const readers = new Set<() => void>();
+let session = 0;
+let listening = true;
+let snapshot: ReturnType<typeof createManagedPermissionRefresh> | undefined;
+let stopListening: (() => void) | undefined;
 
-  React.useEffect(() => {
-    let active = true;
-    let stop: (() => void) | undefined;
-    let listening = true;
-    // Mount and pending/resolved events can overlap. An older empty list
-    // must not hide a new approval (or resurrect one already answered).
-    const snapshot = createManagedPermissionRefresh(
-      listPendingManagedPermissions,
-      setPending,
-      settle,
+function tell() {
+  for (const reader of readers) reader();
+}
+
+function settleRows(next: PendingManagedPermission[]) {
+  const same =
+    next.length === rows.length &&
+    (next.length === 0 || JSON.stringify(next) === JSON.stringify(rows));
+  if (same) return;
+  rows = next;
+  tell();
+}
+
+function settleStanding(next: Exclude<ListStanding, "unanswered">) {
+  if (next === standing) return;
+  standing = next;
+  tell();
+}
+
+async function begin(mine: number) {
+  try {
+    const unlisten = await listenForManagedPermissionChanges(
+      () => void snapshot?.refresh(),
     );
+    if (mine !== session) {
+      unlisten();
+      return;
+    }
+    stopListening = unlisten;
+    await snapshot?.refresh();
+  } catch {
+    if (mine !== session) return;
+    listening = false;
+    settleRows(NONE);
+    settleStanding("failed");
+  }
+}
 
-    const begin = async () => {
-      try {
-        const unlisten = await listenForManagedPermissionChanges(
-          () => void snapshot.refresh(),
-        );
-        if (!active) {
-          unlisten();
-          return;
-        }
-        stop = unlisten;
-        await snapshot.refresh();
-      } catch {
-        listening = false;
-        if (active) {
-          setPending([]);
-          settle?.("failed");
-        }
-      }
-    };
-    void begin();
-    // Asked to read again: a reader that could not listen begins again.
-    const readAgain = () => {
-      if (listening) void snapshot.refresh();
-      else {
-        listening = true;
-        void begin();
-      }
-    };
-    window.addEventListener(READ_AGAIN, readAgain);
+// Asked to read again: a reader that could not listen begins again.
+function readAgain() {
+  if (listening) void snapshot?.refresh();
+  else {
+    listening = true;
+    void begin(session);
+  }
+}
 
-    return () => {
-      active = false;
-      snapshot.dispose();
-      stop?.();
-      window.removeEventListener(READ_AGAIN, readAgain);
-    };
-  }, [settle]);
+function start() {
+  const mine = ++session;
+  listening = true;
+  // Mount and pending/resolved events can overlap. An older empty list
+  // must not hide a new approval (or resurrect one already answered).
+  snapshot = createManagedPermissionRefresh(
+    listPendingManagedPermissions,
+    settleRows,
+    settleStanding,
+  );
+  void begin(mine);
+  window.addEventListener(READ_AGAIN, readAgain);
+}
 
-  return pending;
+function stop() {
+  session += 1;
+  snapshot?.dispose();
+  snapshot = undefined;
+  stopListening?.();
+  stopListening = undefined;
+  window.removeEventListener(READ_AGAIN, readAgain);
+  rows = NONE;
+  standing = "unanswered";
+}
+
+function subscribe(reader: () => void) {
+  readers.add(reader);
+  if (readers.size === 1) start();
+  return () => {
+    readers.delete(reader);
+    if (readers.size === 0) stop();
+  };
 }
 
 /** Home's Try again: every mounted reader of the permissions reads them
@@ -110,7 +150,7 @@ function readPermissionsAgain(): void {
 }
 
 export function useManagedPermissions(): PendingManagedPermission[] {
-  return usePendingPermissions();
+  return React.useSyncExternalStore(subscribe, () => rows);
 }
 
 /**
@@ -119,10 +159,10 @@ export function useManagedPermissions(): PendingManagedPermission[] {
  * list here, as it is for every caller; only the standing says it failed.
  */
 export function useManagedPermissionsStanding(): StandingList<PendingManagedPermission> {
-  const [standing, setStanding] = React.useState<ListStanding>("unanswered");
-  const rows = usePendingPermissions(setStanding);
+  const current = useManagedPermissions();
+  const where = React.useSyncExternalStore(subscribe, () => standing);
   return React.useMemo(
-    () => ({ retry: readPermissionsAgain, rows, standing }),
-    [rows, standing],
+    () => ({ retry: readPermissionsAgain, rows: current, standing: where }),
+    [current, where],
   );
 }

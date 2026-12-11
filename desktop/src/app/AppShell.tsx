@@ -7,7 +7,10 @@ import { AppErrorBoundary } from "@/app/AppErrorBoundary";
 import { toast } from "sonner";
 
 import { deriveShellRoute } from "@/app/AppShell.helpers";
-import { AppShellProvider } from "@/app/AppShellContext";
+import {
+  type AppShellContextValue,
+  AppShellProvider,
+} from "@/app/AppShellContext";
 import * as BuzzTheme from "@/app/BuzzThemeSurfaces";
 import { ResidentHarnessProvider } from "@/features/agents/ResidentHarnessContext";
 import { ArtifactCanvasProvider } from "@/features/artifacts/ArtifactCanvasProvider";
@@ -80,7 +83,7 @@ import {
 } from "@/features/projects/useRoomProjectCreation";
 import { requestOpenCreateAgent } from "@/features/agents/openCreateAgentEvent";
 import { useAgentsDataRefresh } from "@/features/agents/lib/useAgentsDataRefresh";
-import { useAutoRestartPolicy } from "@/features/agents/lib/useAutoRestartPolicy";
+import { AutoRestartPolicy } from "@/features/agents/lib/useAutoRestartPolicy";
 import { usePersonaSync } from "@/features/agents/lib/usePersonaSync";
 import { useExchangeSync } from "@/features/exchange/useExchangeSync";
 import { useAgentObserverIngestion } from "@/features/agents/useAgentObserverIngestion";
@@ -358,7 +361,6 @@ export function AppShell() {
   useExchangeSync(identityQuery.data?.pubkey);
   useAgentsDataRefresh();
   // Chunk F: auto-restart drifted idle agents (per-agent opt-out, default ON).
-  useAutoRestartPolicy();
   // Owner-global observer ingestion: receives + decrypts agent observer
   // frames and keeps derived active-turn liveness in sync app-wide, so no
   // individual screen/panel has to mount its own bridge for ingestion.
@@ -1100,42 +1102,74 @@ export function AppShell() {
     />
   ) : null;
 
+  // One value while nothing in it changes, so the shell redrawing does not
+  // redraw every reader of it (WP-88).
+  const openChannelManagement = React.useCallback((channelId?: string) => {
+    setManagedChannelId(typeof channelId === "string" ? channelId : null);
+    setIsChannelManagementOpen(true);
+  }, []);
+  const isThreadMuted = React.useCallback(
+    (rootId: string) => mutedRootIds.has(rootId),
+    [mutedRootIds],
+  );
+  const appShellValue = React.useMemo<AppShellContextValue>(
+    () => ({
+      markAllChannelsRead,
+      markChannelRead,
+      markChannelUnread,
+      openBrowseChannels: handleOpenBrowseChannels,
+      openCreateChannel: handleOpenCreateChannel,
+      openChannelManagement,
+      getChannelReadAt,
+      unreadChannelIds,
+      getThreadReadAt,
+      markThreadRead,
+      getMessageReadAt,
+      markMessageRead,
+      readStateVersion,
+      setContextParentResolver,
+      followThread: handleFollowThread,
+      unfollowThread: handleUnfollowThread,
+      isFollowingThread,
+      isNotifiedForThread,
+      isThreadMuted,
+      threadActivityItems,
+      threadActivityFeedItems,
+      feedItemState,
+      onOpenSettings: handleOpenSettings,
+    }),
+    [
+      markAllChannelsRead,
+      markChannelRead,
+      markChannelUnread,
+      handleOpenBrowseChannels,
+      handleOpenCreateChannel,
+      openChannelManagement,
+      getChannelReadAt,
+      unreadChannelIds,
+      getThreadReadAt,
+      markThreadRead,
+      getMessageReadAt,
+      markMessageRead,
+      readStateVersion,
+      setContextParentResolver,
+      handleFollowThread,
+      handleUnfollowThread,
+      isFollowingThread,
+      isNotifiedForThread,
+      isThreadMuted,
+      threadActivityItems,
+      threadActivityFeedItems,
+      feedItemState,
+      handleOpenSettings,
+    ],
+  );
+
   return (
     <PreventSleepProvider>
+      <AutoRestartPolicy />
       <ChannelNavigationProvider channels={channels}>
-        <AppShellProvider
-          framed={shellFrame}
-          value={{
-            markAllChannelsRead,
-            markChannelRead,
-            markChannelUnread,
-            openBrowseChannels: handleOpenBrowseChannels,
-            openCreateChannel: handleOpenCreateChannel,
-            openChannelManagement: (channelId?: string) => {
-              setManagedChannelId(
-                typeof channelId === "string" ? channelId : null,
-              );
-              setIsChannelManagementOpen(true);
-            },
-            getChannelReadAt,
-            unreadChannelIds,
-            getThreadReadAt,
-            markThreadRead,
-            getMessageReadAt,
-            markMessageRead,
-            readStateVersion,
-            setContextParentResolver,
-            followThread: handleFollowThread,
-            unfollowThread: handleUnfollowThread,
-            isFollowingThread,
-            isNotifiedForThread,
-            isThreadMuted: (rootId) => mutedRootIds.has(rootId),
-            threadActivityItems,
-            threadActivityFeedItems,
-            feedItemState,
-            onOpenSettings: handleOpenSettings,
-          }}
-        >
+        <AppShellProvider framed={shellFrame} value={appShellValue}>
           <QuickChatRoot
             onOpenConversation={(id) => {
               // One destination, including when the canonical DM is already open.

@@ -711,14 +711,22 @@ export const ChannelPane = React.memo(function ChannelPane({
   }, [activeChannel, messages]);
   // Luca's opening offer stays until the owner has said anything at all. It
   // renders inside Luca's greeting row; the pane supplies the send.
-  const lucaOffer =
-    isLucaDm && lucaPubkey && currentPubkey
-      ? latestFirstMeetingOffer(messages, currentPubkey, lucaPubkey)
-      : null;
-  const lucaPresentation =
-    isLucaDm && lucaPubkey && currentPubkey
-      ? firstMeetingPresentation(messages, currentPubkey, lucaPubkey)
-      : { triggerId: null, responseIds: new Set<string>() };
+  // Kept while the messages are, so the rows' choices stay one value while
+  // nothing in them changes (WP-88).
+  const lucaOffer = React.useMemo(
+    () =>
+      isLucaDm && lucaPubkey && currentPubkey
+        ? latestFirstMeetingOffer(messages, currentPubkey, lucaPubkey)
+        : null,
+    [currentPubkey, isLucaDm, lucaPubkey, messages],
+  );
+  const lucaPresentation = React.useMemo(
+    () =>
+      isLucaDm && lucaPubkey && currentPubkey
+        ? firstMeetingPresentation(messages, currentPubkey, lucaPubkey)
+        : { triggerId: null, responseIds: new Set<string>() },
+    [currentPubkey, isLucaDm, lucaPubkey, messages],
+  );
   // WP-STRIP1 · THE WORK HAPPENS IN THE THREAD, IN EVERY ROOM.
   //
   // The reply row itself is the indicator: the resident's mark carries the
@@ -806,6 +814,12 @@ export const ChannelPane = React.memo(function ChannelPane({
   );
   // The opener is an ordinary row, so its choices belong in it: the latest
   // first-meeting row Luca signed, until the owner has answered it.
+  // The send a choice makes, read when it is chosen: a new send function
+  // from the screen does not make the rows' choices a new value (WP-88).
+  const sendChoiceRef = React.useRef(onSendMessage);
+  React.useLayoutEffect(() => {
+    sendChoiceRef.current = onSendMessage;
+  }, [onSendMessage]);
   const lucaChoicesContext = React.useMemo(
     () => ({
       activeMessageId: lucaOffer?.messageId ?? null,
@@ -813,9 +827,9 @@ export const ChannelPane = React.memo(function ChannelPane({
       responseIds: lucaPresentation.responseIds,
       options: lucaOffer?.options ?? [],
       onChoose: (choice: string) =>
-        onSendMessage(choice, [], undefined, activeChannelId),
+        sendChoiceRef.current(choice, [], undefined, activeChannelId),
     }),
-    [activeChannelId, onSendMessage, lucaOffer, lucaPresentation],
+    [activeChannelId, lucaOffer, lucaPresentation],
   );
   // Nothing working goes to the shelf any more; the thread owns all of it.
   const stripWorkingPubkeys = React.useMemo<string[]>(() => [], []);

@@ -663,35 +663,61 @@ export function HuddleProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // One value while nothing in it changes, so the shell redrawing does not
+  // redraw every reader of the huddle (WP-88).
+  const value = React.useMemo<HuddleContextValue>(
+    () => ({
+      localAudioTrack,
+      isStarting,
+      huddleError,
+      clearHuddleError,
+      micConnected,
+      micLevel,
+      pttActive,
+      voiceInputMode,
+      setVoiceInputMode,
+      activeSpeakers,
+      audioDevices,
+      selectedDeviceId,
+      setSelectedDeviceId,
+      micGain,
+      setMicGain,
+      outputDevices,
+      selectedOutputDevice,
+      setSelectedOutputDevice,
+      activeEphemeralChannelId: ephemeralChannelId,
+      startHuddle,
+      joinHuddle,
+      leaveHuddle,
+    }),
+    [
+      localAudioTrack,
+      isStarting,
+      huddleError,
+      clearHuddleError,
+      micConnected,
+      micLevel,
+      pttActive,
+      voiceInputMode,
+      setVoiceInputMode,
+      activeSpeakers,
+      audioDevices,
+      selectedDeviceId,
+      setSelectedDeviceId,
+      micGain,
+      setMicGain,
+      outputDevices,
+      selectedOutputDevice,
+      setSelectedOutputDevice,
+      ephemeralChannelId,
+      startHuddle,
+      joinHuddle,
+      leaveHuddle,
+    ],
+  );
+
   return (
-    <HuddleContext.Provider
-      value={{
-        localAudioTrack,
-        isStarting,
-        huddleError,
-        clearHuddleError,
-        micConnected,
-        micLevel,
-        pttActive,
-        voiceInputMode,
-        setVoiceInputMode,
-        activeSpeakers,
-        audioDevices,
-        selectedDeviceId,
-        setSelectedDeviceId,
-        micGain,
-        setMicGain,
-        outputDevices,
-        selectedOutputDevice,
-        setSelectedOutputDevice,
-        activeEphemeralChannelId: ephemeralChannelId,
-        startHuddle,
-        joinHuddle,
-        leaveHuddle,
-      }}
-    >
-      {children}
-    </HuddleContext.Provider>
+    <HuddleContext.Provider value={value}>{children}</HuddleContext.Provider>
   );
 }
 
