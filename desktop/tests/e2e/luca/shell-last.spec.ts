@@ -481,7 +481,8 @@ test("1: one ask row, in Needs you and in a mind's Notebook", async ({
       same.every(
         (each) => each.title && each.row && each.type && each.answers,
       ) &&
-      inSpace.every((each) => each.summary === "general") &&
+      JSON.stringify(inSpace.map((each) => each.summary)) ===
+        JSON.stringify(["general · Outside your projects", "general"]) &&
       left === 1,
   };
   record("ask_row_shared", checks);
@@ -518,7 +519,8 @@ test("2: a mind running a task reads working, in their space and in the rail", a
     .evaluateAll((nodes) =>
       nodes.map((node) => ({
         home: node.closest<HTMLElement>("[data-home-group]")?.dataset.homeGroup,
-        state: node.querySelector(".luca-rail-working")?.textContent ?? null,
+        tag:
+          node.querySelector(".luca-rail-tag")?.textContent?.trim() ?? null,
         title: node.querySelector(".luca-rail-session-title")?.textContent,
       })),
     );
@@ -534,7 +536,7 @@ test("2: a mind running a task reads working, in their space and in the rail", a
       rows.every(
         (row) =>
           row.home === "app:claude" &&
-          row.state === "working" &&
+          row.tag === "Working" &&
           row.title === "Rail glass plates",
       ),
   };
