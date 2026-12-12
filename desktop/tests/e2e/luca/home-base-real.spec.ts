@@ -3065,10 +3065,20 @@ for (const [width, height] of [
       // Which came first follows the Mac's load, not the case (WP-68 round
       // 3): the words with the first sections, or after them.
       const together = wordsAt === sectionsAt;
+      // Whether the words were already there when the paragraph first drew:
+      // Home can read a list the app has already read (WP-88, one shared
+      // reader), and then its first paint carries them.
+      const firstPaint = seen.paragraph[0] ?? null;
+      const wordsAtFirstPaint =
+        wordsAt !== null && firstPaint !== null && wordsAt <= firstPaint.at;
       record[label] = {
         came: together ? "together" : "words after",
         changes,
-        firstPaint: seen.paragraph[0] ?? null,
+        firstPaint,
+        firstPaintSentence: wordsAtFirstPaint
+          ? (seen.sentences[0]?.text ?? "")
+          : "",
+        wordsAtFirstPaint,
         moved,
         paragraph,
         sectionsAt,
@@ -3077,16 +3087,26 @@ for (const [width, height] of [
       // No blank line, before the words or after: the paragraph is as tall
       // as what it says.
       expect(paragraph?.blankLines, `${label}: no blank line`).toBe(0);
-      expect(
-        seen.paragraph[0]?.height,
-        `${label}: the greeting alone is one line`,
-      ).toBe(paragraph?.line);
-      // Its height changed once at most, by one line, in the render the
-      // words came in.
-      expect(changes.length, label).toBeLessThanOrEqual(1);
-      for (const change of changes) {
-        expect(change.at, `${label}: with its words`).toBe(wordsAt);
-        expect(change.to - change.from, label).toBe(paragraph?.line);
+      if (wordsAtFirstPaint) {
+        // The words came with its first paint: it is as tall as its words
+        // from the start, and its height never changes.
+        expect(
+          firstPaint?.height,
+          `${label}: first paint is the paragraph's full height`,
+        ).toBe(paragraph?.height);
+        expect(changes.length, `${label}: never changes`).toBe(0);
+      } else {
+        expect(
+          firstPaint?.height,
+          `${label}: the greeting alone is one line`,
+        ).toBe(paragraph?.line);
+        // Its height changed once at most, by one line, in the render the
+        // words came in.
+        expect(changes.length, label).toBeLessThanOrEqual(1);
+        for (const change of changes) {
+          expect(change.at, `${label}: with its words`).toBe(wordsAt);
+          expect(change.to - change.from, label).toBe(paragraph?.line);
+        }
       }
       if (together) {
         // The words came with the first sections: nothing moved.

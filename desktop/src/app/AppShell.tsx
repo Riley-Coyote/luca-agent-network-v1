@@ -161,13 +161,13 @@ type SettingsScreenModule =
 let loadedSettingsScreen: SettingsScreenModule["SettingsScreen"] | null = null;
 let settingsScreenLoad: Promise<SettingsScreenModule> | null = null;
 
-/** Load Settings' code once; every caller shares the one request. A failed
- *  load is forgotten, so the next visit tries again. */
 const NO_HOME_FEED_COUNTS: HomeFeedCounts = {
   homeBadgeCount: 0,
   homeBadgeCountExcludingHighPriority: 0,
 };
 
+/** Load Settings' code once; every caller shares the one request. A failed
+ *  load is forgotten, so the next visit tries again. */
 function loadSettingsScreen(): Promise<SettingsScreenModule> {
   settingsScreenLoad ??= import("@/features/settings/ui/SettingsScreen").then(
     (module) => {

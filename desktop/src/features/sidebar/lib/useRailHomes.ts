@@ -133,8 +133,6 @@ export function useRailChats({
   };
 }
 
-/** The rail's homes (railHomes.ts) from its agents and chats, and when each
- *  chat nothing has been said in yet was made. */
 /** Each detail's creation time, in order. Only the times are kept, and an
  *  unchanged list stays the same array, so a detail read or going stale
  *  redraws nothing (WP-88). */
@@ -144,6 +142,8 @@ function createdAtOf(
   return results.map((result) => result.data?.createdAt ?? null);
 }
 
+/** The rail's homes (railHomes.ts) from its agents and chats, and when each
+ *  chat nothing has been said in yet was made. */
 export function useRailHomes({
   agents,
   items,
