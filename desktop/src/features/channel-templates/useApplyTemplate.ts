@@ -5,16 +5,19 @@ import {
   type CreateChannelManagedAgentInput,
 } from "@/features/agents/channelAgents";
 import {
-  useAvailableAcpRuntimes,
-  usePersonasQuery,
-  useTeamsQuery,
+  acpRuntimesQueryKey,
+  personasQueryKey,
+  teamsQueryKey,
 } from "@/features/agents/hooks";
 import { resolvePersonaRuntime } from "@/features/agents/lib/resolvePersonaRuntime";
 import { resolveTeamPersonas } from "@/features/agents/lib/teamPersonas";
 import { useLastRuntime } from "@/features/agents/lib/useLastRuntime";
-import { useChannelTemplatesQuery } from "@/features/channel-templates/hooks";
-import { setCanvas } from "@/shared/api/tauri";
-import type { ChannelTemplate } from "@/shared/api/types";
+import { channelTemplatesQueryKey } from "@/features/channel-templates/hooks";
+import { discoverAcpRuntimes, setCanvas } from "@/shared/api/tauri";
+import { listChannelTemplates } from "@/shared/api/tauriChannelTemplates";
+import { listPersonas } from "@/shared/api/tauriPersonas";
+import { listTeams } from "@/shared/api/tauriTeams";
+import type { AcpRuntime, ChannelTemplate } from "@/shared/api/types";
 
 /**
  * TemplateBackend omits `config` — supply an empty object for provider backends.
@@ -26,13 +29,30 @@ function toManagedBackend(
   return { type: "provider", id: backend.id, config: {} };
 }
 
+/**
+ * Applies a channel template's canvas and agents to a new channel. It reads
+ * the templates, personas, teams and runtimes when a template is applied
+ * (from the cache while it is fresh), and subscribes to none of them, so the
+ * shell that holds it never redraws for their reads and stale marks (WP-88).
+ */
 export function useApplyTemplate() {
   const queryClient = useQueryClient();
-  const channelTemplatesQuery = useChannelTemplatesQuery();
-  const acpRuntimesQuery = useAvailableAcpRuntimes();
-  const personasQuery = usePersonasQuery();
-  const teamsQuery = useTeamsQuery();
   const { lastRuntimeId } = useLastRuntime();
+
+  // A list that cannot be read applies nothing, as a list not yet read
+  // always did.
+  const templateById = async (templateId: string) => {
+    try {
+      const templates = await queryClient.fetchQuery({
+        queryKey: channelTemplatesQueryKey,
+        queryFn: listChannelTemplates,
+        staleTime: 30_000,
+      });
+      return templates.find((t) => t.id === templateId);
+    } catch {
+      return undefined;
+    }
+  };
 
   async function applyCanvas(
     templateId: string | undefined,
@@ -40,9 +60,7 @@ export function useApplyTemplate() {
     channelName: string,
   ) {
     if (!templateId) return;
-    const template = channelTemplatesQuery.data?.find(
-      (t) => t.id === templateId,
-    );
+    const template = await templateById(templateId);
     if (!template?.canvasTemplate) return;
     const content = template.canvasTemplate
       .replace(/\{channel\.name\}/g, channelName)
@@ -59,17 +77,34 @@ export function useApplyTemplate() {
     channelId: string,
   ) {
     if (!templateId) return;
-    const template = channelTemplatesQuery.data?.find(
-      (t) => t.id === templateId,
-    );
+    const template = await templateById(templateId);
     if (!template) return;
     const { personas: templatePersonas, teams: templateTeams } =
       template.agents;
     if (templatePersonas.length === 0 && templateTeams.length === 0) return;
 
-    const allPersonas = personasQuery.data ?? [];
-    const allTeams = teamsQuery.data ?? [];
-    const runtimes = acpRuntimesQuery.data ?? [];
+    const read = await Promise.all([
+      queryClient.fetchQuery({
+        queryKey: personasQueryKey,
+        queryFn: listPersonas,
+        staleTime: 30_000,
+      }),
+      queryClient.fetchQuery({
+        queryKey: teamsQueryKey,
+        queryFn: listTeams,
+        staleTime: 30_000,
+      }),
+      queryClient.fetchQuery({
+        queryKey: acpRuntimesQueryKey,
+        queryFn: discoverAcpRuntimes,
+        staleTime: 60_000,
+      }),
+    ]).catch(() => null);
+    if (!read) return;
+    const [allPersonas, allTeams, discovered] = read;
+    const runtimes = discovered.filter(
+      (p): p is AcpRuntime => p.availability === "available",
+    );
     if (runtimes.length === 0) return; // No runtimes — skip silently
 
     // Resolve default provider: user's last-used preference, or first available

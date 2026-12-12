@@ -1,5 +1,10 @@
 import * as React from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { relayClient } from "@/shared/api/relayClient";
 import { isRateLimited } from "@/shared/api/relayRateLimitGate";
@@ -162,29 +167,36 @@ export function usePresenceSubscription() {
   }, [queryClient]);
 }
 
+/** Sends one's presence and, once sent, shows it in every presence list
+ *  that holds this person. */
+async function sendPresence(
+  queryClient: QueryClient,
+  normalizedPubkey: string,
+  status: PresenceStatus,
+) {
+  await relayClient.sendPresence(status);
+  if (normalizedPubkey.length > 0)
+    queryClient.setQueriesData<PresenceLookup>(
+      {
+        queryKey: ["presence"],
+        predicate: (query) =>
+          presenceQueryWantsPubkey(query.queryKey, normalizedPubkey),
+      },
+      (old) => mergePresenceUpdate(old, normalizedPubkey, status),
+    );
+  return {
+    status,
+    ttlSeconds: status === "offline" ? 0 : PRESENCE_TTL_SECONDS,
+  };
+}
+
 export function useSetPresenceMutation(pubkey?: string) {
   const queryClient = useQueryClient();
   const normalizedPubkey = pubkey?.trim().toLowerCase() ?? "";
 
   return useMutation({
-    mutationFn: async (status: PresenceStatus) => {
-      await relayClient.sendPresence(status);
-      return {
-        status,
-        ttlSeconds: status === "offline" ? 0 : PRESENCE_TTL_SECONDS,
-      };
-    },
-    onSuccess: ({ status }) => {
-      if (normalizedPubkey.length === 0) return;
-      queryClient.setQueriesData<PresenceLookup>(
-        {
-          queryKey: ["presence"],
-          predicate: (query) =>
-            presenceQueryWantsPubkey(query.queryKey, normalizedPubkey),
-        },
-        (old) => mergePresenceUpdate(old, normalizedPubkey, status),
-      );
-    },
+    mutationFn: (status: PresenceStatus) =>
+      sendPresence(queryClient, normalizedPubkey, status),
   });
 }
 
@@ -350,8 +362,12 @@ export function usePresenceSession(pubkey?: string) {
     [presencePreference, setPresenceMutation],
   );
 
+  // The automatic sends (the heartbeat, a change of the automatic status)
+  // go out without a mutation's pending state: the person did not ask for
+  // them, and whatever holds this session would redraw for each (WP-88).
+  const queryClient = useQueryClient();
   const syncPresence = React.useEffectEvent((status: PresenceStatus) => {
-    void setPresenceMutation.mutateAsync(status).catch(() => {
+    void sendPresence(queryClient, normalizedPubkey, status).catch(() => {
       return;
     });
   });

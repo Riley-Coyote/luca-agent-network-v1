@@ -135,6 +135,15 @@ export function useRailChats({
 
 /** The rail's homes (railHomes.ts) from its agents and chats, and when each
  *  chat nothing has been said in yet was made. */
+/** Each detail's creation time, in order. Only the times are kept, and an
+ *  unchanged list stays the same array, so a detail read or going stale
+ *  redraws nothing (WP-88). */
+function createdAtOf(
+  results: ReadonlyArray<{ data?: { createdAt?: string | null } }>,
+): Array<string | null> {
+  return results.map((result) => result.data?.createdAt ?? null);
+}
+
 export function useRailHomes({
   agents,
   items,
@@ -195,19 +204,15 @@ export function useRailHomes({
       queryFn: () => getChannelDetails(id),
       staleTime: 30_000,
     })),
+    combine: createdAtOf,
   });
-  const madeAtKey = madeAt
-    .map((query, index) => `${quietIds[index]}=${query.data?.createdAt ?? ""}`)
-    .join("|");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: madeAtKey is the content of madeAt, which is a new array every render.
   const createdAtById = React.useMemo<CreatedAtById>(() => {
     const byId = new Map<string, string>();
-    madeAt.forEach((query, index) => {
-      const at = query.data?.createdAt;
+    madeAt.forEach((at, index) => {
       if (at) byId.set(quietIds[index], at);
     });
     return byId;
-  }, [madeAtKey]);
+  }, [madeAt, quietIds]);
   const homes = React.useMemo(
     () =>
       buildRailHomes({

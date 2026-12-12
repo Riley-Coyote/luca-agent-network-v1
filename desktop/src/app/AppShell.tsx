@@ -38,7 +38,6 @@ import { resolveHomeBaseEnabled } from "@/shared/features/homeBase";
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { preloadPrimaryNavigationSurfaces } from "@/app/navigation/preloadPrimarySurfaces";
 import { useBackForwardControls } from "@/app/navigation/useBackForwardControls";
-import { useLiveHomeFeedActions } from "@/app/useLiveHomeFeedActions";
 import { useChannelBrowserDialog } from "@/app/useChannelBrowserDialog";
 import { useMarkAsReadShortcuts } from "@/app/useMarkAsReadShortcuts";
 import { useSettingsShortcuts } from "@/app/useSettingsShortcuts";
@@ -72,10 +71,7 @@ import { msgContextKey } from "@/features/channels/readState/readStateFormat";
 import { useMembershipNotifications } from "@/features/channels/useMembershipNotifications";
 import { useFeedItemState } from "@/features/home/useFeedItemState";
 import { useThreadFollows } from "@/features/messages/lib/useThreadFollows";
-import {
-  useHomeFeedNotifications,
-  useHomeFeedNotificationState,
-} from "@/features/notifications/hooks";
+import { useNotificationSettings } from "@/features/notifications/hooks";
 import { PreventSleepProvider } from "@/features/agents/usePreventSleep";
 import {
   type ProjectCreationEnvironment,
@@ -84,6 +80,8 @@ import {
 import { requestOpenCreateAgent } from "@/features/agents/openCreateAgentEvent";
 import { useAgentsDataRefresh } from "@/features/agents/lib/useAgentsDataRefresh";
 import { AutoRestartPolicy } from "@/features/agents/lib/useAutoRestartPolicy";
+import { type HomeFeedCounts, HomeFeedWatch } from "@/app/HomeFeedWatch";
+import { useRelayOrigin } from "@/shared/lib/useRelayOrigin";
 import { usePersonaSync } from "@/features/agents/lib/usePersonaSync";
 import { useExchangeSync } from "@/features/exchange/useExchangeSync";
 import { useAgentObserverIngestion } from "@/features/agents/useAgentObserverIngestion";
@@ -165,6 +163,11 @@ let settingsScreenLoad: Promise<SettingsScreenModule> | null = null;
 
 /** Load Settings' code once; every caller shares the one request. A failed
  *  load is forgotten, so the next visit tries again. */
+const NO_HOME_FEED_COUNTS: HomeFeedCounts = {
+  homeBadgeCount: 0,
+  homeBadgeCountExcludingHighPriority: 0,
+};
+
 function loadSettingsScreen(): Promise<SettingsScreenModule> {
   settingsScreenLoad ??= import("@/features/settings/ui/SettingsScreen").then(
     (module) => {
@@ -395,8 +398,27 @@ export function AppShell() {
     deferredPubkey ? [deferredPubkey] : [],
   );
   const setUserStatusMutation = useSetUserStatusMutation(deferredPubkey);
-  const { feedProfilesQuery, homeFeedQuery, notificationSettings } =
-    useHomeFeedNotifications(identityQuery.data?.pubkey);
+  const notificationSettings = useNotificationSettings(
+    identityQuery.data?.pubkey,
+  );
+  // Many parts rewrite media addresses from mediaUrl's cache as they draw,
+  // without watching it; they used to catch up on the shell's next redraw.
+  // The shell now redraws when the media routing resolves or changes (a few
+  // times a session), so those parts still draw with it (WP-88).
+  useRelayOrigin();
+  // The home feed is read by a leaf that renders nothing (HomeFeedWatch);
+  // the shell holds only its two counts, and only redraws when one changes.
+  const [homeFeedCounts, setHomeFeedCounts] =
+    React.useState<HomeFeedCounts>(NO_HOME_FEED_COUNTS);
+  const takeHomeFeedCounts = React.useCallback((next: HomeFeedCounts) => {
+    setHomeFeedCounts((current) =>
+      current.homeBadgeCount === next.homeBadgeCount &&
+      current.homeBadgeCountExcludingHighPriority ===
+        next.homeBadgeCountExcludingHighPriority
+        ? current
+        : next,
+    );
+  }, []);
   const feedItemState = useFeedItemState(identityQuery.data?.pubkey);
   const channelsQuery = useChannelsQuery();
   const channels = channelsQuery.data ?? [];
@@ -477,13 +499,11 @@ export function AppShell() {
     notificationSettings.settings,
     channels,
   );
+  // A live mention reads the home feed again: the leaf that holds it
+  // (HomeFeedWatch) is mounted for as long as the shell is.
   const refetchHomeFeedFromLiveSignal = React.useEffectEvent(() => {
-    void homeFeedQuery.refetch();
+    void queryClient.refetchQueries({ queryKey: ["home-feed"], exact: true });
   });
-  useLiveHomeFeedActions(
-    identityQuery.data?.pubkey,
-    refetchHomeFeedFromLiveSignal,
-  );
   const { refetch: refetchChannels } = channelsQuery;
   const channelsErrorMessage =
     channelsQuery.error instanceof Error
@@ -625,25 +645,10 @@ export function AppShell() {
     channels,
   );
 
-  // Badge count consumes the shared NIP-RS read-state from useUnreadChannels.
+  // Badge count consumes the shared NIP-RS read-state from useUnreadChannels
+  // (worked out in HomeFeedWatch, below).
   const { homeBadgeCount, homeBadgeCountExcludingHighPriority } =
-    useHomeFeedNotificationState(
-      homeFeedQuery.data,
-      identityQuery.data?.pubkey,
-      notificationSettings.settings,
-      notificationSettings.setDesktopEnabled,
-      (selectedView === "home" || selectedView === "inbox") && !settingsOpen,
-      getChannelReadAt,
-      readStateVersion,
-      highPriorityUnreadChannelIds,
-      feedProfilesQuery.data?.profiles,
-      mutedChannelIds,
-      feedItemState.unreadSet,
-      threadActivityFeedItems,
-      getThreadReadAt,
-      getMessageReadAt,
-      channels,
-    );
+    homeFeedCounts;
 
   const dueReminderBadge = useDueReminderBadgeCount(
     identityQuery.data?.pubkey,
@@ -1168,6 +1173,24 @@ export function AppShell() {
   return (
     <PreventSleepProvider>
       <AutoRestartPolicy />
+      <HomeFeedWatch
+        channels={channels}
+        extraInboxItems={threadActivityFeedItems}
+        getChannelReadAt={getChannelReadAt}
+        getMessageReadAt={getMessageReadAt}
+        getThreadReadAt={getThreadReadAt}
+        highPriorityChannelIds={highPriorityUnreadChannelIds}
+        isHomeActive={
+          (selectedView === "home" || selectedView === "inbox") && !settingsOpen
+        }
+        localUnreadFeedIds={feedItemState.unreadSet}
+        mutedChannelIds={mutedChannelIds}
+        onCounts={takeHomeFeedCounts}
+        pubkey={identityQuery.data?.pubkey}
+        readStateVersion={readStateVersion}
+        setDesktopEnabled={notificationSettings.setDesktopEnabled}
+        settings={notificationSettings.settings}
+      />
       <ChannelNavigationProvider channels={channels}>
         <AppShellProvider framed={shellFrame} value={appShellValue}>
           <QuickChatRoot

@@ -129,8 +129,8 @@ export function CreateChannelDialog({
       async ({ persona }) => {
         const runtime = resolvePersonaRuntime(
           persona.runtime,
-          runtimesQuery.data,
-          runtimesQuery.data[0] ?? null,
+          runtimesQuery.data ?? [],
+          runtimesQuery.data?.[0] ?? null,
           false,
         ).runtime;
         if (!runtime) {
@@ -295,7 +295,7 @@ export function CreateChannelDialog({
                 />
               ) : null}
               {selectedPersonas.length > 0 &&
-              runtimesQuery.data.length === 0 &&
+              (runtimesQuery.data ?? []).length === 0 &&
               !runtimesQuery.isLoading ? (
                 <div className="flex gap-3 rounded-lg border border-warning/30 bg-warning-bg px-4 py-3">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />

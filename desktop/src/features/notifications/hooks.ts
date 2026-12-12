@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { useHomeFeedQuery } from "@/features/home/hooks";
+import { feedWithoutReadTime, useHomeFeedQuery } from "@/features/home/hooks";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import type { UserProfileLookup } from "@/features/profile/lib/identity";
 import type { Channel, FeedItem, HomeFeedResponse } from "@/shared/api/types";
@@ -484,9 +484,10 @@ export function useHomeFeedNotificationState(
   ]);
 }
 
-export function useHomeFeedNotifications(pubkey: string | undefined) {
-  const notificationSettings = useNotificationSettings(pubkey);
-  const homeFeedQuery = useHomeFeedQuery();
+/** The home feed and the profiles of the people in it, for the leaf that
+ *  works out its notices and counts (HomeFeedWatch). */
+export function useHomeFeedNotifications() {
+  const homeFeedQuery = useHomeFeedQuery({ select: feedWithoutReadTime });
   const refetchHomeFeedForE2e = React.useEffectEvent(() => {
     void homeFeedQuery.refetch();
   });
@@ -532,6 +533,5 @@ export function useHomeFeedNotifications(pubkey: string | undefined) {
   return {
     feedProfilesQuery,
     homeFeedQuery,
-    notificationSettings,
   };
 }

@@ -1,4 +1,3 @@
-import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -68,6 +67,7 @@ import {
 } from "@/shared/api/tauriTeams";
 import type {
   AcpRuntime,
+  AcpRuntimeCatalogEntry,
   AgentPersona,
   AgentTeam,
   Channel,
@@ -191,16 +191,27 @@ export function useAcpRuntimesQuery(options?: { enabled?: boolean }) {
   });
 }
 
-export function useAvailableAcpRuntimes(options?: { enabled?: boolean }) {
-  const query = useAcpRuntimesQuery(options);
-  const available = React.useMemo(
-    () =>
-      (query.data ?? []).filter(
-        (p): p is AcpRuntime => p.availability === "available",
-      ),
-    [query.data],
+function onlyAvailableRuntimes(
+  runtimes: AcpRuntimeCatalogEntry[],
+): AcpRuntime[] {
+  return runtimes.filter(
+    (p): p is AcpRuntime => p.availability === "available",
   );
-  return { ...query, data: available };
+}
+
+/**
+ * The runtimes that can run an agent now. The result is the query's own, so
+ * a caller redraws only for the fields it reads; spreading it read them all,
+ * and every reader redrew each time the list went stale (WP-88).
+ */
+export function useAvailableAcpRuntimes(options?: { enabled?: boolean }) {
+  return useQuery({
+    enabled: options?.enabled ?? true,
+    queryKey: acpRuntimesQueryKey,
+    queryFn: discoverAcpRuntimes,
+    staleTime: 60_000,
+    select: onlyAvailableRuntimes,
+  });
 }
 
 export function useAcpAuthMethodsQuery(

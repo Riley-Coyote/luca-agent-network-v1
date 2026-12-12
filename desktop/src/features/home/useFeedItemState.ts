@@ -82,7 +82,12 @@ export function useFeedItemState(pubkey: string | undefined) {
     setUnreadIds((prev) => prev.filter((v) => v !== id));
   }, []);
 
-  return { doneSet, markDone, markUnread, undoDone, undoUnread, unreadSet };
+  // One object for as long as its parts hold, so the shell's context that
+  // carries it does not change on every render of the shell (WP-88).
+  return React.useMemo(
+    () => ({ doneSet, markDone, markUnread, undoDone, undoUnread, unreadSet }),
+    [doneSet, markDone, markUnread, undoDone, undoUnread, unreadSet],
+  );
 }
 
 export type FeedItemState = ReturnType<typeof useFeedItemState>;

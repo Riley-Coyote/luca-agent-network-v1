@@ -1,9 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { getHomeFeed, getOwnerNativeInbox } from "@/shared/api/tauri";
+import type { HomeFeedResponse } from "@/shared/api/types";
 import { useRelayConnection } from "@/shared/api/useRelayConnection";
 
-export function useHomeFeedQuery() {
+/**
+ * The feed with the moment it was read set aside. Each read stamps a new
+ * time, so a reader that never shows it would redraw every 30 s for a feed
+ * that did not change; through this it keeps the same data (WP-88).
+ */
+export function feedWithoutReadTime(
+  response: HomeFeedResponse,
+): HomeFeedResponse {
+  return response.meta.generatedAt === 0
+    ? response
+    : { ...response, meta: { ...response.meta, generatedAt: 0 } };
+}
+
+export function useHomeFeedQuery(options?: {
+  select?: (response: HomeFeedResponse) => HomeFeedResponse;
+}) {
   const connectionState = useRelayConnection();
   const connected = connectionState === "connected";
 
@@ -20,6 +36,7 @@ export function useHomeFeedQuery() {
     // The relay can't serve the request anyway, and the spurious failures
     // consume quota that the recovery path needs.
     refetchInterval: connected ? 30_000 : false,
+    select: options?.select,
   });
 }
 
