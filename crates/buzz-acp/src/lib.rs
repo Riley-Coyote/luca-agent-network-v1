@@ -4592,7 +4592,9 @@ async fn run_isolated_native_continuity_task(
         if let luca_protocol::ResidentPrivateCognitionRequestV1::RuntimeTaskDelivery { request } =
             request.as_ref()
         {
-            match request.quoted_result() {
+            let now_unix_ms =
+                u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(u64::MAX);
+            match request.fixed_draft(now_unix_ms) {
                 Ok(Some(draft)) => {
                     if !matches!(
                         control_rx.try_recv(),
@@ -7536,6 +7538,76 @@ mod error_outcome_emission_tests {
             })
             .await
             .expect("inert setup process started")
+        }
+
+        /// A sent message's fixed words (here a 500-character reply, quoted
+        /// whole) post with no model; a 501-character reply starts the
+        /// private model process, seen here by the fixture leaving a mark.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_sent_messages_fixed_words_never_start_a_model_and_a_long_reply_does() {
+            for (reply, fixed) in [("q".repeat(500), true), ("q".repeat(501), false)] {
+                let conversation = Uuid::new_v4();
+                let mut pool = AgentPool::from_slots(vec![Some(warm_agent(conversation).await)]);
+                let agent = pool
+                    .try_reserve_idle_worker_for_isolated_cognition()
+                    .unwrap();
+                let binding = CodexContinuityWorkerBinding::from(&agent);
+                let request =
+                    crate::pool::runtime_task_delivery_tests::sent_message_request(&reply, false);
+                let turn = request.delivery_id.as_str().to_owned();
+                let source = PromptSource::Continuity(Box::new(
+                    luca_protocol::ResidentPrivateCognitionRequestV1::RuntimeTaskDelivery {
+                        request,
+                    },
+                ));
+                let mark = FixturePidFile(
+                    std::env::temp_dir().join(format!("sent-message-model-{}.mark", Uuid::new_v4())),
+                );
+                let spawn = CodexContinuitySpawnSpec {
+                    command: "/bin/bash".into(),
+                    args: vec![
+                        "-c".into(),
+                        "printf started > \"$1\"; exit 1".into(),
+                        "sent-message-fixture".into(),
+                        mark.0.to_string_lossy().into_owned(),
+                    ],
+                    extra_env: Vec::new(),
+                    has_generated_codex_config: false,
+                    observer: None,
+                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                };
+                let (_control_tx, control_rx) = tokio::sync::oneshot::channel();
+                let (outcome, output) = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    run_isolated_native_continuity_task(
+                        binding,
+                        source,
+                        inert_prompt_context(),
+                        control_rx,
+                        turn,
+                        spawn,
+                        true,
+                    ),
+                )
+                .await
+                .unwrap();
+                if fixed {
+                    assert!(matches!(outcome, PromptOutcome::Ok(acp::StopReason::EndTurn)));
+                    assert_eq!(
+                        output,
+                        Some(format!(
+                            "**Claude Code finished in \u{201c}Made\u{2060}\\-\u{2060}up session\u{201d}:**\n\n{reply}"
+                        ))
+                    );
+                    assert!(!mark.0.exists(), "no model process for fixed words");
+                } else {
+                    assert!(output.is_none());
+                    assert!(mark.0.exists(), "a long reply goes to the one model call");
+                }
+                let mut agent = agent;
+                agent.acp.shutdown().await;
+            }
         }
 
         #[cfg(unix)]

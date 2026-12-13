@@ -665,6 +665,7 @@ pub(super) async fn start_existing(
     input: StartRuntimeTaskInputV1,
     retry_of_task_id: Option<String>,
     permit: Option<admission::Permit>,
+    confirmed_send: bool,
 ) -> Result<RuntimeTaskProjectionV1, String> {
     let dispatch_owner = owner(&app)?;
     if retry_of_task_id.is_some() || input.permission_mode != "normal" {
@@ -901,6 +902,14 @@ pub(super) async fn start_existing(
                 .projections
                 .insert(projection.task_id.clone(), projection.clone());
         }
+    }
+    // The owner's yes on this very send is its one ending note's authority,
+    // stored before the message leaves. No authority means no note, nothing more.
+    if confirmed_send
+        && prepared_message.is_some()
+        && super::ending::authorize(&app, &projection).is_err()
+    {
+        luca_log!(info, "luca-runtime-tasks: this send has no ending note");
     }
     if let Some((command, encoded, timeout)) = prepared_message {
         emit_projection_in_scope(&app, &projection);

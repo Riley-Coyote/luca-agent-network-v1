@@ -321,13 +321,14 @@ fn a_reply_is_looked_for_only_at_a_kept_finished_ending() {
         .unwrap()
         .with_timezone(&Utc);
     assert_eq!(
-        look_for_reply(&sent("awaiting_native", Some("working")), now),
+        look_for_reply_in(&sent("awaiting_native", Some("working")), now, || None),
         ReplyLookV1::NotFinished
     );
     assert_eq!(
-        look_for_reply(
+        look_for_reply_in(
             &task("continue_session", "succeeded", serde_json::json!({})),
-            now
+            now,
+            || None
         ),
         ReplyLookV1::NotFinished
     );
@@ -335,11 +336,17 @@ fn a_reply_is_looked_for_only_at_a_kept_finished_ending() {
     let mut finished = sent("awaiting_native", Some("finished"));
     finished.origin_relay_ref =
         Some(luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32))).unwrap());
-    assert_eq!(look_for_reply(&finished, now), ReplyLookV1::NotKept);
+    assert_eq!(
+        look_for_reply_in(&finished, now, || None),
+        ReplyLookV1::NotKept
+    );
     // A task with no community recorded: its state, never a reply.
     let mut unscoped = finished.clone();
     unscoped.origin_relay_ref = None;
-    assert_eq!(look_for_reply(&unscoped, now), ReplyLookV1::Unreadable);
+    assert_eq!(
+        look_for_reply_in(&unscoped, now, || None),
+        ReplyLookV1::Unreadable
+    );
 }
 
 #[test]
@@ -352,8 +359,11 @@ fn a_turn_another_prompt_joined_gives_its_state_and_no_reply() {
         Some(luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32))).unwrap());
     // Another prompt joined the turn: no reply, whatever else is kept.
     joined.native_reply_joined = true;
-    assert_eq!(look_for_reply(&joined, now), ReplyLookV1::Joined);
-    let answer = task_session_answer(&joined, look_for_reply(&joined, now));
+    assert_eq!(
+        look_for_reply_in(&joined, now, || None),
+        ReplyLookV1::Joined
+    );
+    let answer = task_session_answer(&joined, look_for_reply_in(&joined, now, || None));
     assert_eq!(answer["state"], "finished");
     assert!(answer.get("reply_untrusted").is_none());
     assert_eq!(

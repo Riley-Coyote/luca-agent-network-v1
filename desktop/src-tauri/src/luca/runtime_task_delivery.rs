@@ -40,6 +40,10 @@ pub(crate) enum RuntimeTaskDeliveryOperationV1 {
     /// A private companion result under separate reviewed relay-return consent.
     /// No delegated task projection or owner Run action is fabricated for it.
     InitiativeReturn,
+    /// The one note saying how a message the owner confirmed into one of
+    /// their sessions ended. Stored only when that confirmation starts the
+    /// send; its "result" is the ending itself, never the reply.
+    SentMessageEnding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,6 +430,64 @@ impl RuntimeTaskDeliveryStore {
             .get(key)
             .map(receipt)
             .ok_or(RuntimeTaskDeliveryError::Persistence)
+    }
+
+    /// Bind a sent message's ending (the digest of its task, state and
+    /// time; never the reply) to its own authority. Only that operation's
+    /// rows accept it, and a second, different ending is denied: one note
+    /// per send, ever.
+    pub(crate) fn bind_sent_message_ending(
+        &mut self,
+        task_id: &OpaqueId,
+        ending_sha256: Sha256Ref,
+        updated_at: CanonicalTimestamp,
+    ) -> Result<RuntimeTaskDeliveryReceiptV1, RuntimeTaskDeliveryError> {
+        if self.operation_for_task(task_id)
+            != Some(RuntimeTaskDeliveryOperationV1::SentMessageEnding)
+        {
+            return Err(RuntimeTaskDeliveryError::Denied);
+        }
+        self.bind_succeeded_result(task_id, ending_sha256, updated_at)
+    }
+
+    /// End a sent message's note window that the person's own work kept
+    /// busy to its deadline. Busy is waiting, not failing: like an unstarted
+    /// release, and the attempt it was charged is given back. This
+    /// operation only; owned tasks keep their attempts as they are.
+    pub(crate) fn release_busy_synthesis(
+        &mut self,
+        expected: &RuntimeTaskSynthesisClaimV1,
+        updated_at: CanonicalTimestamp,
+    ) -> Result<(), RuntimeTaskDeliveryError> {
+        if self.operation_for_task(&expected.task_id)
+            != Some(RuntimeTaskDeliveryOperationV1::SentMessageEnding)
+        {
+            return Err(RuntimeTaskDeliveryError::Denied);
+        }
+        if !self.has_synthesis_claim(expected) {
+            return Err(RuntimeTaskDeliveryError::Denied);
+        }
+        let key = expected.task_id.as_str();
+        let before = self
+            .rows
+            .get(key)
+            .ok_or(RuntimeTaskDeliveryError::Unavailable)?
+            .clone();
+        let row = self
+            .rows
+            .get_mut(key)
+            .ok_or(RuntimeTaskDeliveryError::Unavailable)?;
+        row.state = RuntimeTaskDeliveryStateV1::Retryable;
+        row.synthesis_session_epoch = None;
+        row.synthesis_lease_deadline_unix_ms = None;
+        row.synthesis_attempts = row.synthesis_attempts.saturating_sub(1);
+        row.updated_at = updated_at;
+        if let Err(error) = self.persist() {
+            self.rows
+                .insert(expected.task_id.as_str().to_owned(), before);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Close a Run authority when the provider never produced a Succeeded

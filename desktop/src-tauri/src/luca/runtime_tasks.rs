@@ -29,6 +29,7 @@ mod admission;
 mod dashboard;
 mod delegation;
 mod delivery;
+mod ending;
 mod execution;
 mod host_events;
 mod host_io;
@@ -481,14 +482,17 @@ pub async fn start_runtime_task(
     app: AppHandle,
     input: StartRuntimeTaskInputV1,
 ) -> Result<RuntimeTaskProjectionV1, String> {
-    start_runtime_task_internal(app, input, None, None).await
+    start_runtime_task_internal(app, input, None, None, false).await
 }
 
+/// `confirmed_send` is true only on the confirmation card's path: the owner's
+/// yes on that very send, which is also its one ending note's authority.
 async fn start_runtime_task_internal(
     app: AppHandle,
     input: StartRuntimeTaskInputV1,
     retry_of_task_id: Option<String>,
     permit: Option<admission::Permit>,
+    confirmed_send: bool,
 ) -> Result<RuntimeTaskProjectionV1, String> {
     load_receipts(&app)?;
     let retry_input = input.clone();
@@ -526,7 +530,8 @@ async fn start_runtime_task_internal(
     )?;
     let permission_mode = permission_mode_for_access(requested_permission_mode, effective_access)?;
     if input.operation != RuntimeTaskOperationV1::NewTask {
-        return delegation::start_existing(app, input, retry_of_task_id, permit).await;
+        return delegation::start_existing(app, input, retry_of_task_id, permit, confirmed_send)
+            .await;
     }
     if input.source_id.is_some() || input.session_id.is_some() {
         return Err("A new task cannot silently adopt an existing session target.".into());
@@ -795,7 +800,7 @@ pub async fn retry_runtime_task(
             "This task can no longer be retried without reviewing its request.".to_owned()
         })?
     };
-    start_runtime_task_internal(app, input, Some(task_id), None).await
+    start_runtime_task_internal(app, input, Some(task_id), None, false).await
 }
 
 pub async fn cancel_runtime_task(
@@ -941,10 +946,15 @@ pub(crate) fn refresh_runtime_task_delivery(app: &AppHandle, task_id: &str) {
     let Ok(_refresh) = REFRESH.get_or_init(|| Mutex::new(())).lock() else {
         return;
     };
-    let projection = memory()
-        .lock()
-        .ok()
-        .and_then(|state| state.projections.get(task_id).cloned());
+    // Only Polyphonic's own tasks carry a return state. A sent message's
+    // ending note changes nothing on its row, not even its time.
+    let projection = memory().lock().ok().and_then(|state| {
+        state
+            .projections
+            .get(task_id)
+            .filter(|task| task.control_owner == RuntimeTaskControlOwnerV1::Polyphonic)
+            .cloned()
+    });
     if let Some(mut projection) = projection {
         if delivery::ensure_current_scope(app, &projection).is_ok() {
             delivery::decorate(app, &mut projection);
@@ -1594,6 +1604,8 @@ pub(crate) fn propose_runtime_task<C: FnMut() -> bool>(
         },
         None,
         permit,
+        // The card's own yes; a reused private answer never sends a message.
+        !reused,
     ))?;
     if task.control_owner == RuntimeTaskControlOwnerV1::NativeApp {
         let app_name = runtime_label(&task.runtime_family);
@@ -2400,6 +2412,14 @@ fn record_native_update(
     match changed {
         Some(next) => {
             emit_projection_in_scope(app, &next);
+            // An ending, or a follow let go: its one note is settled now.
+            if next
+                .native_progress
+                .is_some_and(|progress| progress.step.is_final())
+                || next.native_watch.is_none()
+            {
+                ending::ended(app, &next);
+            }
             Ok(true)
         }
         None => Ok(false),

@@ -25,7 +25,7 @@ const ADMISSION_RETRY_MS: u64 = 500;
 
 /// Only a correlated pre-admission Busy reply permits polling. Every other
 /// result exits immediately to the existing publication/ambiguous lease path.
-fn await_admission<T>(
+pub(super) fn await_admission<T>(
     mut preflight: impl FnMut() -> Result<Option<u64>, String>,
     mut dispatch: impl FnMut() -> Result<T, managed_cognition::ManagedCognitionError>,
     mut pause: impl FnMut(Duration),
@@ -73,7 +73,7 @@ fn admission_remaining(
     Ok((remaining > 0 && guard.has_synthesis_claim(claim)).then_some(remaining))
 }
 
-fn admission_scope_is_current(
+pub(super) fn admission_scope_is_current(
     app: &AppHandle,
     claim: &RuntimeTaskSynthesisClaimV1,
 ) -> Result<bool, String> {
@@ -609,6 +609,7 @@ fn run(app: AppHandle, id: String, manual: bool) -> Result<(), String> {
                 .map_err(|_| "Task return deadline is invalid.".to_owned())?,
             max_draft_bytes: SafeU53::new(16 * 1024)
                 .map_err(|_| "Task summary bound is invalid.".to_owned())?,
+            sent_message_ending: None,
         };
         request
             .validate()
@@ -707,7 +708,7 @@ fn preflight_retryable(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn claimable(receipt: &RuntimeTaskDeliveryReceiptV1, manual: bool, now_ms: u64) -> bool {
+pub(super) fn claimable(receipt: &RuntimeTaskDeliveryReceiptV1, manual: bool, now_ms: u64) -> bool {
     (manual || receipt.synthesis_attempts < MAX_AUTOMATIC_ATTEMPTS)
         && (matches!(
             receipt.state,
@@ -788,13 +789,17 @@ fn recover_rows(
 }
 
 fn recover_row(app: &AppHandle, row: RuntimeTaskDeliveryReceiptV1) -> Result<bool, String> {
-    if store(app)?
+    let operation = store(app)?
         .lock()
         .map_err(|_| "Task return state is unavailable.")?
-        .operation_for_task(&row.task_id)
-        == Some(RuntimeTaskDeliveryOperationV1::InitiativeReturn)
-    {
-        return Ok(false);
+        .operation_for_task(&row.task_id);
+    match operation {
+        Some(RuntimeTaskDeliveryOperationV1::InitiativeReturn) => return Ok(false),
+        // A sent message's ending note has its own runner.
+        Some(RuntimeTaskDeliveryOperationV1::SentMessageEnding) => {
+            return super::ending::recover_row(app, row)
+        }
+        _ => {}
     }
     if row.state == RuntimeTaskDeliveryStateV1::AwaitingResult {
         // The durable pending-return index is the lookup authority, not the

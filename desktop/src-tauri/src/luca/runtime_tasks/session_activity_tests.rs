@@ -3784,3 +3784,145 @@ fn looking_back_says_running_whenever_it_cannot_tell() {
     let quiet_len = std::fs::metadata(&quiet_file).unwrap().len();
     assert!(!claude_running_at(&quiet_file, quiet_len, &expected()));
 }
+
+/// WP-84: a sent message's ending note reads the check with the check's own
+/// reader, so its request carries the tool's answer byte for byte (same
+/// fixture, same state), the send's summary, the notice and the ending time,
+/// and nothing of a conversation, memory or persona.
+#[test]
+fn an_ending_note_carries_exactly_what_the_check_answers() {
+    let marker = "PRIVATE-REPLY-MARKER: the made-up check passed. **Bold** and λ.";
+    let (_profile, root, path) = profile_file(&format!("{SESSION}.jsonl"));
+    let at_send = claude_session(&path, marker);
+    let track = follow_claude(&path, at_send);
+    let Track::Claude(_, claude) = &track else {
+        unreachable!()
+    };
+    let step = claude_step(claude, ClaudeOpenV1::NotOpen, 1).unwrap();
+    let mut task = sent_task("awaiting_native", SENT, None);
+    task.native_progress = Some(step);
+    task.native_watch = None;
+    task.native_reply = track.reply_span(path.to_str().unwrap());
+    task.origin_relay_ref =
+        Some(luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32))).unwrap());
+    task.target_label = Some("Made-up session".into());
+    let now = at("2026-12-04T10:05:00Z");
+    let tool: serde_json::Value = serde_json::from_str(
+        &serde_json::to_string(&super::super::session_check::answer_with(
+            &task,
+            now,
+            || Some(root.clone()),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tool["state"], "finished");
+    assert_eq!(tool["reply_untrusted"]["text"], marker);
+    let ending = super::super::ending::ending_from_answer(
+        &super::super::session_check::answer_with(&task, now, || Some(root.clone())),
+    )
+    .unwrap();
+    let claim = crate::luca::runtime_task_delivery::RuntimeTaskSynthesisClaimV1 {
+        delivery_id: luca_protocol::OpaqueId::parse(format!("task-result:{}", "ab".repeat(32)))
+            .unwrap(),
+        task_id: luca_protocol::OpaqueId::parse("made-up-task").unwrap(),
+        owner_pubkey: luca_protocol::Hex64::parse("11".repeat(32)).unwrap(),
+        resident_pubkey: luca_protocol::Hex64::parse("22".repeat(32)).unwrap(),
+        conversation_id: luca_protocol::OpaqueId::parse("made-up").unwrap(),
+        origin_relay_ref: luca_protocol::Sha256Ref::parse(format!("sha256:{}", "33".repeat(32)))
+            .unwrap(),
+        origin_community_id: luca_protocol::OpaqueId::parse(format!(
+            "community:{}",
+            "33".repeat(32)
+        ))
+        .unwrap(),
+        input_sha256: luca_protocol::Sha256Ref::parse(format!("sha256:{}", "44".repeat(32)))
+            .unwrap(),
+        result_sha256: luca_protocol::Sha256Ref::parse(format!("sha256:{}", "55".repeat(32)))
+            .unwrap(),
+        binding_ref: luca_protocol::Sha256Ref::parse(format!("sha256:{}", "66".repeat(32)))
+            .unwrap(),
+        session_epoch: 7,
+        synthesis_attempt: 1,
+        lease_deadline_unix_ms: 9_000,
+    };
+    let request =
+        super::super::ending::request_for(&claim, &task, ending, 4_000_000_000_000).unwrap();
+    let carried = request.sent_message_ending.as_ref().unwrap();
+    let reply = carried.reply_untrusted.as_ref().unwrap();
+    assert_eq!(
+        reply.text.as_bytes(),
+        tool["reply_untrusted"]["text"].as_str().unwrap().as_bytes()
+    );
+    assert_eq!(
+        serde_json::json!(reply.truncated),
+        tool["reply_untrusted"]["truncated"]
+    );
+    assert_eq!(
+        serde_json::json!(reply.size_bytes),
+        tool["reply_untrusted"]["size_bytes"]
+    );
+    assert_eq!(serde_json::json!(carried.state), tool["state"]);
+    assert_eq!(
+        serde_json::json!(carried.session_label),
+        tool["session_label"]
+    );
+    assert_eq!(serde_json::json!(carried.ended_at_unix_ms), tool["at"]);
+    assert_eq!(serde_json::json!(carried.notice), tool["notice"]);
+    assert_eq!(request.summary, task.summary);
+    assert!(request.result_excerpt.is_empty());
+    // The whole request: the lane's own fields and the check's answer, no more.
+    let wire = serde_json::to_value(&request).unwrap();
+    let mut keys = wire
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "binding_ref",
+            "conversation_id",
+            "deadline_unix_ms",
+            "delivery_id",
+            "max_draft_bytes",
+            "owner_pubkey",
+            "protocol",
+            "resident_pubkey",
+            "result_excerpt",
+            "result_is_excerpt",
+            "result_sha256",
+            "result_total_bytes",
+            "runtime_family",
+            "sent_message_ending",
+            "summary",
+            "task_id",
+        ]
+    );
+    let mut ending_keys = wire["sent_message_ending"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    ending_keys.sort();
+    assert_eq!(
+        ending_keys,
+        [
+            "ended_at_unix_ms",
+            "notice",
+            "reply_untrusted",
+            "session_label",
+            "state"
+        ]
+    );
+    // A short complete reply is quoted, title as plain text.
+    assert_eq!(
+        request.fixed_draft(step.at as u64 + 60_000).unwrap(),
+        Some(format!(
+            "**Claude Code finished in \u{201c}Made\u{2060}\\-\u{2060}up session\u{201d}:**\n\n{marker}"
+        ))
+    );
+}

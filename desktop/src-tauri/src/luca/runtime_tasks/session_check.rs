@@ -180,8 +180,13 @@ pub(super) fn task_session_answer(
     answer
 }
 
-/// What a finished send's reply look finds, reading the file only then.
-fn look_for_reply(task: &RuntimeTaskProjectionV1, now: chrono::DateTime<Utc>) -> ReplyLookV1 {
+/// What a finished send's reply look finds, reading the file under `root`
+/// only then: at a kept, finished ending.
+fn look_for_reply_in(
+    task: &RuntimeTaskProjectionV1,
+    now: chrono::DateTime<Utc>,
+    root: impl FnOnce() -> Option<PathBuf>,
+) -> ReplyLookV1 {
     let finished = task.operation == RuntimeTaskOperationV1::SendMessage
         && task
             .native_progress
@@ -199,10 +204,35 @@ fn look_for_reply(task: &RuntimeTaskProjectionV1, now: chrono::DateTime<Utc>) ->
     let (Some(span), Some(progress)) = (kept_reply(task, now), task.native_progress) else {
         return ReplyLookV1::NotKept;
     };
-    native_sources::current_profile_root(&task.runtime_family)
-        .ok()
+    root()
         .and_then(|root| read_reply(&root, span, &task.runtime_family, progress.at))
         .map_or(ReplyLookV1::Unreadable, ReplyLookV1::Read)
+}
+
+/// The check's answer for `task` at `now`, its reply read under `root`: the
+/// one reader `check_runtime_task_session` and a sent message's ending note
+/// share (`answer_now`).
+pub(super) fn answer_with(
+    task: &RuntimeTaskProjectionV1,
+    now: chrono::DateTime<Utc>,
+    root: impl FnOnce() -> Option<PathBuf>,
+) -> serde_json::Value {
+    task_session_answer(task, look_for_reply_in(task, now, root))
+}
+
+/// Exactly what `check_runtime_task_session` answers for `task` at `now`.
+/// A place whose day is up leaves the record the first time it is refused.
+pub(super) fn answer_now(
+    app: &AppHandle,
+    task: &RuntimeTaskProjectionV1,
+    now: chrono::DateTime<Utc>,
+) -> serde_json::Value {
+    if session_activity::reply_is_over(task, now) {
+        let _ = forget_native_reply(app, &task.task_id, now);
+    }
+    answer_with(task, now, || {
+        native_sources::current_profile_root(&task.runtime_family).ok()
+    })
 }
 
 /// The task, only when this resident proposed it in this conversation. A task
@@ -249,13 +279,7 @@ pub(crate) fn check_runtime_task_session_for_resident(
         conversation_id,
     )?;
     delivery::ensure_current_scope(app, &task).map_err(|_| NOT_YOURS.to_owned())?;
-    let now = Utc::now();
-    // A place whose day is up leaves the record the first time it is refused.
-    if session_activity::reply_is_over(&task, now) {
-        let _ = forget_native_reply(app, &task.task_id, now);
-    }
-    let reply = look_for_reply(&task, now);
-    serde_json::to_string(&task_session_answer(&task, reply))
+    serde_json::to_string(&answer_now(app, &task, Utc::now()))
         .map_err(|_| "Runtime task check could not be encoded.".into())
 }
 
