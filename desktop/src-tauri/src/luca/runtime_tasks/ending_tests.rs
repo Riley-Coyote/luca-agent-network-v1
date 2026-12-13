@@ -722,10 +722,11 @@ fn a_crash_mid_claim_refunds_the_attempt() {
     let task = send(Some("finished"));
     let (_directory, mut store) = authorized(&task);
     settle(&mut store, &task, stamp(2));
-    for round in 0..5_u64 {
-        let started = 1_000_000 + round * 1_000_000;
+    // The first two quits are given back; after that an expired lease
+    // counts like a model attempt.
+    for (round, attempts) in [0_u8, 0, 1, 2].into_iter().enumerate() {
+        let started = 1_000_000 + round as u64 * 1_000_000;
         claim(&mut store, started);
-        assert_eq!(receipt_of(&store).synthesis_attempts, 1);
         store
             .recover_expired_synthesis(
                 &OpaqueId::parse(TASK).unwrap(),
@@ -733,7 +734,7 @@ fn a_crash_mid_claim_refunds_the_attempt() {
                 stamp(3),
             )
             .unwrap();
-        assert_eq!(receipt_of(&store).synthesis_attempts, 0);
+        assert_eq!(receipt_of(&store).synthesis_attempts, attempts, "{round}");
         assert_eq!(state_of(&store), RuntimeTaskDeliveryStateV1::Retryable);
     }
     // Only this operation: an owned task's expired claim still counts.
@@ -1059,4 +1060,101 @@ fn a_note_that_never_ends_closes_after_a_week_and_frees_its_place() {
     );
     assert_eq!(state_of(&alone), RuntimeTaskDeliveryStateV1::Cancelled);
     assert!(alone.pending_for_recovery(&hex("11"), 16).is_empty());
+}
+
+#[test]
+fn four_quits_during_the_model_call_reach_the_fixed_words_once() {
+    let task = send(Some("finished"));
+    let (directory, mut store) = authorized(&task);
+    settle(&mut store, &task, stamp(2));
+    let id = OpaqueId::parse(TASK).unwrap();
+    let mut model_requests = 0;
+    for quit in 0..4_u64 {
+        let ending = ending_to_post(long_ending(), receipt_of(&store).synthesis_attempts);
+        assert!(ending.needs_writing(), "quit {quit} asks the model");
+        let started = 1_000_000 + quit * 1_000_000;
+        let claimed = claim(&mut store, started);
+        let request = request_for(&claimed, &task, ending, started + WINDOW_MS).unwrap();
+        assert_eq!(request.fixed_draft(started).unwrap(), None);
+        model_requests += 1;
+        // The app quits during the model call and is opened again.
+        drop(store);
+        store = store_in(&directory);
+        store
+            .recover_expired_synthesis(&id, started + LEASE_MS + 1, stamp(3))
+            .unwrap();
+    }
+    assert_eq!(receipt_of(&store).synthesis_attempts, 2);
+    // The next window posts the fixed finished words, with no model, once.
+    let ending = ending_to_post(long_ending(), receipt_of(&store).synthesis_attempts);
+    assert!(!ending.needs_writing());
+    let claimed = claim(&mut store, 9_000_000);
+    let request = request_for(&claimed, &task, ending, 9_000_000 + WINDOW_MS).unwrap();
+    assert_eq!(
+        request
+            .fixed_draft(1_765_497_600_000 + 60_000)
+            .unwrap()
+            .as_deref(),
+        Some("Claude Code finished in \u{201c}Made\u{2060}\\-\u{2060}up session\u{201d}.")
+    );
+    publish(&mut store, &claimed);
+    assert_eq!(state_of(&store), RuntimeTaskDeliveryStateV1::Published);
+    assert_eq!(model_requests, 4);
+    assert!(!note_claimable(&receipt_of(&store), u64::MAX));
+    assert_eq!(settle(&mut store, &task, stamp(8)), Settled::Nothing);
+    assert!(store.pending_for_recovery(&hex("11"), 16).is_empty());
+}
+
+#[test]
+fn a_note_resumes_soon_after_the_persons_work_ends() {
+    // Simulated clock, in ms since the ending; more than 10 minutes in, so
+    // each window asks every 30 seconds.
+    let start = 600_000 + 1;
+    let run = |work_ends: u64| -> u64 {
+        let clock = std::cell::Cell::new(start);
+        loop {
+            let window_end = clock.get() + WINDOW_MS;
+            let outcome = delivery::await_admission_paced(
+                || Ok(Some(window_end.saturating_sub(clock.get()))),
+                || {
+                    if clock.get() > work_ends {
+                        Ok(())
+                    } else {
+                        Err(managed_cognition::ManagedCognitionError::Busy)
+                    }
+                },
+                |pause| clock.set(clock.get() + pause.as_millis() as u64),
+                || busy_pause(i64::try_from(clock.get()).unwrap()),
+            );
+            match outcome {
+                Ok(Some(Ok(()))) => return clock.get() - work_ends,
+                Ok(None) => clock.set(clock.get() + after_busy_window().as_millis() as u64),
+                _ => panic!("unexpected admission outcome"),
+            }
+        }
+    };
+    // Every busy reply across two windows, the work ending right after it,
+    // including the last reply before a window's end.
+    let replies = {
+        let clock = std::cell::Cell::new(start);
+        let mut replies = Vec::new();
+        for _ in 0..2 {
+            let window_end = clock.get() + WINDOW_MS;
+            let _ = delivery::await_admission_paced(
+                || Ok(Some(window_end.saturating_sub(clock.get()))),
+                || {
+                    replies.push(clock.get());
+                    Err::<(), _>(managed_cognition::ManagedCognitionError::Busy)
+                },
+                |pause| clock.set(clock.get() + pause.as_millis() as u64),
+                || busy_pause(i64::try_from(clock.get()).unwrap()),
+            );
+            clock.set(clock.get() + after_busy_window().as_millis() as u64);
+        }
+        replies
+    };
+    assert!(replies.len() > 10);
+    let worst = replies.iter().map(|reply| run(reply + 1)).max().unwrap();
+    assert!(worst <= 35_000, "{worst}");
+    assert_eq!(after_busy_window(), BUSY_PAUSE);
 }

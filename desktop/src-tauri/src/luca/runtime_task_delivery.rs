@@ -34,6 +34,9 @@ const SENT_MESSAGE_NOTE_GIVE_UP_MS: u64 = 24 * 60 * 60 * 1000;
 /// A sent message's note row that never got an ending is closed this long
 /// after its send.
 const SENT_MESSAGE_NOTE_BACKSTOP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// A sent message's note: quits or crashes given back before an expired
+/// lease counts like a model attempt.
+const MAX_LEASE_REFUNDS: u8 = 2;
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
 static GLOBAL_STORE: OnceLock<Arc<Mutex<RuntimeTaskDeliveryStore>>> = OnceLock::new();
@@ -245,6 +248,9 @@ struct RuntimeTaskDeliveryRowV1 {
     /// (Unix ms), so the row closes when the note gives up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at_unix_ms: Option<u64>,
+    /// A sent message's note only: expired leases given back so far.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    lease_refunds: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -261,6 +267,10 @@ pub(crate) struct RuntimeTaskDeliveryStore {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 /// Bound the opened stream as well as its metadata. Concurrent growth must not
@@ -358,6 +368,7 @@ impl RuntimeTaskDeliveryStore {
             published_event_id: None,
             outbox_finalized: false,
             ended_at_unix_ms: None,
+            lease_refunds: 0,
         };
         let key = row.approval.task_id.as_str().to_owned();
         self.rows.insert(key.clone(), row);
@@ -983,9 +994,14 @@ impl RuntimeTaskDeliveryStore {
         row.synthesis_session_epoch = None;
         row.synthesis_lease_deadline_unix_ms = None;
         // A sent message's note: a lease that ran out unanswered was an app
-        // shutdown or crash, never a model attempt, so it is not counted.
-        if row.approval.operation == RuntimeTaskDeliveryOperationV1::SentMessageEnding {
+        // shutdown or crash, not counted the first two times. After that it
+        // counts like a model attempt, so a note whose model call keeps
+        // being cut short still reaches its fixed words.
+        if row.approval.operation == RuntimeTaskDeliveryOperationV1::SentMessageEnding
+            && row.lease_refunds < MAX_LEASE_REFUNDS
+        {
             row.synthesis_attempts = row.synthesis_attempts.saturating_sub(1);
+            row.lease_refunds += 1;
         }
         row.updated_at = updated_at;
         if let Err(error) = self.persist() {
@@ -1977,10 +1993,13 @@ fn validate_approval(
 
 fn validate_row(row: &RuntimeTaskDeliveryRowV1) -> Result<(), RuntimeTaskDeliveryError> {
     validate_approval(&row.approval)?;
-    if row.ended_at_unix_ms.is_some()
+    if (row.ended_at_unix_ms.is_some() || row.lease_refunds > 0)
         && (row.approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding
             || row.result_sha256.is_none())
     {
+        return Err(RuntimeTaskDeliveryError::Invalid);
+    }
+    if row.lease_refunds > MAX_LEASE_REFUNDS {
         return Err(RuntimeTaskDeliveryError::Invalid);
     }
     if sha256_ref(&row.approval)? != row.approval_sha256 {

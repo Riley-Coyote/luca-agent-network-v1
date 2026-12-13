@@ -173,6 +173,13 @@ pub(super) fn busy_pause(waited_ms: i64) -> Duration {
     }
 }
 
+/// The wait before the next window once a window ends busy. Short: the
+/// pace inside each window already limits the load, so the note resumes
+/// soon after the person's work ends.
+pub(super) fn after_busy_window() -> Duration {
+    BUSY_PAUSE
+}
+
 /// A claim another run left mid-write (the app quit or crashed during it):
 /// how long to wait before looking again, until its lease runs out.
 pub(super) fn lease_wait(receipt: &RuntimeTaskDeliveryReceiptV1, now_ms: u64) -> Option<Duration> {
@@ -699,7 +706,7 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
                 .lock()
                 .map_err(|_| "Note state is unavailable.".to_owned())?
                 .release_busy_synthesis(&claim, now()?);
-            Ok(WindowEnd::Again(waited().max(BUSY_PAUSE)))
+            Ok(WindowEnd::Again(after_busy_window()))
         }
         // A model attempt that ran and was refused counts; once two have,
         // the fixed words are posted instead.
