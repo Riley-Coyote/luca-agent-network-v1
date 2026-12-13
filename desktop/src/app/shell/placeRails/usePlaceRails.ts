@@ -271,10 +271,12 @@ function useMnemosRail(): PlaceRail {
               rows: MNEMOS_ROOMS.filter((each) => !("foot" in each)).map(
                 (each) => {
                   const n = counts?.[each.id as keyof typeof counts];
+                  // A room with nothing in it prints no number, as one
+                  // whose count isn't known yet (WP-87a, Decided 7).
                   return {
                     id: each.id,
                     title: each.label,
-                    note: n === undefined ? undefined : n.toLocaleString(),
+                    note: n ? n.toLocaleString() : undefined,
                   };
                 },
               ),

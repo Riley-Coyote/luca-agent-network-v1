@@ -414,6 +414,131 @@ const frameFacts = (frame: Frame) =>
     };
   });
 
+/** The head's sentence for The mind at rest (WP-87a, Decided 3), from the
+ *  place's own reach (the rail's Memories number) and the page's line. */
+async function restSentence(page: Page, counts: string) {
+  const label =
+    (await page
+      .locator('[data-shell-rail] button[title="Memories"]')
+      .first()
+      .getAttribute("aria-label")) ?? "";
+  const reach = Number(label.replace(/[^\d]/g, ""));
+  const [first, ...rest] = counts.split(" · ");
+  const awake = first.match(/^([\d,]+) memor/)?.[1] ?? "";
+  const words = `${reach.toLocaleString("en-US")} ${reach === 1 ? "memory" : "memories"}`;
+  const lead =
+    Number(awake.replace(/,/g, "")) === reach
+      ? words
+      : `${words}, ${awake} awake`;
+  return [lead, ...rest].join(" · ");
+}
+
+/** How the picture sits in the pane (WP-87a, Decided 1 and 2). */
+const fills = (page: Page) =>
+  page.evaluate(() => {
+    const r = (sel: string) =>
+      (document.querySelector(sel) as Element).getBoundingClientRect();
+    const pane = document.querySelector(
+      "[data-testid='mnemos-place']",
+    ) as HTMLElement;
+    const p = pane.getBoundingClientRect();
+    const s = r(".luca-mnemos-mind-stage");
+    const h = r(".luca-place-page-head");
+    const head = document.querySelector(".luca-place-page-head") as Element;
+    return {
+      stageVsPane: [
+        s.left - p.left,
+        s.top - p.top,
+        p.right - s.right,
+        p.bottom - s.bottom,
+      ].map((n) => Math.round(n)),
+      paneScrolls:
+        pane.scrollHeight > pane.clientHeight + 1 &&
+        getComputedStyle(pane).overflowY !== "hidden",
+      headPointer: getComputedStyle(head).pointerEvents,
+      // The head paints over the picture, which runs on under it.
+      headOver: h.top >= s.top && Number(getComputedStyle(head).zIndex) > 0,
+    };
+  });
+
+/** The regions' names the page shows, as boxes only (never their words). */
+async function regionNames(page: Page, frame: Frame) {
+  await expect
+    .poll(
+      () =>
+        frame.evaluate(() => document.querySelectorAll(".region.on").length),
+      { timeout: 10_000 },
+    )
+    .toBeGreaterThan(0);
+  const boxes = await frame.evaluate(() =>
+    [...document.querySelectorAll(".region.on")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return [r.left, r.top, r.right, r.bottom];
+    }),
+  );
+  const f = await page.getByTestId("mnemos-mind-frame").boundingBox();
+  const h = await page.locator(".luca-place-page-head").boundingBox();
+  if (!f || !h) throw new Error("no boxes");
+  const clearOfHead = boxes.every(
+    ([l, t, r, b]) =>
+      l + f.x >= h.x + h.width ||
+      r + f.x <= h.x ||
+      t + f.y >= h.y + h.height ||
+      b + f.y <= h.y,
+  );
+  return { count: boxes.length, clearOfHead };
+}
+
+/** The recall strip, where it sits in the pane (WP-87a, Decided 5). */
+async function stripOf(page: Page, frame: Frame) {
+  const inner = await frame.evaluate(() => {
+    const r = (id: string) =>
+      (document.getElementById(id) as Element).getBoundingClientRect();
+    const s = r("recall");
+    const label = r("r-label");
+    const cap = r("r-cap");
+    const axis = document.querySelector("#r-axis span") as Element;
+    return {
+      left: s.left,
+      right: s.right,
+      bottom: s.bottom,
+      width: s.width,
+      track: r("r-track").width,
+      capRightOfLabel: cap.left > label.right,
+      sameRow: Math.abs(cap.top - label.top) < 2,
+      axisPx: getComputedStyle(axis).fontSize,
+      labelPx: getComputedStyle(document.getElementById("r-label") as Element)
+        .fontSize,
+    };
+  });
+  const app = await page.evaluate(() => {
+    const r = (sel: string) =>
+      document.querySelector(sel)?.getBoundingClientRect();
+    const axis = document.querySelector(
+      "[data-testid='mnemos-place'] .luca-place-page-axis",
+    ) as HTMLElement;
+    const a = axis.getBoundingClientRect();
+    return {
+      frame: r("[data-testid='mnemos-mind-frame']"),
+      head: r(".luca-place-page-head"),
+      pane: r("[data-testid='mnemos-place']"),
+      chat: r("[data-testid='quickchat-launcher']"),
+      axisRight:
+        a.right - Number.parseFloat(getComputedStyle(axis).paddingRight),
+    };
+  });
+  if (!app.frame || !app.head || !app.pane) throw new Error("no boxes");
+  const left = inner.left + app.frame.left;
+  const right = inner.right + app.frame.left;
+  return {
+    ...inner,
+    leftFromHead: Math.round(left - app.head.left),
+    rightFromAxis: Math.round(app.axisRight - right),
+    fromBottom: Math.round(app.pane.bottom - (inner.bottom + app.frame.top)),
+    clearOfChat: app.chat ? Math.round(app.chat.left - right) : 999,
+  };
+}
+
 /** Presses the cell of one memory, where the engine draws it. */
 async function press(page: Page, frame: Frame, id: string) {
   const at = await cellAt(page, frame, id);
@@ -498,19 +623,39 @@ test.describe("The mind, on the Mac's graphics card", () => {
       const frame = await drawn(page);
       await page.waitForTimeout(2500);
       const facts = await frameFacts(frame);
-      // One quiet line, the engine's own count, and no second title.
+      // WP-87a, Decided 3: one sentence, in the head's own line: the
+      // place's reach, the page's awake count where it differs, the rest of
+      // the page's own count line, and who remembers with it. No separate
+      // count line, and no second title.
       const line = page.getByTestId("mnemos-mind-count");
-      await expect(line).toHaveText(facts.counts);
       expect(facts.counts).toMatch(/memories awake/);
+      const rest = await restSentence(page, facts.counts);
+      await expect(line).toHaveText(rest);
+      await expect(page.getByTestId("place-page-state")).toHaveText(
+        `${rest} · Luca remembers with this`,
+      );
+      await expect(
+        page.getByTestId("mnemos-mind").locator(".luca-mnemos-mind-line"),
+      ).toHaveCount(0);
       await expect(
         page.getByTestId("mnemos-mind").getByRole("heading"),
       ).toHaveCount(0);
       await expect(page.getByTestId("mnemos-mind-drawing")).toHaveCount(0);
-      // Only the picture: nothing of the page's own shows but the way back
-      // to its middle, which shows only once you've moved.
-      expect(facts.shown.filter((s) => !s.startsWith("ui recenter"))).toEqual(
-        [],
-      );
+      // Only the picture and its regions' names (WP-87a, Decided 4):
+      // nothing else of the page's own shows but the way back to its
+      // middle, which shows only once you've moved.
+      expect(
+        facts.shown.filter(
+          (s) => !s.startsWith("ui recenter") && !/^(nm|ct): /.test(s),
+        ),
+      ).toEqual([]);
+      // WP-87a, Decided 1 and 2: the picture fills the pane, and the head
+      // is drawn over it, the pointer passing through.
+      const fill = await fills(page);
+      expect(fill.stageVsPane).toEqual([0, 0, 0, 0]);
+      expect(fill.paneScrolls).toBe(false);
+      expect(fill.headPointer).toBe("none");
+      expect(fill.headOver).toBe(true);
       // Its light follows the app's.
       const ink = await page
         .getByTestId("mnemos-mind-frame")
@@ -532,7 +677,7 @@ test.describe("The mind, on the Mac's graphics card", () => {
       const box = await page.getByTestId("mnemos-mind-frame").boundingBox();
       if (!box) throw new Error("no frame box");
       await page.mouse.move(box.x + box.width / 2, box.y - 60, { steps: 4 });
-      await expect(line).toHaveText(facts.counts);
+      await expect(line).toHaveText(rest);
       await expect(line).not.toHaveAttribute("data-named", "");
       const log = await frameLog(page);
       const leaked = requests.filter(
@@ -590,25 +735,42 @@ test.describe("The mind, on the Mac's graphics card", () => {
       expect(alt).toMatch(/^(A lesson|An experience), /);
       // The person's press puts them in the panel.
       await expect(picked).toBeFocused();
-      // In the place's geometry: at the top of the picture, under the quiet
-      // line, its right edge on the content's; the place's plate, no bright
-      // outline; its two ways on are the place's quiet links.
+      // In the place's geometry (WP-87a, Decided 6, as ruled): floating
+      // over the right of the picture, which stays put at the whole pane;
+      // its top 12 under the head's line, its right edge on the pane's
+      // right padding, its foot above the strip's room; the place's plate,
+      // no bright outline; its two ways on are the place's quiet links.
       const geometry = await picked.evaluate((el) => {
-        const stage = el.parentElement as HTMLElement;
+        const pane = document.querySelector(
+          "[data-testid='mnemos-place']",
+        ) as HTMLElement;
         const line = document.querySelector(
-          "[data-testid='mnemos-mind-count']",
+          "[data-testid='place-page-state']",
         ) as HTMLElement;
         const p = el.getBoundingClientRect();
-        const s = stage.getBoundingClientRect();
+        const n = pane.getBoundingClientRect();
+        const s = (
+          document.querySelector(".luca-mnemos-mind-stage") as HTMLElement
+        ).getBoundingClientRect();
         const l = line.getBoundingClientRect();
         const link = document.querySelector(
           "[data-testid='mnemos-mind-open-it']",
         ) as HTMLElement;
         const ls = getComputedStyle(link);
         return {
-          topFromStage: p.top - s.top,
-          belowLine: p.top - l.bottom,
-          rightFromContent: l.right - p.right,
+          belowLine: Math.round(p.top - l.bottom),
+          rightFromPadding: Math.round(
+            n.right -
+              Number.parseFloat(getComputedStyle(pane).paddingRight) -
+              p.right,
+          ),
+          aboveFoot: Math.round(n.bottom - p.bottom),
+          stageVsPane: [
+            s.left - n.left,
+            s.top - n.top,
+            n.right - s.right,
+            n.bottom - s.bottom,
+          ].map((v) => Math.round(v)),
           shadow: getComputedStyle(el).boxShadow,
           plate: el.classList.contains("luca-mnemos-plate"),
           links: [
@@ -620,16 +782,22 @@ test.describe("The mind, on the Mac's graphics card", () => {
           background: ls.backgroundColor,
         };
       });
-      expect(geometry.topFromStage).toBe(0);
-      expect(geometry.belowLine).toBeGreaterThanOrEqual(0);
-      expect(geometry.belowLine).toBeLessThanOrEqual(12);
-      expect(Math.abs(geometry.rightFromContent)).toBeLessThanOrEqual(1);
+      expect(geometry.belowLine).toBe(12);
+      expect(Math.abs(geometry.rightFromPadding)).toBeLessThanOrEqual(1);
+      expect(geometry.aboveFoot).toBeGreaterThanOrEqual(20);
+      expect(geometry.stageVsPane).toEqual([0, 0, 0, 0]);
       expect(geometry.plate).toBe(true);
       expect(geometry.shadow.match(/rgb/g)?.length ?? 0).toBeLessThanOrEqual(1);
       expect(geometry.links).toEqual(["luca-mnemos-link", "luca-mnemos-link"]);
       expect(geometry.underline).toBe("underline");
       expect(geometry.background).toBe("rgba(0, 0, 0, 0)");
       await page.waitForTimeout(1800);
+      // Where the page has brought it, the memory chosen is never under
+      // the panel.
+      const mark = await cellAt(page, frame, chosen ?? id);
+      const panelBox = await picked.boundingBox();
+      if (!panelBox) throw new Error("no panel box");
+      expect(mark.x).toBeLessThan(panelBox.x);
       const hash = await shot(
         page,
         `0${mode === "dark" ? 3 : 4}-mind-picked-${mode}`,
@@ -1408,8 +1576,478 @@ test.describe("The place, joined (WP-51)", () => {
       ticks: 2,
       cap: "2 times · choose one to see it again",
     });
-    measure("wp51-recall", await track());
+    // WP-87a, Decided 5: one strip along the pane's foot, from the head's
+    // left edge to the reading axis's right (clear of the Quick Chat
+    // button), 20 above the bottom; the label left and the count right on
+    // its first row, the track the strip's whole width, the axis at 11.
+    const strip = await stripOf(page, frame);
+    expect(Math.abs(strip.leftFromHead)).toBeLessThanOrEqual(1);
+    expect(strip.rightFromAxis).toBeGreaterThanOrEqual(-1);
+    expect(Math.abs(strip.fromBottom - 20)).toBeLessThanOrEqual(1);
+    expect(strip.clearOfChat).toBeGreaterThanOrEqual(8);
+    expect(Math.abs(strip.track - strip.width)).toBeLessThanOrEqual(1);
+    expect(strip.capRightOfLabel).toBe(true);
+    expect(strip.sameRow).toBe(true);
+    expect(strip.axisPx).toBe("11px");
+    expect(strip.labelPx).toBe("12px");
+    measure("wp51-recall", { ...(await track()), strip });
     expect(errors).toEqual([]);
+  });
+});
+
+test.describe("WP-87a, the mind owns its page", () => {
+  test("the picture fills the pane; one sentence; named regions; the docked strip; no zero in the rail", async ({
+    page,
+  }) => {
+    const errors = await boot(page, { count: 2400, recalls: true });
+    const frame = await drawn(page);
+    // Decided 1: edge to edge and top to bottom; the pane doesn't scroll.
+    const fill = await fills(page);
+    expect(fill.stageVsPane).toEqual([0, 0, 0, 0]);
+    expect(fill.paneScrolls).toBe(false);
+    // Decided 2: the head is where it is in every room, drawn over it.
+    const here = await page.locator(".luca-place-page-head").boundingBox();
+    expect(fill.headOver).toBe(true);
+    expect(fill.headPointer).toBe("none");
+    // Decided 3: one sentence at rest, in the head's line.
+    const facts = await frameFacts(frame);
+    const rest = await restSentence(page, facts.counts);
+    await expect(page.getByTestId("place-page-state")).toHaveText(
+      `${rest} · Luca remembers with this`,
+    );
+    // Decided 4: the regions are named, a moment after the picture, and
+    // no name sits under the head or the strip.
+    const names = await regionNames(page, frame);
+    expect(names.count).toBeGreaterThan(0);
+    expect(names.clearOfHead).toBe(true);
+    const style = await frame.evaluate(() => {
+      const el = document.querySelector(".region.on") as Element;
+      const cs = getComputedStyle(el);
+      const nm = getComputedStyle(el.querySelector(".nm") as Element);
+      const ct = getComputedStyle(el.querySelector(".ct") as Element);
+      return {
+        size: cs.fontSize,
+        shadows: cs.textShadow.split(/,(?![^(]*\))/).length,
+        background: getComputedStyle(el).backgroundColor,
+        inks: [nm.color === ct.color, nm.fontWeight, ct.fontWeight],
+      };
+    });
+    expect(style.size).toBe("11px");
+    // A map's names and figures: one ink, told apart by weight.
+    expect(style.inks).toEqual([true, "500", "400"]);
+    expect(style.shadows).toBeLessThanOrEqual(3);
+    // Every word on the picture carries the floor's halo: the head's too.
+    const halo = await page.evaluate(() =>
+      [".luca-place-page-name", "[data-testid='place-page-state']"].map(
+        (q) =>
+          getComputedStyle(
+            document.querySelector(q) as Element,
+          ).textShadow.split(/,(?![^(]*\))/).length,
+      ),
+    );
+    expect(halo).toEqual([3, 3]);
+    // Decided 5: the recall strip, docked.
+    const strip = await stripOf(page, frame);
+    expect(Math.abs(strip.leftFromHead)).toBeLessThanOrEqual(1);
+    expect(strip.rightFromAxis).toBeGreaterThanOrEqual(-1);
+    expect(Math.abs(strip.fromBottom - 20)).toBeLessThanOrEqual(1);
+    expect(strip.clearOfChat).toBeGreaterThanOrEqual(8);
+    expect(Math.abs(strip.track - strip.width)).toBeLessThanOrEqual(1);
+    const stripBox = await frame.evaluate(() => {
+      const r = (
+        document.getElementById("recall") as Element
+      ).getBoundingClientRect();
+      return [r.left, r.top, r.right, r.bottom];
+    });
+    const clearOfStrip = await frame.evaluate(
+      ([l, t, r, b]) =>
+        [...document.querySelectorAll(".region.on")].every((el) => {
+          const n = el.getBoundingClientRect();
+          return n.left >= r || n.right <= l || n.top >= b || n.bottom <= t;
+        }),
+      stripBox,
+    );
+    expect(clearOfStrip).toBe(true);
+    // Decided 7: a room with nothing in it prints no number in the rail.
+    await expect(railRow(page, "Shared")).toBeVisible();
+    await expect(
+      page.locator('[data-shell-rail] button[aria-label="Shared, 0"]'),
+    ).toHaveCount(0);
+    const zeros = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-shell-rail] .luca-rail-note")]
+        .map((n) => n.textContent?.trim())
+        .filter((t) => t === "0"),
+    );
+    expect(zeros).toEqual([]);
+    // The head is the same box in Memories.
+    await page
+      .locator('[data-shell-rail] button[title="Memories"]')
+      .first()
+      .click();
+    await expect(page.getByTestId("mnemos-mind")).toHaveAttribute(
+      "data-shown",
+      "false",
+    );
+    const there = await page.locator(".luca-place-page-head").boundingBox();
+    expect(here?.x).toBe(there?.x);
+    expect(here?.y).toBe(there?.y);
+    expect(errors).toEqual([]);
+    measure("wp87-owns-page", { fill, names, style, strip, here, there });
+  });
+
+  test("860 and narrower: a memory picked shows above a wide, short panel; the strip yields when it must", async ({
+    page,
+  }) => {
+    const errors = await boot(page, { recalls: true });
+    // The app's sidebar folds below this width, so the window narrows
+    // once the place is up.
+    await drawn(page);
+    await page.setViewportSize({ width: 760, height: 560 });
+    const frame = await drawn(page);
+    await page.waitForTimeout(1500);
+    const id = "her-m0347";
+    await press(page, frame, id);
+    const picked = page.getByTestId("mnemos-mind-picked");
+    await expect(picked).toBeVisible();
+    const chosen = itemInAddress(page) ?? id;
+    await page.waitForTimeout(1800);
+    const fill = await fills(page);
+    expect(fill.stageVsPane).toEqual([0, 0, 0, 0]);
+    const where = await page
+      .getByTestId("mnemos-mind")
+      .getAttribute("data-panel");
+    expect(["a", "b", "c"]).toContain(where);
+    // The page centres the memory at mid-height; the panel starts under its
+    // disc, never under 96, its foot over the strip or, the strip yielding,
+    // over the pane's foot.
+    const mark = await cellAt(page, frame, chosen);
+    const panel = await picked.boundingBox();
+    const strip = await frame.evaluate(() => {
+      const el = document.getElementById("recall") as HTMLElement;
+      return {
+        top: el.getBoundingClientRect().top,
+        opacity: getComputedStyle(el).opacity,
+      };
+    });
+    const box = await page.getByTestId("mnemos-mind-frame").boundingBox();
+    if (!panel || !box) throw new Error("no boxes");
+    expect(panel.y).toBeGreaterThanOrEqual(mark.y + 22);
+    expect(panel.height).toBeGreaterThanOrEqual(96);
+    const foot =
+      where === "a" ? box.y + strip.top - 12 : box.y + box.height - 20;
+    expect(Math.abs(foot - (panel.y + panel.height))).toBeLessThanOrEqual(1);
+    expect(strip.opacity).toBe(where === "a" ? "1" : "0");
+    // Laid out wide: the mark at the left, the words beside it; dropped
+    // only at the last step.
+    const drawing = page.getByTestId("mnemos-memory-drawing");
+    if (where === "c") await expect(drawing).toBeHidden();
+    else {
+      await expect(drawing).toBeVisible();
+      const d = await drawing.boundingBox();
+      const words = await picked
+        .locator(".luca-mnemos-mind-words")
+        .boundingBox();
+      expect(d && words && d.x + d.width <= words.x).toBe(true);
+    }
+    // The quiet line breaks only between its parts: no row ends on a
+    // drawn dot.
+    const dots = await page
+      .getByTestId("mnemos-mind-picked-line")
+      .evaluate((el) =>
+        [...el.querySelectorAll(".luca-mnemos-mind-dot")].map((d) => {
+          const next =
+            d.parentElement?.nextElementSibling?.getBoundingClientRect();
+          const at = d.getBoundingClientRect();
+          return {
+            wraps: Boolean(next && next.top > at.bottom - 2),
+            drawn: getComputedStyle(d).visibility !== "hidden",
+          };
+        }),
+      );
+    expect(dots.every((d) => !(d.wraps && d.drawn))).toBe(true);
+    // Escape in the panel lets it go, and the keyboard is back in the
+    // picture; the strip comes back.
+    await expect(picked).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(picked).toHaveCount(0);
+    await expect(page.getByTestId("mnemos-mind-frame")).toBeFocused();
+    await expect
+      .poll(() =>
+        frame.evaluate(
+          () =>
+            getComputedStyle(document.getElementById("recall") as Element)
+              .opacity,
+        ),
+      )
+      .toBe("1");
+    expect(errors).toEqual([]);
+    measure("wp87-narrow-picked", { where, mark, panel, strip });
+  });
+});
+
+test.describe("WP-87b, the mind's ink", () => {
+  for (const mode of ["dark", "light"] as const)
+    test(`the words on the picture read in both themes: a halo by night, a casing by day (${mode})`, async ({
+      page,
+    }) => {
+      const errors = await boot(page, { mode, count: 2400 });
+      const frame = await drawn(page);
+      await regionNames(page, frame);
+      const day = mode === "light";
+      const split = (shadow: string) =>
+        shadow === "none" ? [] : shadow.split(/,(?![^(]*\))/);
+      // The regions' names in the page: the floor's halo by night; by day a
+      // casing in the paper's colour under the letters, and the soft outer
+      // halo only.
+      const names = await frame.evaluate(() => {
+        const floor = getComputedStyle(document.documentElement)
+          .getPropertyValue("--floor")
+          .trim();
+        const nm = getComputedStyle(
+          document.querySelector(".region.on .nm") as Element,
+        );
+        const region = getComputedStyle(
+          document.querySelector(".region.on") as Element,
+        );
+        return {
+          floor,
+          shadow: region.textShadow,
+          stroke: nm.getPropertyValue("-webkit-text-stroke-width"),
+          strokeColor: nm.getPropertyValue("-webkit-text-stroke-color"),
+          paint: nm.getPropertyValue("paint-order"),
+        };
+      });
+      expect(names.floor).not.toBe("");
+      if (day) {
+        expect(names.stroke).toBe("2px");
+        // the stroke under the fill: "stroke fill", which Chromium gives
+        // back in its shortest form, "stroke"
+        expect(names.paint).toMatch(/^stroke( fill)?$/);
+        expect(split(names.shadow)).toHaveLength(2);
+      } else {
+        expect(names.stroke).toBe("0px");
+        expect(split(names.shadow)).toHaveLength(3);
+      }
+      // The head over the picture: the same, in the app's own surface.
+      const head = await page.evaluate(() =>
+        [".luca-place-page-name", "[data-testid='place-page-state']"].map(
+          (q) => {
+            const cs = getComputedStyle(document.querySelector(q) as Element);
+            return {
+              shadow: cs.textShadow,
+              stroke: cs.getPropertyValue("-webkit-text-stroke-width"),
+              paint: cs.getPropertyValue("paint-order"),
+            };
+          },
+        ),
+      );
+      for (const h of head) {
+        if (day) {
+          expect(h.stroke).toBe("2px");
+          expect(h.paint).toMatch(/^stroke( fill)?$/);
+          expect(split(h.shadow)).toHaveLength(2);
+        } else {
+          expect(h.stroke).toBe("0px");
+          expect(split(h.shadow)).toHaveLength(3);
+        }
+      }
+      expect(errors).toEqual([]);
+      measure(`wp87b-look-${mode}`, { names, head });
+    });
+
+  const INK = "luca-mind-ink";
+  const stored = (page: Page) =>
+    page.evaluate((key) => localStorage.getItem(key), INK);
+  const wordsNow = (page: Page) =>
+    page.getByTestId("mnemos-mind-ink-disc").getAttribute("aria-valuetext");
+
+  test("the well: a 14px disc in a 28px target at the pane's top right; the wheel opens under it; Escape gives focus back", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1311, height: 995 });
+    const errors = await boot(page);
+    await drawn(page);
+    const well = page.getByTestId("mnemos-mind-ink-well");
+    await expect(well).toHaveAccessibleName("The mind's colour");
+    const target = await well.boundingBox();
+    const disc = await page.locator(".luca-mnemos-ink-well-disc").boundingBox();
+    const pane = await page.getByTestId("mnemos-mind-frame").boundingBox();
+    const name = await page.locator(".luca-place-page-name").boundingBox();
+    if (!target || !disc || !pane || !name) throw new Error("no boxes");
+    expect(target.width).toBeGreaterThanOrEqual(28);
+    expect(target.height).toBeGreaterThanOrEqual(28);
+    expect(Math.abs(disc.width - 14)).toBeLessThan(0.5);
+    // at the pane's top right, on the name's line, clear of the name
+    expect(pane.x + pane.width - (target.x + target.width)).toBeLessThan(32);
+    expect(
+      Math.abs(target.y + target.height / 2 - (name.y + name.height / 2)),
+    ).toBeLessThan(6);
+    expect(target.x).toBeGreaterThan(name.x + name.width);
+    await well.click();
+    const wheel = page.getByTestId("mnemos-mind-ink-wheel");
+    await expect(wheel).toBeVisible();
+    await waitForAnimations(page);
+    const open = await wheel.boundingBox();
+    if (!open) throw new Error("no wheel");
+    // anchored under the well, right edges aligned
+    expect(open.y).toBeGreaterThanOrEqual(target.y + target.height);
+    expect(
+      Math.abs(open.x + open.width - (target.x + target.width)),
+    ).toBeLessThan(1.5);
+    await expect(page.getByTestId("mnemos-mind-ink-disc")).toHaveAttribute(
+      "role",
+      "slider",
+    );
+    await page.getByTestId("mnemos-mind-ink-disc").focus();
+    await page.keyboard.press("Escape");
+    await expect(wheel).toHaveCount(0);
+    await expect(well).toBeFocused();
+    // nothing was chosen, so nothing was kept
+    expect(await stored(page)).toBeNull();
+    expect(errors).toEqual([]);
+    measure("wp87b-well", { target, disc, pane, name, open });
+  });
+
+  test("the wheel's keys: 5 degrees, 5 percent, Shift three times, Home to Ink; kept as two numbers, said in the caption's words", async ({
+    page,
+  }) => {
+    const errors = await boot(page);
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await disc.focus();
+    await expect(disc).toHaveAttribute("aria-valuetext", "Default");
+    const keep = async () => {
+      const raw = await stored(page);
+      const v = JSON.parse(raw ?? "null") as Record<string, number>;
+      // the stored shape holds the hue and the amount, and nothing else
+      expect(Object.keys(v).sort()).toEqual(["a", "h"]);
+      expect(typeof v.h).toBe("number");
+      expect(typeof v.a).toBe("number");
+      // what a reader hears is what the caption shows
+      await expect(page.getByTestId("mnemos-mind-ink-words")).toHaveText(
+        (await wordsNow(page)) ?? "",
+      );
+      return v;
+    };
+    const path: { key: string; h: number; a: number; said: string | null }[] =
+      [];
+    const press = async (key: string) => {
+      await page.keyboard.press(key);
+      const v = await keep();
+      path.push({ key, ...v, said: await wordsNow(page) } as never);
+      return v;
+    };
+    const ink = await press("Home");
+    expect(ink.a).toBe(0);
+    await expect(disc).toHaveAttribute("aria-valuetext", "Ink");
+    expect((await press("ArrowUp")).a).toBe(0.05);
+    expect((await press("ArrowUp")).a).toBe(0.1);
+    await expect(disc).toHaveAttribute("aria-valuetext", /^[A-Z][a-z]+, 10%$/);
+    expect((await press("Shift+ArrowUp")).a).toBe(0.25);
+    expect((await press("ArrowDown")).a).toBe(0.2);
+    const turned = await press("ArrowRight");
+    expect(turned.h).toBeCloseTo((ink.h + 5) % 360, 5);
+    const back = await press("Shift+ArrowLeft");
+    expect(back.h).toBeCloseTo((ink.h - 10 + 360) % 360, 5);
+    await expect(disc).toHaveAttribute("aria-valuetext", /, 20%$/);
+    await expect(disc).toHaveAttribute("aria-valuenow", "20");
+    expect((await press("Home")).a).toBe(0);
+    await expect(disc).toHaveAttribute("aria-valuetext", "Ink");
+    // one Tab stop: the hint is said once, by the disc
+    await expect(disc).toHaveAccessibleDescription(
+      "Left and right change the colour, up and down change how much. Home for ink.",
+    );
+    expect(errors).toEqual([]);
+    measure("wp87b-keys", path);
+  });
+
+  test("Default: the button forgets the choice, the keyboard stays on the wheel", async ({
+    page,
+  }) => {
+    await page.addInitScript((key) => {
+      if (window === window.top)
+        localStorage.setItem(key, JSON.stringify({ h: 145, a: 0.6 }));
+    }, INK);
+    const errors = await boot(page);
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await expect(disc).toHaveAttribute("aria-valuetext", "Green, 60%");
+    await page.getByTestId("mnemos-mind-ink-default").click();
+    expect(await stored(page)).toBeNull();
+    await expect(disc).toHaveAttribute("aria-valuetext", "Default");
+    await expect(disc).toBeFocused();
+    await expect(page.getByTestId("mnemos-mind-ink-default")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("the colour survives a reload, a change of theme and another mind", async ({
+    page,
+  }) => {
+    // The app follows the Mac's appearance, so the theme can change while
+    // the mind is shown.
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      if (!sessionStorage.getItem("wp87b-booted")) {
+        localStorage.setItem("buzz-follow-system", "true");
+        sessionStorage.setItem("wp87b-booted", "1");
+      }
+    });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const errors = await boot(page, { second: true });
+    await drawn(page);
+    await page.getByTestId("mnemos-mind-ink-well").click();
+    const disc = page.getByTestId("mnemos-mind-ink-disc");
+    await disc.focus();
+    await page.keyboard.press("Home");
+    for (let k = 0; k < 8; k++) await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Escape");
+    const chosen = await stored(page);
+    expect(chosen).not.toBeNull();
+    const words = async () => {
+      await page.getByTestId("mnemos-mind-ink-well").click();
+      const said = await wordsNow(page);
+      await page.keyboard.press("Escape");
+      return said;
+    };
+    const said = await words();
+    const swatch = () =>
+      page
+        .locator(".luca-mnemos-ink-well-disc")
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+    const night = await swatch();
+    // a reload
+    await page.reload();
+    await drawn(page);
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(await swatch()).toBe(night);
+    // the theme changes: the frame is made again, in the day's print
+    const first = await drawn(page);
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
+    await expect.poll(() => first.isDetached(), { timeout: 15_000 }).toBe(true);
+    await drawn(page);
+    await expect(page.getByTestId("mnemos-mind-frame")).toHaveAttribute(
+      "data-ink",
+      "",
+    );
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(await swatch()).not.toBe(night);
+    // another mind on this Mac: the colour is the device's, not the mind's
+    await page.getByTestId("mnemos-rail-mind-button").click();
+    await page.getByTestId("mnemos-mind-egret").click();
+    await expect(page.getByTestId("mnemos-rail-mind-button")).toContainText(
+      "Egret",
+    );
+    await drawn(page);
+    expect(await stored(page)).toBe(chosen);
+    expect(await words()).toBe(said);
+    expect(errors).toEqual([]);
+    measure("wp87b-survives", { chosen, said, night });
   });
 });
 
@@ -1436,7 +2074,11 @@ test("drawn in software: the one line, and the way to the Log", async ({
     );
     // The frame is let go: nothing is left drawing or asking.
     await expect(page.getByTestId("mnemos-mind-frame")).toHaveCount(0);
-    await expect(page.getByTestId("mnemos-mind-count")).toHaveText("");
+    // Nothing drawn, so the head keeps its ordinary line (WP-87a, 3).
+    await expect(page.getByTestId("mnemos-mind-count")).toHaveCount(0);
+    await expect(page.getByTestId("place-page-state")).toContainText(
+      "memories it can reach",
+    );
     await shot(page, "05-cannot-draw-dark");
     await page.getByTestId("mnemos-mind-to-log").click();
     expect(new URLSearchParams(page.url().split("?")[1]).get("room")).toBe(
