@@ -7562,7 +7562,8 @@ mod error_outcome_emission_tests {
                     },
                 ));
                 let mark = FixturePidFile(
-                    std::env::temp_dir().join(format!("sent-message-model-{}.mark", Uuid::new_v4())),
+                    std::env::temp_dir()
+                        .join(format!("sent-message-model-{}.mark", Uuid::new_v4())),
                 );
                 let spawn = CodexContinuitySpawnSpec {
                     command: "/bin/bash".into(),
@@ -7593,7 +7594,10 @@ mod error_outcome_emission_tests {
                 .await
                 .unwrap();
                 if fixed {
-                    assert!(matches!(outcome, PromptOutcome::Ok(acp::StopReason::EndTurn)));
+                    assert!(matches!(
+                        outcome,
+                        PromptOutcome::Ok(acp::StopReason::EndTurn)
+                    ));
                     assert_eq!(
                         output,
                         Some(format!(

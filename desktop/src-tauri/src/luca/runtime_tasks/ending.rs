@@ -47,6 +47,11 @@ const MAX_DRAFT_BYTES: u64 = 16 * 1024;
 const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 /// Between windows while the person's own work keeps the resident busy.
 const BUSY_PAUSE: Duration = Duration::from_secs(2);
+/// The longest wait between looks at a claim another run left mid-write.
+const LEASE_LOOK: Duration = Duration::from_secs(2);
+/// Model attempts that ran and failed before the note falls back to the
+/// fixed finished words.
+const MAX_MODEL_ATTEMPTS: u8 = 2;
 /// Before trying again when the relay could not be asked.
 const UNREACHABLE_PAUSE: Duration = Duration::from_secs(30);
 /// Notes written at once, app-wide: their own, so a long wait never holds
@@ -154,6 +159,53 @@ pub(super) fn ending_identity(
     }))
     .map_err(|_| "Note identity is invalid.".to_owned())?;
     Sha256Ref::parse(format!("sha256:{digest}")).map_err(|_| "Note identity is invalid.".into())
+}
+
+/// How long to wait before asking again while the person's work keeps the
+/// resident busy, by how long it has waited since the ending: every half
+/// second for the first minute, every 5 seconds to 10 minutes, then every
+/// 30 seconds.
+pub(super) fn busy_pause(waited_ms: i64) -> Duration {
+    match waited_ms {
+        ..60_000 => Duration::from_millis(500),
+        60_000..600_000 => Duration::from_secs(5),
+        _ => Duration::from_secs(30),
+    }
+}
+
+/// A claim another run left mid-write (the app quit or crashed during it):
+/// how long to wait before looking again, until its lease runs out.
+pub(super) fn lease_wait(receipt: &RuntimeTaskDeliveryReceiptV1, now_ms: u64) -> Option<Duration> {
+    if receipt.state != RuntimeTaskDeliveryStateV1::Synthesizing {
+        return None;
+    }
+    let remaining = receipt
+        .synthesis_lease_deadline_unix_ms?
+        .checked_sub(now_ms)?;
+    (remaining > 0).then(|| Duration::from_millis(remaining).min(LEASE_LOOK))
+}
+
+/// Whether a note may be claimed now. Attempts never stop it: after the
+/// model attempts run out it posts its fixed words instead.
+pub(super) fn note_claimable(receipt: &RuntimeTaskDeliveryReceiptV1, now_ms: u64) -> bool {
+    delivery::claimable(receipt, true, now_ms)
+}
+
+/// The ending a window posts from: as the check answered it, or, once two
+/// model attempts have failed, without the reply, so the note is the fixed
+/// finished words and no model is asked again.
+pub(super) fn ending_to_post(
+    ending: SentMessageEndingV1,
+    model_attempts: u8,
+) -> SentMessageEndingV1 {
+    if model_attempts >= MAX_MODEL_ATTEMPTS && ending.needs_writing() {
+        SentMessageEndingV1 {
+            reply_untrusted: None,
+            ..ending
+        }
+    } else {
+        ending
+    }
 }
 
 /// A day after the ending, the note is let go.
@@ -273,10 +325,11 @@ pub(super) fn settle(
         return Settled::NoAuthority;
     }
     if let Some((state, at)) = speaking(task) {
-        let Ok(identity) = ending_identity(&id, state, at) else {
+        let (Ok(identity), Ok(ended_at)) = (ending_identity(&id, state, at), u64::try_from(at))
+        else {
             return Settled::Nothing;
         };
-        return match store.bind_sent_message_ending(&id, identity, updated_at) {
+        return match store.bind_sent_message_ending(&id, identity, ended_at, updated_at) {
             Ok(receipt)
                 if matches!(
                     receipt.state,
@@ -538,9 +591,14 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
     let (Some(receipt), Some(approval)) = (receipt, approval) else {
         return Ok(WindowEnd::Done);
     };
-    if approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding
-        || !delivery::claimable(&receipt, false, millis()?)
-    {
+    if approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding {
+        return Ok(WindowEnd::Done);
+    }
+    // Left mid-write by a run that quit: wait out its lease, then claim.
+    if let Some(pause) = lease_wait(&receipt, millis()?) {
+        return Ok(WindowEnd::Again(pause));
+    }
+    if !note_claimable(&receipt, millis()?) {
         return Ok(WindowEnd::Done);
     }
     // Another owner or community is active: wait for recovery under its own.
@@ -593,10 +651,11 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
             if ending.state == state
                 && i64::try_from(ending.ended_at_unix_ms.get()).ok() == Some(at) =>
         {
-            ending
+            ending_to_post(ending, receipt.synthesis_attempts)
         }
         _ => return block(app, &task_id),
     };
+    let asks_model = ending.needs_writing();
     let delivery_id = receipt
         .delivery_id
         .clone()
@@ -626,10 +685,12 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
             return Ok(WindowEnd::Done);
         }
     };
-    let admission = delivery::await_admission(
+    let waited = || busy_pause(Utc::now().timestamp_millis().saturating_sub(at));
+    let admission = delivery::await_admission_paced(
         || window_remaining(app, &claim, deadline),
         || managed_cognition::request_runtime_task(&request, epoch),
         thread::sleep,
+        waited,
     );
     match admitted(admission, &request) {
         Admitted::Posted => Ok(WindowEnd::Done),
@@ -638,6 +699,15 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
                 .lock()
                 .map_err(|_| "Note state is unavailable.".to_owned())?
                 .release_busy_synthesis(&claim, now()?);
+            Ok(WindowEnd::Again(waited().max(BUSY_PAUSE)))
+        }
+        // A model attempt that ran and was refused counts; once two have,
+        // the fixed words are posted instead.
+        Admitted::Refused if asks_model => {
+            let _ = shared
+                .lock()
+                .map_err(|_| "Note state is unavailable.".to_owned())?
+                .release_synthesis_retryable(&claim.delivery_id, claim.session_epoch, now()?);
             Ok(WindowEnd::Again(BUSY_PAUSE))
         }
         Admitted::Refused => {
@@ -647,7 +717,7 @@ fn run_window(app: &AppHandle, id: &str) -> Result<WindowEnd, String> {
                 .mark_synthesis_blocked(&claim.delivery_id, claim.session_epoch, now()?);
             Ok(WindowEnd::Done)
         }
-        Admitted::Ambiguous => settle_ambiguous(app, &shared, &task_id, &claim),
+        Admitted::Ambiguous => settle_ambiguous(app, &shared, &task_id, &claim, asks_model),
     }
 }
 
@@ -681,12 +751,14 @@ fn window_remaining(
 }
 
 /// A started request with no clear answer: exact outbox bytes win. Wait
-/// through the lease; only an untouched claim becomes retryable.
+/// through the lease; only an untouched claim becomes retryable. It counts
+/// as a model attempt only when the model was asked (`asked_model`).
 fn settle_ambiguous(
     app: &AppHandle,
     shared: &Arc<Mutex<RuntimeTaskDeliveryStore>>,
     task_id: &OpaqueId,
     claim: &RuntimeTaskSynthesisClaimV1,
+    asked_model: bool,
 ) -> Result<WindowEnd, String> {
     loop {
         let state = shared
@@ -703,10 +775,14 @@ fn settle_ambiguous(
         }
         thread::sleep(Duration::from_millis(remaining.min(2_000)));
     }
-    let _ = shared
+    let mut guard = shared
         .lock()
-        .map_err(|_| "Note state is unavailable.".to_owned())?
-        .release_synthesis_retryable(&claim.delivery_id, claim.session_epoch, now()?);
+        .map_err(|_| "Note state is unavailable.".to_owned())?;
+    let _ = if asked_model {
+        guard.release_synthesis_retryable(&claim.delivery_id, claim.session_epoch, now()?)
+    } else {
+        guard.release_uncounted_synthesis(claim, now()?)
+    };
     Ok(WindowEnd::Again(BUSY_PAUSE))
 }
 

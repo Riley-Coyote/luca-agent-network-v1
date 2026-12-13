@@ -28,6 +28,12 @@ const STORE_SCHEMA: &str = "luca.runtime-task-delivery-store.v1";
 const DELIVERY_DOMAIN: &str = "luca.runtime-task-delivery.v1";
 const RELAY_DOMAIN: &str = "luca.runtime-task-delivery.relay.v1";
 const MAX_DELIVERIES: usize = 512;
+/// A sent message's note gives up this long after its ending (decision 8),
+/// and its row is closed then.
+const SENT_MESSAGE_NOTE_GIVE_UP_MS: u64 = 24 * 60 * 60 * 1000;
+/// A sent message's note row that never got an ending is closed this long
+/// after its send.
+const SENT_MESSAGE_NOTE_BACKSTOP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
 static GLOBAL_STORE: OnceLock<Arc<Mutex<RuntimeTaskDeliveryStore>>> = OnceLock::new();
@@ -235,6 +241,10 @@ struct RuntimeTaskDeliveryRowV1 {
     #[serde(default)]
     outbox_finalized: bool,
     updated_at: CanonicalTimestamp,
+    /// A sent message's note only: when the ending it speaks for happened
+    /// (Unix ms), so the row closes when the note gives up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at_unix_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,6 +333,9 @@ impl RuntimeTaskDeliveryStore {
                 Err(RuntimeTaskDeliveryError::Denied)
             };
         }
+        if let Some(now_unix_ms) = unix_ms(&approval.approved_at) {
+            self.close_stale_sent_message_endings(now_unix_ms, approval.approved_at.clone())?;
+        }
         if self.rows.len() >= MAX_DELIVERIES {
             self.prune_terminal();
         }
@@ -344,6 +357,7 @@ impl RuntimeTaskDeliveryStore {
             submitted_event_id: None,
             published_event_id: None,
             outbox_finalized: false,
+            ended_at_unix_ms: None,
         };
         let key = row.approval.task_id.as_str().to_owned();
         self.rows.insert(key.clone(), row);
@@ -433,21 +447,38 @@ impl RuntimeTaskDeliveryStore {
     }
 
     /// Bind a sent message's ending (the digest of its task, state and
-    /// time; never the reply) to its own authority. Only that operation's
-    /// rows accept it, and a second, different ending is denied: one note
-    /// per send, ever.
+    /// time; never the reply) to its own authority, with when it happened.
+    /// Only that operation's rows accept it, and a second, different ending
+    /// is denied: one note per send, ever.
     pub(crate) fn bind_sent_message_ending(
         &mut self,
         task_id: &OpaqueId,
         ending_sha256: Sha256Ref,
+        ended_at_unix_ms: u64,
         updated_at: CanonicalTimestamp,
     ) -> Result<RuntimeTaskDeliveryReceiptV1, RuntimeTaskDeliveryError> {
-        if self.operation_for_task(task_id)
-            != Some(RuntimeTaskDeliveryOperationV1::SentMessageEnding)
-        {
+        let row = self
+            .rows
+            .get_mut(task_id.as_str())
+            .ok_or(RuntimeTaskDeliveryError::Denied)?;
+        if row.approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding {
             return Err(RuntimeTaskDeliveryError::Denied);
         }
-        self.bind_succeeded_result(task_id, ending_sha256, updated_at)
+        // Stored in the same write as the binding; an already bound row keeps
+        // the time it was bound with.
+        let before = row.ended_at_unix_ms;
+        if row.result_sha256.is_none() {
+            row.ended_at_unix_ms = Some(ended_at_unix_ms);
+        }
+        let bound = self.bind_succeeded_result(task_id, ending_sha256, updated_at);
+        if bound.is_err() {
+            if let Some(row) = self.rows.get_mut(task_id.as_str()) {
+                if row.result_sha256.is_none() {
+                    row.ended_at_unix_ms = before;
+                }
+            }
+        }
+        bound
     }
 
     /// End a sent message's note window that the person's own work kept
@@ -488,6 +519,101 @@ impl RuntimeTaskDeliveryStore {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// End a sent message's note claim whose outcome was unclear but which
+    /// never asked the model (its fixed words): it goes back to waiting and
+    /// is not counted. Only the exact claim, this operation only.
+    pub(crate) fn release_uncounted_synthesis(
+        &mut self,
+        expected: &RuntimeTaskSynthesisClaimV1,
+        updated_at: CanonicalTimestamp,
+    ) -> Result<(), RuntimeTaskDeliveryError> {
+        let current = self
+            .rows
+            .get(expected.task_id.as_str())
+            .ok_or(RuntimeTaskDeliveryError::Unavailable)?;
+        if current.approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding
+            || current.state != RuntimeTaskDeliveryStateV1::Synthesizing
+            || current.synthesis_session_epoch != Some(expected.session_epoch)
+            || current.delivery_id.as_ref() != Some(&expected.delivery_id)
+        {
+            return Err(RuntimeTaskDeliveryError::Denied);
+        }
+        let key = expected.task_id.as_str().to_owned();
+        let before = current.clone();
+        let row = self
+            .rows
+            .get_mut(&key)
+            .ok_or(RuntimeTaskDeliveryError::Unavailable)?;
+        row.state = RuntimeTaskDeliveryStateV1::Retryable;
+        row.synthesis_session_epoch = None;
+        row.synthesis_lease_deadline_unix_ms = None;
+        row.synthesis_attempts = row.synthesis_attempts.saturating_sub(1);
+        row.updated_at = updated_at;
+        if let Err(error) = self.persist() {
+            self.rows.insert(key, before);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Close every sent message's note row left open past its time, so open
+    /// notes never crowd the store an owned task's Run needs: when the note
+    /// itself gives up, a day after its ending, or, for a row that never got
+    /// an ending, a week after its send. A claim still inside its lease, and
+    /// anything already handed to the outbox, is left as it is. Returns how
+    /// many were closed.
+    pub(crate) fn close_stale_sent_message_endings(
+        &mut self,
+        now_unix_ms: u64,
+        updated_at: CanonicalTimestamp,
+    ) -> Result<usize, RuntimeTaskDeliveryError> {
+        let stale = self
+            .rows
+            .iter()
+            .filter(|(_, row)| {
+                row.approval.operation == RuntimeTaskDeliveryOperationV1::SentMessageEnding
+                    && match row.ended_at_unix_ms {
+                        Some(ended) => {
+                            now_unix_ms.saturating_sub(ended) >= SENT_MESSAGE_NOTE_GIVE_UP_MS
+                        }
+                        None => unix_ms(&row.approval.approved_at).is_some_and(|sent| {
+                            now_unix_ms.saturating_sub(sent) > SENT_MESSAGE_NOTE_BACKSTOP_MS
+                        }),
+                    }
+                    && match row.state {
+                        RuntimeTaskDeliveryStateV1::AwaitingResult
+                        | RuntimeTaskDeliveryStateV1::PendingSynthesis
+                        | RuntimeTaskDeliveryStateV1::Retryable => true,
+                        RuntimeTaskDeliveryStateV1::Synthesizing => row
+                            .synthesis_lease_deadline_unix_ms
+                            .is_none_or(|deadline| deadline <= now_unix_ms),
+                        _ => false,
+                    }
+            })
+            .map(|(key, row)| (key.clone(), row.clone()))
+            .collect::<Vec<_>>();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        for (key, _) in &stale {
+            if let Some(row) = self.rows.get_mut(key) {
+                row.state = RuntimeTaskDeliveryStateV1::Cancelled;
+                row.synthesis_session_epoch = None;
+                row.synthesis_lease_deadline_unix_ms = None;
+                // Nothing was handed to the outbox: no second phase remains.
+                row.outbox_finalized = true;
+                row.updated_at = updated_at.clone();
+            }
+        }
+        if let Err(error) = self.persist() {
+            for (key, row) in stale {
+                self.rows.insert(key, row);
+            }
+            return Err(error);
+        }
+        Ok(stale.len())
     }
 
     /// Close a Run authority when the provider never produced a Succeeded
@@ -856,6 +982,11 @@ impl RuntimeTaskDeliveryStore {
         row.state = RuntimeTaskDeliveryStateV1::Retryable;
         row.synthesis_session_epoch = None;
         row.synthesis_lease_deadline_unix_ms = None;
+        // A sent message's note: a lease that ran out unanswered was an app
+        // shutdown or crash, never a model attempt, so it is not counted.
+        if row.approval.operation == RuntimeTaskDeliveryOperationV1::SentMessageEnding {
+            row.synthesis_attempts = row.synthesis_attempts.saturating_sub(1);
+        }
         row.updated_at = updated_at;
         if let Err(error) = self.persist() {
             self.rows.insert(key.to_owned(), before);
@@ -1489,6 +1620,13 @@ impl RuntimeTaskDeliveryStore {
     }
 }
 
+/// A stored timestamp as Unix milliseconds.
+fn unix_ms(timestamp: &CanonicalTimestamp) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(timestamp.as_str())
+        .ok()
+        .and_then(|value| u64::try_from(value.timestamp_millis()).ok())
+}
+
 pub(crate) fn global_runtime_task_delivery_store(
     app: &AppHandle,
 ) -> Result<Arc<Mutex<RuntimeTaskDeliveryStore>>, RuntimeTaskDeliveryError> {
@@ -1839,6 +1977,12 @@ fn validate_approval(
 
 fn validate_row(row: &RuntimeTaskDeliveryRowV1) -> Result<(), RuntimeTaskDeliveryError> {
     validate_approval(&row.approval)?;
+    if row.ended_at_unix_ms.is_some()
+        && (row.approval.operation != RuntimeTaskDeliveryOperationV1::SentMessageEnding
+            || row.result_sha256.is_none())
+    {
+        return Err(RuntimeTaskDeliveryError::Invalid);
+    }
     if sha256_ref(&row.approval)? != row.approval_sha256 {
         return Err(RuntimeTaskDeliveryError::Invalid);
     }

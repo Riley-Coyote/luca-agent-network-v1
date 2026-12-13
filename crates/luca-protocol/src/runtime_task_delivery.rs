@@ -136,13 +136,18 @@ fn plain_text_free(value: &str) -> bool {
 
 /// An invisible mark that keeps the characters on either side apart.
 const WORD_JOINER: char = '\u{2060}';
+/// An invisible mark the page's own patterns read as a space (JavaScript's
+/// `\s` includes it, while it does not include the word joiner).
+const ZERO_WIDTH_NO_BREAK_SPACE: char = '\u{feff}';
 
 /// A title shown as plain text in a note. Every ASCII punctuation mark is
 /// escaped, so no Markdown in it applies (a link, an image, emphasis, code or
-/// HTML), and set apart by an invisible word joiner on each side, so no
-/// pattern that starts at or runs into a mark matches either (a bare web address, `www.`, an email address, a
-/// mention, a channel, an emoji code, a spoiler). The page shows each mark as
-/// itself.
+/// HTML), and set apart by an invisible mark on each side, so no pattern that
+/// starts at or runs into a mark matches either (a bare web address, `www.`,
+/// an email address, a mention, an emoji code, a spoiler). After `#` the mark
+/// is one the page reads as a space, so its catch-all channel pattern
+/// (`#` and then anything but a space) finds nothing to take. The page shows
+/// each mark as itself.
 fn plain_text(label: &str) -> String {
     let mut out = String::with_capacity(label.len() * 5);
     for character in label.chars() {
@@ -150,7 +155,11 @@ fn plain_text(label: &str) -> String {
             out.push(WORD_JOINER);
             out.push('\\');
             out.push(character);
-            out.push(WORD_JOINER);
+            out.push(if character == '#' {
+                ZERO_WIDTH_NO_BREAK_SPACE
+            } else {
+                WORD_JOINER
+            });
         } else {
             out.push(character);
         }
@@ -943,7 +952,9 @@ mod tests {
         let shown: String = title
             .chars()
             .map(|c| {
-                if c.is_ascii_punctuation() {
+                if c == '#' {
+                    "\u{2060}\\#\u{feff}".to_owned()
+                } else if c.is_ascii_punctuation() {
                     format!("\u{2060}\\{c}\u{2060}")
                 } else {
                     c.to_string()
@@ -960,7 +971,7 @@ mod tests {
         // Read back as the page shows it (escapes gone, joiners invisible),
         // it is the title itself.
         let read_back: String = shown
-            .replace('\u{2060}', "")
+            .replace(['\u{2060}', '\u{feff}'], "")
             .chars()
             .filter(|c| *c != '\\')
             .collect();
@@ -983,6 +994,17 @@ mod tests {
         for run in ["://", "www.", "@a", "@e", "#g", ":x:", "||"] {
             assert!(!tricky.contains(run), "{run}");
         }
+        // The exact characters for `#`: joiner, backslash, `#`, U+FEFF.
+        let hash = draft(
+            "codex",
+            ending(SentMessageEndingStateV1::Failed, Some("#42 a#b"), None),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            hash,
+            "Codex hit an error in \u{201c}\u{2060}\\#\u{feff}42 a\u{2060}\\#\u{feff}b\u{201d} before it finished."
+        );
     }
 
     #[test]

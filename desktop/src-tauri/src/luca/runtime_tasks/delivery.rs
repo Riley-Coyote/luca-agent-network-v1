@@ -26,9 +26,22 @@ const ADMISSION_RETRY_MS: u64 = 500;
 /// Only a correlated pre-admission Busy reply permits polling. Every other
 /// result exits immediately to the existing publication/ambiguous lease path.
 pub(super) fn await_admission<T>(
+    preflight: impl FnMut() -> Result<Option<u64>, String>,
+    dispatch: impl FnMut() -> Result<T, managed_cognition::ManagedCognitionError>,
+    pause: impl FnMut(Duration),
+) -> Result<Option<Result<T, managed_cognition::ManagedCognitionError>>, String> {
+    await_admission_paced(preflight, dispatch, pause, || {
+        Duration::from_millis(ADMISSION_RETRY_MS)
+    })
+}
+
+/// `await_admission`, with the pause after each Busy reply chosen by `pace`
+/// (never past the remaining window).
+pub(super) fn await_admission_paced<T>(
     mut preflight: impl FnMut() -> Result<Option<u64>, String>,
     mut dispatch: impl FnMut() -> Result<T, managed_cognition::ManagedCognitionError>,
     mut pause: impl FnMut(Duration),
+    mut pace: impl FnMut() -> Duration,
 ) -> Result<Option<Result<T, managed_cognition::ManagedCognitionError>>, String> {
     loop {
         let Some(remaining) = preflight()? else {
@@ -39,7 +52,8 @@ pub(super) fn await_admission<T>(
         }
         match dispatch() {
             Err(managed_cognition::ManagedCognitionError::Busy) => {
-                pause(Duration::from_millis(remaining.min(ADMISSION_RETRY_MS)));
+                let step = u64::try_from(pace().as_millis()).unwrap_or(u64::MAX);
+                pause(Duration::from_millis(remaining.min(step)));
             }
             response => return Ok(Some(response)),
         }
@@ -761,10 +775,15 @@ pub(super) fn retry(app: AppHandle, id: String) -> Result<RuntimeTaskProjectionV
 
 pub(super) fn recover(app: &AppHandle) -> Result<usize, String> {
     let owner = delegation::owner(app)?;
-    let rows = store(app)?
-        .lock()
-        .map_err(|_| "Task return state is unavailable.".to_owned())?
-        .pending_for_recovery(&owner, MAX_RECOVERY_TASKS);
+    let rows = {
+        let shared = store(app)?;
+        let mut guard = shared
+            .lock()
+            .map_err(|_| "Task return state is unavailable.".to_owned())?;
+        // Sent messages' notes left open past their day are closed first.
+        let _ = guard.close_stale_sent_message_endings(millis()?, now()?);
+        guard.pending_for_recovery(&owner, MAX_RECOVERY_TASKS)
+    };
     let (scheduled, unavailable) = recover_rows(rows, |row| recover_row(app, row));
     if unavailable > 0 {
         luca_log!(info, "luca-runtime-tasks: {unavailable} retained return(s) could not be verified; unrelated returns were still recovered");

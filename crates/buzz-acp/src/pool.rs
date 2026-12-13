@@ -1226,15 +1226,7 @@ async fn create_session_and_apply_model(
                 "this runtime cannot verify tool-free initiative work".into(),
             ));
         }
-        if matches!(
-            request.as_ref(),
-            luca_protocol::ResidentPrivateCognitionRequestV1::InitiativePlanning { .. }
-                | luca_protocol::ResidentPrivateCognitionRequestV1::InitiativePursuit { .. }
-        ) {
-            nonpersisting_initiative_metadata(policy.session_metadata)?
-        } else {
-            policy.session_metadata
-        }
+        private_request_session_metadata(request, policy.session_metadata)?
     } else if ctx.managed_final_publisher.is_some()
         && matches!(
             agent.agent_name.as_str(),
@@ -3728,6 +3720,35 @@ fn nonpersisting_initiative_metadata(
     Ok(metadata)
 }
 
+/// The session options for one private request. Initiative work must run
+/// in a session the adapter never saves. A task-result delivery (an owned
+/// task's return or a sent message's ending note) is saved by no adapter that
+/// can be told not to: its reference, reply and summary stay out of the
+/// person's own session history. Nothing reads a private worker's session
+/// back; each one is new and shut down after its turn. An adapter with no
+/// verified per-session switch (Codex ACP) keeps its policy as it is.
+fn private_request_session_metadata(
+    request: &luca_protocol::ResidentPrivateCognitionRequestV1,
+    metadata: Option<serde_json::Value>,
+) -> Result<Option<serde_json::Value>, AcpError> {
+    match request {
+        luca_protocol::ResidentPrivateCognitionRequestV1::InitiativePlanning { .. }
+        | luca_protocol::ResidentPrivateCognitionRequestV1::InitiativePursuit { .. } => {
+            nonpersisting_initiative_metadata(metadata)
+        }
+        luca_protocol::ResidentPrivateCognitionRequestV1::RuntimeTaskDelivery { .. }
+            if metadata
+                .as_ref()
+                .and_then(|value| value.get("claudeCode"))
+                .and_then(|value| value.get("options"))
+                .is_some_and(serde_json::Value::is_object) =>
+        {
+            nonpersisting_initiative_metadata(metadata)
+        }
+        _ => Ok(metadata),
+    }
+}
+
 #[cfg(test)]
 #[path = "initiative_native_smoke.rs"]
 mod initiative_native_smoke;
@@ -4082,6 +4103,63 @@ pub(crate) mod runtime_task_delivery_tests {
         assert!(!error.to_string().contains("PRIVATE_RESULT_REFERENCE"));
     }
 
+    #[test]
+    fn every_delivery_request_runs_in_a_session_the_adapter_never_saves() {
+        use crate::continuity_runtime_policy::*;
+        let owned = request();
+        let mut owned_codex = request();
+        owned_codex.runtime_family = "codex".into();
+        let note = sent_message_request(&"q".repeat(600), false);
+        let mut note_codex = sent_message_request(&"q".repeat(600), false);
+        note_codex.runtime_family = "codex".into();
+        for request in [owned, owned_codex, note, note_codex] {
+            let family = request.runtime_family.clone();
+            let envelope =
+                luca_protocol::ResidentPrivateCognitionRequestV1::RuntimeTaskDelivery { request };
+            // A Claude resident: the per-session switch is set.
+            let claude = private_continuity_runtime_policy(
+                ContinuityRuntimeAdapter {
+                    package: "claude-agent-acp",
+                    version: "0.61.0",
+                },
+                None,
+                &[],
+            )
+            .expect("supported policy");
+            let metadata = private_request_session_metadata(&envelope, claude.session_metadata)
+                .expect("delivery metadata")
+                .expect("strict session options");
+            assert_eq!(
+                metadata["claudeCode"]["options"]["persistSession"],
+                serde_json::json!(false),
+                "{family}"
+            );
+            assert_eq!(
+                metadata["claudeCode"]["options"]["tools"],
+                serde_json::json!([]),
+                "{family}"
+            );
+            // A Codex resident has no verified per-session switch: its policy
+            // stays exactly as it was, and the request is not refused.
+            let codex = private_continuity_runtime_policy(
+                ContinuityRuntimeAdapter {
+                    package: "codex-acp",
+                    version: "1.11.0",
+                },
+                None,
+                &[],
+            )
+            .expect("legacy policy");
+            let before = codex.session_metadata.clone();
+            assert_eq!(
+                private_request_session_metadata(&envelope, codex.session_metadata)
+                    .expect("codex delivery metadata"),
+                before,
+                "{family}"
+            );
+        }
+    }
+
     pub(crate) fn sent_message_request(
         reply: &str,
         truncated: bool,
@@ -4342,7 +4420,11 @@ async fn run_prompt_task_inner(
                         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
                     )
                 });
-                let output = if cancelled { None } else { fixed.ok().flatten() };
+                let output = if cancelled {
+                    None
+                } else {
+                    fixed.ok().flatten()
+                };
                 let outcome = if cancelled {
                     PromptOutcome::Cancelled
                 } else if output.is_some() {
