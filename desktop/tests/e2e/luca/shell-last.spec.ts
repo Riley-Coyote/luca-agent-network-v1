@@ -519,8 +519,7 @@ test("2: a mind running a task reads working, in their space and in the rail", a
     .evaluateAll((nodes) =>
       nodes.map((node) => ({
         home: node.closest<HTMLElement>("[data-home-group]")?.dataset.homeGroup,
-        tag:
-          node.querySelector(".luca-rail-tag")?.textContent?.trim() ?? null,
+        tag: node.querySelector(".luca-rail-tag")?.textContent?.trim() ?? null,
         title: node.querySelector(".luca-rail-session-title")?.textContent,
       })),
     );
