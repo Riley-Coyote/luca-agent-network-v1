@@ -173,12 +173,15 @@ pub(super) fn session_file_metadata_before(
     })
 }
 
+/// `left_out` holds the native ids the index must skip (Codex's copies of
+/// other apps' chats); Polyphonic's own sessions are not among them.
 pub(super) fn session_index_file_metadata(
     root: &Path,
     kind: ConnectedBrainSourceKindV1,
+    left_out: &HashSet<String>,
     known_visible: &impl Fn(&Path) -> bool,
 ) -> Result<Vec<SessionFileMetadata>, String> {
-    session_file_metadata_with_reuse(root, kind, &HashSet::new(), None, known_visible)
+    session_file_metadata_with_reuse(root, kind, left_out, None, known_visible)
 }
 
 fn session_file_metadata_with_reuse(

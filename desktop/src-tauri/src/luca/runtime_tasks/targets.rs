@@ -10,6 +10,7 @@ use std::{
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, Read},
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -17,6 +18,7 @@ use luca_protocol::{ConnectedBrainSourceKindV1, ConnectedBrainSourceStatusV1, Op
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::super::codex_copies;
 use super::super::connected_brain::{native_session_opaque_id, native_session_reference};
 #[path = "native_policy.rs"]
 mod native_policy;
@@ -36,6 +38,9 @@ const MAX_LISTED_TARGETS: usize = 50;
 /// Time kept back from choosing a list for resolving the sessions it chose.
 const RESOLVE_RESERVE: Duration = Duration::from_millis(600);
 const MAX_WORKSPACE_LABEL_CHARS: usize = 96;
+/// Said when Codex's copy record can't be read safely: the words an unreadable
+/// exclusion set already gives, so hand-offs withhold Codex chats the same way.
+const EXCLUSIONS_UNAVAILABLE: &str = "Session exclusions unavailable";
 /// The newest automated runs a list may carry, beyond its places for the person's own sessions.
 pub(super) const LISTED_AUTOMATED_RUNS: usize = 20;
 
@@ -176,6 +181,7 @@ pub(super) fn resolve_connected_session_target(
 ) -> Result<RuntimeTaskExistingTargetV1, String> {
     validate_source(source, runtime_family)?;
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
+    let copies = codex_copies_of(source, deadline)?;
     let relative_locator = find_selected_locator(
         source,
         session_ref,
@@ -183,6 +189,9 @@ pub(super) fn resolve_connected_session_target(
         MAX_LOOKUP_ENTRIES,
         MAX_LOOKUP_DEPTH,
     )?;
+    if let Some(id) = filename_session_uuid(Path::new(&relative_locator), source.source_kind) {
+        refuse_copy(id, excluded, &copies)?;
+    }
     let mut target = resolve_locator(
         source,
         session_ref,
@@ -222,6 +231,15 @@ pub(super) fn list_connected_session_targets(
     validate_source(source, runtime_family)?;
     let mut files = Vec::new();
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
+    // Codex's copies of other apps' chats are left out, without a word.
+    let copies = codex_copies_of(source, deadline)?;
+    let joined: HashSet<String>;
+    let excluded = if copies.is_empty() {
+        excluded
+    } else {
+        joined = excluded.union(&copies).cloned().collect();
+        &joined
+    };
     let outcome = visit_session_filenames(
         source,
         deadline,
@@ -355,6 +373,9 @@ pub(super) fn revalidate_connected_session_target(
             "The selected connected source changed; select the exact session again.".into(),
         );
     }
+    // Read again here, so a chat Codex copied after listing is refused too.
+    let copies = codex_copies_of(source, Instant::now() + LOOKUP_TIMEOUT)?;
+    refuse_copy(target.provider_session_id, excluded, &copies)?;
     let current = resolve_locator(
         source,
         &target.session_ref,
@@ -372,6 +393,33 @@ pub(super) fn revalidate_connected_session_target(
         return Err("The selected native session identity or working folder changed; confirmation is no longer valid.".into());
     }
     Ok(current)
+}
+
+/// Codex's copies of other apps' chats, for the profile this source reads;
+/// none for Claude Code. A record that can't be read safely fails the read.
+fn codex_copies_of(
+    source: &RuntimeTaskTargetSourceV1,
+    deadline: Instant,
+) -> Result<Arc<HashSet<String>>, String> {
+    if source.source_kind != ConnectedBrainSourceKindV1::CodexHistory {
+        return Ok(Arc::default());
+    }
+    codex_copies::copy_ids(&source.canonical_root, deadline)
+        .map_err(|_| EXCLUSIONS_UNAVAILABLE.to_owned())
+}
+
+/// A hand-off that names one of Codex's copies is refused in plain words.
+/// Polyphonic's own sessions keep their own refusal, given where they are read.
+fn refuse_copy(
+    id: Uuid,
+    excluded: &HashSet<String>,
+    copies: &HashSet<String>,
+) -> Result<(), String> {
+    let id = id.hyphenated().to_string();
+    if copies.contains(&id) && !excluded.contains(&id) {
+        return Err(codex_copies::COPY_REFUSAL.to_owned());
+    }
+    Ok(())
 }
 
 fn runtime_for_kind(kind: ConnectedBrainSourceKindV1) -> Result<&'static str, String> {

@@ -8,6 +8,8 @@ use super::*;
 mod native_policy_tests;
 #[path = "session_names_tests.rs"]
 mod session_names_tests;
+#[path = "targets_copies_tests.rs"]
+mod targets_copies_tests;
 
 /// A test's hook, run with each listed file's path before its metadata read.
 type ListedMetadataHook = Option<Box<dyn FnMut(&Path)>>;

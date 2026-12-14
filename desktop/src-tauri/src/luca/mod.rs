@@ -20,6 +20,7 @@ mod agent_inbox_send_store;
 pub(crate) mod artifact_backend;
 #[cfg(unix)]
 pub(crate) mod artifact_bridge;
+pub(crate) mod codex_copies;
 #[cfg(unix)]
 pub(crate) mod communication_bridge;
 pub(crate) mod communication_turn_registry;

@@ -21,7 +21,7 @@ pub(crate) fn desktop_source_bindings() -> SourceRuntimeBindingsV1 {
         }),
         profile_purpose: Arc::new(|state, selection, now| {
             let deadline = Instant::now().checked_add(Duration::from_secs(1))?;
-            let excluded = complete_exclusions(state, family(selection.kind()), deadline).ok()?;
+            let excluded = complete_exclusions_for(state, family(selection.kind()), Some(selection.transcript_root()), deadline).ok()?;
             if Instant::now() >= deadline {return None;}
             NativeProfilePurposeFactsV1::new(selection, now.clone(), excluded).ok()
         }),
@@ -221,6 +221,25 @@ pub(super) fn complete_exclusions(state:&AppState,family:&str,deadline:Instant)-
     let app=state.app_handle.lock().map_err(|_|AwarenessStoreError::Unavailable)?.clone().ok_or(AwarenessStoreError::Unavailable)?;
     read_complete_exclusions(&app.buzz_path().app_data_dir().map_err(|_|AwarenessStoreError::Unavailable)?,family,deadline)
 }
+/// Complete exclusions for one chosen folder: Polyphonic's own ledger, joined
+/// for Codex with the copies Codex made of other apps' chats, for the profile
+/// whose `sessions` folder is `sessions_root`.
+pub(super) fn complete_exclusions_for(state:&AppState,family:&str,sessions_root:Option<&Path>,deadline:Instant)->Result<HashSet<String>,AwarenessStoreError> {
+    let app=state.app_handle.lock().map_err(|_|AwarenessStoreError::Unavailable)?.clone().ok_or(AwarenessStoreError::Unavailable)?;
+    read_complete_exclusions_for(&app.buzz_path().app_data_dir().map_err(|_|AwarenessStoreError::Unavailable)?,family,sessions_root,deadline)
+}
+/// `complete_exclusions_for`, given the app's data folder.
+pub(super) fn read_complete_exclusions_for(app_data:&Path,family:&str,sessions_root:Option<&Path>,deadline:Instant)->Result<HashSet<String>,AwarenessStoreError> {
+    let mut excluded=read_complete_exclusions(app_data,family,deadline)?;
+    join_codex_copies(&mut excluded,family,sessions_root,deadline)?;Ok(excluded)
+}
+/// Join Codex's copies to a complete exclusion set. Copy records that can't be
+/// read safely deny, as an unreadable ledger does; no folder means no copies.
+pub(super) fn join_codex_copies(excluded:&mut HashSet<String>,family:&str,sessions_root:Option<&Path>,deadline:Instant)->Result<(),AwarenessStoreError> {
+    let Some(root)=sessions_root else {return Ok(());};
+    crate::luca::codex_copies::join_copies(excluded,family,root,deadline).map_err(|_|AwarenessStoreError::Unavailable)?;
+    if Instant::now()>=deadline {return Err(AwarenessStoreError::Unavailable);}Ok(())
+}
 /// Read only Polyphonic's body-free ledger, not a native profile or transcript.
 /// Partial/truncated/unknown records deny; no best-effort skipped exclusion set.
 pub(super) fn read_complete_exclusions(app_data:&Path,family:&str,deadline:Instant)->Result<HashSet<String>,AwarenessStoreError> {
@@ -259,7 +278,7 @@ pub(super) fn read_complete_exclusions(app_data:&Path,family:&str,deadline:Insta
                 if native.is_nil() || native.hyphenated().to_string()!=row.provider_session_id {return Err(AwarenessStoreError::Unavailable);}
                 excluded.insert(row.provider_session_id);
             }
-            if excluded.len()>4096 {return Err(AwarenessStoreError::Capacity);}
+            if excluded.len()>crate::luca::companion_awareness::native_profile::MAX_OWN_EXCLUDED_IDS {return Err(AwarenessStoreError::Capacity);}
         }
     }
     if Instant::now()>=deadline {return Err(AwarenessStoreError::Unavailable);}Ok(excluded)

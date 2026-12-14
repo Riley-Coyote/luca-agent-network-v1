@@ -1,6 +1,7 @@
 //! Local, body-free session attachments. Opaque IDs and a relative locator persist locally;
 //! paths are resolved from the connected source for an authorized resident turn.
 use crate::data_dir::BuzzPathExt;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use luca_protocol::{Hex64, OpaqueId};
@@ -9,8 +10,11 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 use super::{
-    connected_brain::native_session_reference, conversation_context::active_scope,
-    managed_dispatch_store::atomic_write_restricted, runtime_session_purpose,
+    codex_copies,
+    connected_brain::{native_session_reference, ConnectedBrainDiscoveryCandidateV1},
+    conversation_context::active_scope,
+    managed_dispatch_store::atomic_write_restricted,
+    runtime_session_purpose,
 };
 use crate::app_state::AppState;
 
@@ -28,6 +32,23 @@ fn record_path(root: &Path, owner: &str, relay: &str, conversation: &str) -> Pat
     let key = serde_json::json!([owner, relay, conversation]).to_string();
     root.join("session-attachments")
         .join(format!("{}.json", hex::encode(Sha256::digest(key))))
+}
+
+/// What an attachment may never name: Polyphonic's own sessions, and for a
+/// Codex source the copies Codex made of other apps' chats. Best effort, as
+/// the ledger read is: an unreadable copy record adds nothing.
+fn attachment_exclusions(
+    app_data: &Path,
+    runtime_id: &str,
+    candidate: &ConnectedBrainDiscoveryCandidateV1,
+) -> HashSet<String> {
+    let mut excluded = runtime_session_purpose::excluded_provider_session_ids(app_data, runtime_id);
+    codex_copies::join_copies_best_effort(
+        &mut excluded,
+        candidate.source_kind,
+        &candidate.canonical_root,
+    );
+    excluded
 }
 
 fn resolve(
@@ -48,11 +69,12 @@ fn resolve(
     let candidate = state
         .read_connected_brain_candidate(owner, &item.source_id)
         .map_err(|_| "Attached session source is disconnected or unavailable")?;
-    let excluded = runtime_session_purpose::excluded_provider_session_ids(
+    let excluded = attachment_exclusions(
         &app.buzz_path()
             .app_data_dir()
             .map_err(|_| "Local store unavailable")?,
         &item.runtime_id,
+        &candidate,
     );
     let mut metadata = native_session_reference(
         &candidate.canonical_root,
@@ -84,11 +106,12 @@ fn resolve_for_dispatch(
     }) {
         return Err("Attached session source is disconnected".into());
     }
-    let excluded = runtime_session_purpose::excluded_provider_session_ids(
+    let excluded = attachment_exclusions(
         &app.buzz_path()
             .app_data_dir()
             .map_err(|_| "Local store unavailable")?,
         &item.runtime_id,
+        &candidate,
     );
     let mut metadata = native_session_reference(
         &candidate.canonical_root,
@@ -168,6 +191,46 @@ pub(crate) fn for_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::luca::codex_copies::tests::{SyntheticCodexProfile, COPY_ID, REAL_ID};
+
+    /// Proof (f), attachment: a copy can't be attached; an unreadable copy
+    /// record leaves attachments as they are today.
+    #[test]
+    fn attachments_leave_codex_copies_out() {
+        let app_data = tempfile::tempdir().unwrap();
+        let profile = SyntheticCodexProfile::new();
+        let copy = profile.write_chat(COPY_ID, "A chat Codex copied in.");
+        let real = profile.write_chat(REAL_ID, "A chat made in Codex.");
+        let source = OpaqueId::parse("connected-synthetic-attachment").unwrap();
+        let candidate = ConnectedBrainDiscoveryCandidateV1 {
+            discovery_id: OpaqueId::parse("synthetic-discovery").unwrap(),
+            source_kind: luca_protocol::ConnectedBrainSourceKindV1::CodexHistory,
+            display_name: "Codex".into(),
+            canonical_root: profile.sessions.clone(),
+            item_count: 2,
+            earliest_at: None,
+            latest_at: None,
+            discovered_at: std::time::Instant::now(),
+        };
+        let attach = |locator: &str| {
+            let session =
+                crate::luca::connected_brain::native_session_opaque_id(&source, locator).unwrap();
+            native_session_reference(
+                &candidate.canonical_root,
+                candidate.source_kind,
+                &source,
+                &session,
+                locator,
+                &attachment_exclusions(app_data.path(), "codex", &candidate),
+            )
+        };
+        assert!(attach(&copy).is_ok());
+        profile.record_copies(&[COPY_ID]);
+        assert!(attach(&copy).is_err());
+        assert!(attach(&real).is_ok());
+        profile.write_record_bytes(b"not json");
+        assert!(attach(&copy).is_ok(), "best effort: as today");
+    }
     #[test]
     fn attachment_survives_disk_round_trip_without_absolute_paths_or_bodies() {
         let root = tempfile::tempdir().unwrap();

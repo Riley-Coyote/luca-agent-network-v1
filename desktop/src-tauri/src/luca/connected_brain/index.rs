@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
 
@@ -12,6 +12,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{repository, sessions, ConnectedBrainDiscoveryCandidateV1};
+use crate::luca::codex_copies;
 
 const INDEX_CHUNK_BYTES: usize = 4096;
 const MAX_CONNECTED_INDEX_ENTRIES: usize = 16_384;
@@ -232,9 +233,18 @@ fn build_index_with_limit(
             document_count
         }
         ConnectedBrainSourceKindV1::CodexHistory | ConnectedBrainSourceKindV1::ClaudeHistory => {
+            // Codex's copies of other apps' chats are never learned from. Best
+            // effort, like Brain's list: an unreadable record changes nothing.
+            let mut copies = HashSet::new();
+            codex_copies::join_copies_best_effort(
+                &mut copies,
+                candidate.source_kind,
+                &candidate.canonical_root,
+            );
             let inventory = sessions::session_index_file_metadata(
                 &candidate.canonical_root,
                 candidate.source_kind,
+                &copies,
                 &|path| {
                     let Some(relative) = path
                         .strip_prefix(&candidate.canonical_root)
@@ -467,6 +477,64 @@ mod tests {
 
         assert_eq!(hashes.len(), MAX_INDEXED_TOKEN_HASHES_PER_ENTRY);
         assert!(hashes.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    /// WP-90 ruling: Brain's search index never learns from Codex's copies.
+    #[test]
+    fn index_leaves_codex_copies_out_on_the_next_pass() {
+        use crate::luca::codex_copies::tests::{SyntheticCodexProfile, COPY_ID, REAL_ID};
+        let profile = SyntheticCodexProfile::new();
+        let copy = profile.write_chat(COPY_ID, "A chat Codex copied in.");
+        let real = profile.write_chat(REAL_ID, "A chat made in Codex.");
+        let source_id = OpaqueId::parse("source-synthetic-copies").unwrap();
+        let candidate = ConnectedBrainDiscoveryCandidateV1 {
+            discovery_id: OpaqueId::parse("discovery-synthetic-copies").unwrap(),
+            source_kind: ConnectedBrainSourceKindV1::CodexHistory,
+            display_name: "Codex".into(),
+            canonical_root: profile.sessions.clone(),
+            item_count: 2,
+            earliest_at: None,
+            latest_at: None,
+            discovered_at: std::time::Instant::now(),
+        };
+        let indexed = |built: &ConnectedBrainIndexBuildV1| {
+            built
+                .entries
+                .iter()
+                .map(|entry| entry.relative_locator.clone())
+                .chain(built.files.keys().cloned())
+                .collect::<BTreeSet<_>>()
+        };
+        let prior = |built: &ConnectedBrainIndexBuildV1| PriorIndex {
+            established: true,
+            expected_generation: None,
+            files: built.files.clone(),
+            entries: built.entries.clone(),
+        };
+        let first = build_index(&source_id, &candidate).unwrap();
+        assert_eq!(
+            indexed(&first),
+            BTreeSet::from([copy.clone(), real.clone()])
+        );
+        // An unreadable record changes nothing (best effort).
+        profile.write_record_bytes(b"not json");
+        let unchanged = build_index_incremental(&source_id, &candidate, &prior(&first)).unwrap();
+        assert_eq!(unchanged.entries, first.entries);
+        assert_eq!(unchanged.item_count, 2);
+        // The record appears: the next pass drops the copy, the real chat stays.
+        profile.record_copies(&[COPY_ID]);
+        let next = build_index_incremental(&source_id, &candidate, &prior(&first)).unwrap();
+        assert_eq!(indexed(&next), BTreeSet::from([real.clone()]));
+        assert_eq!(next.item_count, 1);
+        assert_eq!(
+            next.entries,
+            first
+                .entries
+                .iter()
+                .filter(|entry| entry.relative_locator == real)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

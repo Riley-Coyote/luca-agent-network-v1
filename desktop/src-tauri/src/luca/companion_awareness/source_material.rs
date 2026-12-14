@@ -13,7 +13,7 @@ use luca_protocol::{
 };
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -263,13 +263,54 @@ impl SelectedSourceSelectionV1 {
         }
         self.safe_exclusion_scope(excluded)
     }
+    /// The `sessions` folder of the Codex profile a picked Codex chat lives
+    /// in, whose copy record applies to it. None for other picks.
+    pub(super) fn codex_sessions_root(&self) -> Option<&Path> {
+        match self.class() {
+            SelectedSourceClassV1::CodexSessionMetadata
+            | SelectedSourceClassV1::CodexSessionVisibleExcerpts => {
+                crate::luca::codex_copies::sessions_root_above(self.metadata_locator().0)
+            }
+            _ => None,
+        }
+    }
+    /// Leave this picked chat out when Codex's record lists it as a copy of
+    /// another app's chat. Only its own id joins `excluded`: the picked chat's
+    /// handle checks no other chat, and keeps its own small limit. A record
+    /// that can't be read safely denies, as an unreadable ledger does.
+    pub(super) fn exclude_if_codex_copy(
+        &self,
+        excluded: &mut HashSet<String>,
+        deadline: Instant,
+    ) -> Result<(), AwarenessStoreError> {
+        let Some(root) = self.codex_sessions_root() else {
+            return Ok(());
+        };
+        let copies = crate::luca::codex_copies::copy_ids(root, deadline)
+            .map_err(|_| AwarenessStoreError::Unavailable)?;
+        if Instant::now() >= deadline {
+            return Err(AwarenessStoreError::Unavailable);
+        }
+        let stem = Path::new(self.metadata_locator().1)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        let id = stem
+            .get(stem.len().saturating_sub(36)..)
+            .and_then(|tail| uuid::Uuid::parse_str(tail).ok())
+            .map(|id| id.hyphenated().to_string());
+        if let Some(id) = id.filter(|id| copies.contains(id)) {
+            excluded.insert(id);
+        }
+        Ok(())
+    }
     pub(super) fn safe_exclusion_scope(
         &self,
         excluded: &HashSet<String>,
     ) -> Result<ExactSelectionExclusionFactsV1, AwarenessStoreError> {
         let (root, relative) = self.metadata_locator();
         if self.class().source_id(root, relative)? != self.key().source.source_id
-            || excluded.len() > 4096
+            || excluded.len() > crate::luca::companion_awareness::native_profile::MAX_EXCLUDED_IDS
         {
             return Err(AwarenessStoreError::Invalid);
         }
@@ -583,7 +624,8 @@ pub(crate) fn preload_source_facts_before(
             }
         }
     }
-    let mut cache = BTreeMap::<&'static str, Option<HashSet<String>>>::new();
+    // Keyed by folder too: each Codex profile has its own copies.
+    let mut cache = BTreeMap::<(&'static str, Option<PathBuf>), Option<HashSet<String>>>::new();
     let mut exact = Vec::new();
     for selection in selected {
         let family = match selection.class() {
@@ -597,9 +639,18 @@ pub(crate) fn preload_source_facts_before(
         let facts = match family {
             None => selection.safe_exclusion_scope(&empty).ok(),
             Some(family) => cache
-                .entry(family)
+                .entry((
+                    family,
+                    selection.codex_sessions_root().map(Path::to_path_buf),
+                ))
                 .or_insert_with(|| {
-                    super::profiles::complete_exclusions(state, family, deadline).ok()
+                    super::profiles::complete_exclusions_for(
+                        state,
+                        family,
+                        selection.codex_sessions_root(),
+                        deadline,
+                    )
+                    .ok()
                 })
                 .as_ref()
                 .and_then(|set| selection.safe_exclusion_scope(set).ok()),
@@ -613,9 +664,12 @@ pub(crate) fn preload_source_facts_before(
     for registration in profiles {
         let selection = &registration.selection;
         let family = super::profiles::family(selection.kind());
+        let root = selection.transcript_root();
         let excluded = cache
-            .entry(family)
-            .or_insert_with(|| super::profiles::complete_exclusions(state, family, deadline).ok());
+            .entry((family, Some(root.to_path_buf())))
+            .or_insert_with(|| {
+                super::profiles::complete_exclusions_for(state, family, Some(root), deadline).ok()
+            });
         let tokens = excluded.as_ref().and_then(|ids| {
             ids.iter()
                 .map(|id| selection.exclusion_token(id))

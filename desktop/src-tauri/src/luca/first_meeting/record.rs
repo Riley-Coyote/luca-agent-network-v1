@@ -26,7 +26,7 @@ use tauri::AppHandle;
 
 use super::{brief, guidance::MeetingGuidance, kickoff::record_path, MeetingPhase};
 use crate::luca::{
-    connected_brain::recent_native_session_references,
+    codex_copies, connected_brain::recent_native_session_references,
     managed_dispatch_store::atomic_write_restricted, owner_brain_store::ConnectedBrainCatalogV1,
     runtime_session_purpose,
 };
@@ -424,7 +424,8 @@ pub(super) fn discover_candidates(
         else {
             continue;
         };
-        let Ok(excluded) = runtime_session_purpose::exclusions_before(&root, runtime, deadline)
+        let Some(excluded) =
+            discovery_exclusions(&root, runtime, &candidate.canonical_root, deadline)
         else {
             continue;
         };
@@ -450,6 +451,22 @@ pub(super) fn discover_candidates(
     references
 }
 
+/// What discovery leaves out of one source: Polyphonic's own sessions, and for
+/// Codex the copies Codex made of other apps' chats, for the profile at
+/// `sessions_root`. None when either can't be read completely in time, so
+/// discovery skips the source rather than offer a session it should not.
+pub(super) fn discovery_exclusions(
+    app_data: &Path,
+    runtime: &str,
+    sessions_root: &Path,
+    deadline: Instant,
+) -> Option<HashSet<String>> {
+    let mut excluded =
+        runtime_session_purpose::exclusions_before(app_data, runtime, deadline).ok()?;
+    codex_copies::join_copies(&mut excluded, runtime, sessions_root, deadline).ok()?;
+    Some(excluded)
+}
+
 /// Body-free notes on the sources that are current right now.
 pub(super) fn brain_summaries(catalog: &ConnectedBrainCatalogV1) -> Vec<StoredBrainSource> {
     catalog
@@ -468,7 +485,56 @@ pub(super) fn brain_summaries(catalog: &ConnectedBrainCatalogV1) -> Vec<StoredBr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::luca::codex_copies::tests::{SyntheticCodexProfile, COPY_ID, REAL_ID};
     use tempfile::tempdir;
+
+    /// Proof (f), first meeting: discovery never offers Codex's copies, and an
+    /// unreadable copy record skips the source as an unreadable ledger does.
+    #[test]
+    fn discovery_leaves_codex_copies_out() {
+        let app_data = tempdir().unwrap();
+        let profile = SyntheticCodexProfile::new();
+        profile.write_chat(COPY_ID, "A chat Codex copied in.");
+        profile.write_chat(REAL_ID, "A chat made in Codex.");
+        let source = source("connected-synthetic-first-meeting");
+        let discovered = |excluded: &HashSet<String>| {
+            recent_native_session_references(
+                &profile.sessions,
+                ConnectedBrainSourceKindV1::CodexHistory,
+                &source,
+                excluded,
+                Instant::now() + std::time::Duration::from_secs(2),
+            )
+            .unwrap()
+            .iter()
+            .map(|reference| reference["session_id"].as_str().unwrap().to_owned())
+            .collect::<HashSet<_>>()
+        };
+        let deadline = || Instant::now() + std::time::Duration::from_secs(2);
+        let today =
+            discovery_exclusions(app_data.path(), "codex", &profile.sessions, deadline()).unwrap();
+        assert_eq!(
+            discovered(&today),
+            HashSet::from([COPY_ID.to_owned(), REAL_ID.to_owned()])
+        );
+        profile.record_copies(&[COPY_ID]);
+        let excluded =
+            discovery_exclusions(app_data.path(), "codex", &profile.sessions, deadline()).unwrap();
+        assert_eq!(discovered(&excluded), HashSet::from([REAL_ID.to_owned()]));
+        // Claude Code sources are not Codex's to copy into.
+        assert!(discovery_exclusions(
+            app_data.path(),
+            "claude_code",
+            &profile.sessions,
+            deadline()
+        )
+        .unwrap()
+        .is_empty());
+        profile.write_record_bytes(b"{\"records\": [{\"imported_thread_id\": 7}]}");
+        assert!(
+            discovery_exclusions(app_data.path(), "codex", &profile.sessions, deadline()).is_none()
+        );
+    }
 
     fn owner() -> Hex64 {
         Hex64::parse("a".repeat(64)).unwrap()

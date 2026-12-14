@@ -6,13 +6,17 @@
 use crate::data_dir::BuzzPathExt;
 use crate::{
     app_state::AppState,
-    luca::{connected_brain, owner_brain_store, resident_registry, runtime_session_purpose},
+    luca::{
+        codex_copies, connected_brain, owner_brain_store, resident_registry,
+        runtime_session_purpose,
+    },
 };
 use luca_protocol::{
     BrainGrantStateV1, ConnectedBrainSourceKindV1, ConnectedBrainSourceStatusV1, Hex64, OpaqueId,
     RepositoryToolOperationV1, RepositoryToolReceiptStatusV1, RepositoryWorkGrantStateV1,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -148,6 +152,24 @@ pub struct ConnectedRuntimeSessionContextViewV1 {
 fn owner_pubkey(state: &AppState) -> Result<Hex64, String> {
     Hex64::parse(state.signing_keys()?.public_key().to_hex())
         .map_err(|_| "active owner identity is invalid".to_owned())
+}
+
+/// Polyphonic's own sessions, joined for a Codex source with the copies Codex
+/// made of other apps' chats. Best effort, as the ledger read is: a source
+/// whose folder or copy record can't be read keeps only Polyphonic's own.
+/// `sessions_root` is asked for only for a Codex source.
+fn source_exclusions(
+    own: &HashSet<String>,
+    kind: ConnectedBrainSourceKindV1,
+    sessions_root: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> HashSet<String> {
+    let mut excluded = own.clone();
+    if kind == ConnectedBrainSourceKindV1::CodexHistory {
+        if let Some(root) = sessions_root() {
+            codex_copies::join_copies_best_effort(&mut excluded, kind, &root);
+        }
+    }
+    excluded
 }
 
 fn kind_value(kind: ConnectedBrainSourceKindV1) -> &'static str {
@@ -535,11 +557,21 @@ pub async fn list_connected_runtime_sessions(
         let mut had_source_failure = false;
         let mut read_budget = connected_brain::SessionReadBudget::for_rail_list();
         for source in sources {
+            let excluded = source_exclusions(
+                &excluded_provider_session_ids,
+                source.source.source_kind,
+                || {
+                    state
+                        .read_connected_brain_candidate(&owner, &source.source.source_id)
+                        .ok()
+                        .map(|candidate| candidate.canonical_root)
+                },
+            );
             let listed = match state.read_connected_brain_sessions(
                 &owner,
                 &source.source.source_id,
                 &mut read_budget,
-                &excluded_provider_session_ids,
+                &excluded,
             ) {
                 Ok(listed) => listed,
                 Err(error) => {
@@ -623,11 +655,21 @@ pub async fn get_connected_runtime_session_context(
             source.source.source_kind == kind
                 && source.source.status != ConnectedBrainSourceStatusV1::Disconnected
         }) {
+            let excluded = source_exclusions(
+                &excluded_provider_session_ids,
+                source.source.source_kind,
+                || {
+                    state
+                        .read_connected_brain_candidate(&owner, &source.source.source_id)
+                        .ok()
+                        .map(|candidate| candidate.canonical_root)
+                },
+            );
             let context = match state.read_connected_brain_session_context(
                 &owner,
                 &source.source.source_id,
                 &session_id,
-                &excluded_provider_session_ids,
+                &excluded,
             ) {
                 Ok(context) => context,
                 Err(error) => {
@@ -838,9 +880,12 @@ pub async fn revoke_connected_brain_resident(
 }
 
 #[cfg(test)]
+#[path = "connected_brain_copies_tests.rs"]
+mod copies_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn session_source_failures_are_isolated_without_masking_authority_failures() {
         assert_eq!(

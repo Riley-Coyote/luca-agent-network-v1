@@ -9,7 +9,6 @@ use crate::luca::{
     connected_brain::recent_native_session_references,
     conversation_context::active_scope,
     owner_brain_store::{effective_grant_state, ConnectedBrainCatalogV1},
-    runtime_session_purpose,
 };
 use crate::{app_state::AppState, data_dir::BuzzPathExt, relay};
 use luca_protocol::{
@@ -257,7 +256,8 @@ fn references(
         if !granted(&fresh, id, owner, resident, binding, egress) {
             continue;
         }
-        let excluded = runtime_session_purpose::exclusions_before(&root, runtime, deadline).ok()?;
+        let excluded =
+            record::discovery_exclusions(&root, runtime, &candidate.canonical_root, deadline)?;
         if let Ok(items) = recent_native_session_references(
             &candidate.canonical_root,
             candidate.source_kind,

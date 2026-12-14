@@ -123,7 +123,12 @@ impl InitialSampleApprovalV1 {
             self.check_cancelled(cancelled)?;
             let selection = &source.selection;
             let (kind, provider) = family(selection.kind());
-            let excluded = initial_context_exclusions(state, provider, self.deadline)?;
+            let excluded = initial_context_exclusions(
+                state,
+                provider,
+                selection.transcript_root(),
+                self.deadline,
+            )?;
             let found = self.with_source(state, index, |_| {
                 self.check_cancelled(cancelled)?;
                 connected_brain::initial_session_locators(
@@ -160,7 +165,12 @@ impl InitialSampleApprovalV1 {
             self.check_cancelled(cancelled)?;
             let selection = &self.sources[index].selection;
             let (kind, provider) = family(selection.kind());
-            let excluded = initial_context_exclusions(state, provider, self.deadline)?;
+            let excluded = initial_context_exclusions(
+                state,
+                provider,
+                selection.transcript_root(),
+                self.deadline,
+            )?;
             let result = self.with_source(state, index, |_| {
                 self.check_cancelled(cancelled)?;
                 let root = selection.transcript_root();

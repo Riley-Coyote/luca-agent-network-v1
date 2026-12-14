@@ -51,14 +51,16 @@ pub(crate) use material::{
 pub(crate) use material::{synthetic_reply_lease, synthetic_sweep};
 pub(crate) use profiles::desktop_source_bindings;
 
-/// Complete private-purpose exclusions for an explicitly approved initial read.
-/// This reads only Polyphonic's body-free ledger, never a harness transcript.
+/// Complete private-purpose exclusions for an explicitly approved initial read
+/// of the folder `sessions_root`: Polyphonic's body-free ledger and, for Codex,
+/// Codex's record of its copies of other apps' chats. Never a harness transcript.
 pub(crate) fn initial_context_exclusions(
     state: &AppState,
     family: &str,
+    sessions_root: &std::path::Path,
     deadline: Instant,
 ) -> Result<std::collections::HashSet<String>, AwarenessStoreError> {
-    profiles::complete_exclusions(state, family, deadline)
+    profiles::complete_exclusions_for(state, family, Some(sessions_root), deadline)
 }
 
 const MAX_ACTIVE_SCOPES: usize = 64;
@@ -798,8 +800,11 @@ impl SourceEngine {
             .find(|selection| selection.key() == key)
             .ok_or(AwarenessStoreError::Missing)?;
         let started = Instant::now();
-        let excluded = (self.bindings.exact_exclusions)(state, key, selection.class(), &utc_now()?)
-            .ok_or(AwarenessStoreError::Unavailable)?;
+        let mut excluded =
+            (self.bindings.exact_exclusions)(state, key, selection.class(), &utc_now()?)
+                .ok_or(AwarenessStoreError::Unavailable)?;
+        // A picked Codex chat that Codex copied from another app is never followed.
+        selection.exclude_if_codex_copy(&mut excluded, started + Duration::from_secs(1))?;
         if started.elapsed() > Duration::from_secs(1) {
             return Err(AwarenessStoreError::Unavailable);
         }
@@ -941,7 +946,7 @@ impl SourceEngine {
                 let updated = if started.elapsed() <= Duration::from_secs(1) {
                     exclusions
                         .ok_or(AwarenessStoreError::Unavailable)
-                        .and_then(|excluded| {
+                        .and_then(|mut excluded| {
                             let selected = self
                                 .catalog
                                 .as_ref()
@@ -950,6 +955,10 @@ impl SourceEngine {
                                 .into_iter()
                                 .find(|selection| selection.key() == &key)
                                 .ok_or(AwarenessStoreError::Missing)?;
+                            selected.exclude_if_codex_copy(
+                                &mut excluded,
+                                started + Duration::from_secs(1),
+                            )?;
                             let material = selected
                                 .safe_exclusion_scope(&excluded)?
                                 .material

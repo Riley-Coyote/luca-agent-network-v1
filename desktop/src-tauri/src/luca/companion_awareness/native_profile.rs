@@ -26,7 +26,11 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_TRACKED_CHILDREN: usize = 32;
-const MAX_EXCLUDED_IDS: usize = 4096;
+/// The most of Polyphonic's own sessions one exclusion set may hold.
+pub(crate) const MAX_OWN_EXCLUDED_IDS: usize = 4096;
+/// Polyphonic's own sessions plus every copy Codex's record may list.
+pub(crate) const MAX_EXCLUDED_IDS: usize =
+    MAX_OWN_EXCLUDED_IDS + crate::luca::codex_copies::MAX_COPY_IDS;
 const MAX_METADATA_BYTES: usize = 256 * 1024;
 const MAX_METADATA_LINES: usize = 64;
 const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
