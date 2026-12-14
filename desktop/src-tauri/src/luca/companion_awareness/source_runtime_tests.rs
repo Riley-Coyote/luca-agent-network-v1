@@ -429,3 +429,114 @@ fn retained_exact_exclusions_are_pure_bound_and_do_not_read_a_transcript() {
         )
         .is_err());
 }
+
+/// A Codex chat at `<root>/sessions/2026/12/13/`, picked the way the picker
+/// picks it (its own folder), with Codex's record kept beside `sessions`.
+pub(super) fn pick_codex_chat(
+    fixture: &Fixture,
+    engine: &mut SourceEngine,
+    native_id: &str,
+) -> SelectedSourceSelectionV1 {
+    let folder = fixture.root.join("sessions/2026/12/13");
+    fs::create_dir_all(&folder).unwrap();
+    let relative = format!("rollout-2026-12-13T20-00-00-{native_id}.jsonl");
+    write_codex_chat(&folder.join(&relative));
+    let class = SelectedSourceClassV1::CodexSessionMetadata;
+    let key = fixture.grant(class.source_id(&folder, &relative).unwrap(), true);
+    let selection = SelectedSourceSelectionV1::new(key, class, folder, relative).unwrap();
+    let live = LiveAwarenessOwner::authenticate(&fixture.state).unwrap();
+    engine
+        .catalog
+        .as_mut()
+        .unwrap()
+        .select(&live, selection.clone())
+        .unwrap();
+    selection
+}
+fn write_codex_chat(path: &std::path::Path) {
+    let body = serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"PICKED_CODEX_CHAT_SENTINEL"}}).to_string();
+    fs::write(path, body).unwrap();
+}
+pub(super) fn record_codex_copies(fixture: &Fixture, ids: &[&str]) {
+    fs::write(
+        fixture.root.join("external_agent_session_imports.json"),
+        crate::luca::codex_copies::tests::record_json(ids),
+    )
+    .unwrap();
+}
+fn no_own_exclusions() -> SourceRuntimeBindingsV1 {
+    SourceRuntimeBindingsV1 {
+        exact_exclusions: Arc::new(|_, _, _, _| Some(HashSet::new())),
+        ..Default::default()
+    }
+}
+
+/// Pins resume's join: a picked Codex chat that Codex copied is never followed.
+#[test]
+fn resume_never_follows_a_picked_codex_copy() {
+    use crate::luca::codex_copies::tests::{COPY_ID, REAL_ID};
+    let fixture = Fixture::new();
+    let mut engine = engine(&fixture, no_own_exclusions());
+    let copy = pick_codex_chat(&fixture, &mut engine, COPY_ID);
+    let real = pick_codex_chat(&fixture, &mut engine, REAL_ID);
+    record_codex_copies(&fixture, &[COPY_ID]);
+    assert_eq!(
+        engine.resume(&fixture.state, copy.key(), HashSet::new()),
+        Err(AwarenessStoreError::Unavailable)
+    );
+    engine
+        .resume(&fixture.state, real.key(), HashSet::new())
+        .unwrap();
+    // No record: as today.
+    fs::remove_file(fixture.root.join("external_agent_session_imports.json")).unwrap();
+    engine
+        .resume(&fixture.state, copy.key(), HashSet::new())
+        .unwrap();
+    engine.close(&fixture.state.companion_awareness);
+}
+
+/// Pins the refresh's join: a followed pick that Codex's record later names
+/// as a copy is dropped at the next capture and reads as excluded.
+#[test]
+fn refresh_drops_a_followed_pick_once_it_is_known_as_a_codex_copy() {
+    use crate::luca::codex_copies::tests::COPY_ID;
+    let fixture = Fixture::new();
+    let mut engine = engine(&fixture, no_own_exclusions());
+    let copy = pick_codex_chat(&fixture, &mut engine, COPY_ID);
+    engine
+        .resume(&fixture.state, copy.key(), HashSet::new())
+        .unwrap();
+    engine.sample(&fixture.state, &now());
+    let first = snapshot(&engine).references();
+    assert_eq!(first.len(), 1, "no record: followed as today");
+    record_codex_copies(&fixture, &[COPY_ID]);
+    let (folder, relative) = copy.metadata_locator();
+    write_codex_chat(&folder.join(relative));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while engine.delay().is_none_or(|delay| delay != Duration::ZERO) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(engine.delay().is_some_and(|delay| delay == Duration::ZERO));
+    engine.sample(&fixture.state, &now());
+    assert!(snapshot(&engine).references().is_empty());
+    assert_eq!(
+        snapshot(&engine)
+            .resolve(&first[0], false, |_, _| None)
+            .material_state,
+        AwarenessMaterialStateV1::Excluded
+    );
+    engine.close(&fixture.state.companion_awareness);
+}
+/// An app data folder holding an empty private purpose ledger.
+pub(super) fn empty_app_data() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let app_data = temp.path().canonicalize().unwrap();
+    let ledger = app_data.join("luca/runtime-session-purposes");
+    fs::create_dir_all(&ledger).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&ledger, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    (temp, app_data)
+}

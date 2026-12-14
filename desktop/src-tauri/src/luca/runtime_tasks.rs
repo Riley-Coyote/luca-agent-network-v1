@@ -35,6 +35,8 @@ mod host_events;
 mod host_io;
 mod lifecycle;
 mod native_sources;
+#[cfg(not(test))]
+pub(crate) use native_sources::current_codex_home;
 mod provider_scope;
 mod session_activity;
 mod session_check;

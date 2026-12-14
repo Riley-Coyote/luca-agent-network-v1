@@ -225,8 +225,15 @@ pub(super) fn complete_exclusions(state:&AppState,family:&str,deadline:Instant)-
 /// for Codex with the copies Codex made of other apps' chats, for the profile
 /// whose `sessions` folder is `sessions_root`.
 pub(super) fn complete_exclusions_for(state:&AppState,family:&str,sessions_root:Option<&Path>,deadline:Instant)->Result<HashSet<String>,AwarenessStoreError> {
+    read_complete_exclusions_for(&app_data_dir(state)?,family,sessions_root,deadline)
+}
+/// The app's data folder, where Polyphonic's own ledger lives. Tests have no
+/// app, so they name a synthetic folder instead.
+fn app_data_dir(state:&AppState)->Result<std::path::PathBuf,AwarenessStoreError> {
+    #[cfg(test)]
+    if let Some(folder)=crate::luca::codex_copies::tests::app_data_for_this_test() {return Ok(folder);}
     let app=state.app_handle.lock().map_err(|_|AwarenessStoreError::Unavailable)?.clone().ok_or(AwarenessStoreError::Unavailable)?;
-    read_complete_exclusions_for(&app.buzz_path().app_data_dir().map_err(|_|AwarenessStoreError::Unavailable)?,family,sessions_root,deadline)
+    app.buzz_path().app_data_dir().map_err(|_|AwarenessStoreError::Unavailable)
 }
 /// `complete_exclusions_for`, given the app's data folder.
 pub(super) fn read_complete_exclusions_for(app_data:&Path,family:&str,sessions_root:Option<&Path>,deadline:Instant)->Result<HashSet<String>,AwarenessStoreError> {

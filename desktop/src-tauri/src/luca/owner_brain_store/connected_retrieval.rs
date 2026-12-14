@@ -74,13 +74,20 @@ pub(super) fn connected_candidates(
             continue;
         }
         let binding = find_connected_binding(generation, namespace, namespace_key, &source_id)?;
-        let entries = load_connected_entries(
+        let mut entries = load_connected_entries(
             generation,
             &address,
             namespace_key,
             &manifest,
             request.deadline,
         )?;
+        // An index stored before a chat was known to be Codex's copy must not
+        // serve it; the next index pass drops it for good.
+        crate::luca::codex_copies::leave_out_stored_copies(
+            &mut entries,
+            manifest.source.source_kind,
+            Path::new(&binding.canonical_root),
+        );
         let mut ranked = entries
             .into_iter()
             .filter_map(|entry| {

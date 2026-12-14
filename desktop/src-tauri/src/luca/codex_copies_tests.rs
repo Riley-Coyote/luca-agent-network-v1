@@ -10,30 +10,125 @@ use tempfile::{tempdir, TempDir};
 
 use super::*;
 
+/// What a test does to the record in the middle of a read.
+type ReadHook = Box<dyn FnMut(&Path)>;
+
+thread_local! {
+    /// The Codex home this test's reads treat as the one hand-offs read.
+    static CODEX_HOME_FOR_THIS_TEST: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's chance to change the record while it is being read.
+    static WHILE_READING: std::cell::RefCell<Option<ReadHook>> =
+        std::cell::RefCell::new(None);
+}
+
+thread_local! {
+    /// The app data folder awareness reads Polyphonic's ledger from, in tests
+    /// (there is no app to ask).
+    static APP_DATA_FOR_THIS_TEST: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Called by awareness, in tests only: the app data folder this test named.
+pub(crate) fn app_data_for_this_test() -> Option<PathBuf> {
+    APP_DATA_FOR_THIS_TEST.with(|folder| folder.borrow().clone())
+}
+
+/// Run `body` with `folder` as the app's data folder, on this thread only.
+pub(crate) fn with_app_data<T>(folder: &Path, body: impl FnOnce() -> T) -> T {
+    APP_DATA_FOR_THIS_TEST.with(|cell| *cell.borrow_mut() = Some(folder.to_path_buf()));
+    let result = body();
+    APP_DATA_FOR_THIS_TEST.with(|cell| *cell.borrow_mut() = None);
+    result
+}
+
+/// Called by the reader, in tests only: the home this test named, if any.
+pub(super) fn codex_home_for_this_test() -> Option<PathBuf> {
+    CODEX_HOME_FOR_THIS_TEST.with(|home| home.borrow().clone())
+}
+
+/// Called by the reader, in tests only, after the bytes are read.
+pub(super) fn while_reading(path: &Path) {
+    WHILE_READING.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
+}
+
+/// Run `body` with `home` as the Codex home hand-offs read, on this thread only.
+pub(crate) fn with_codex_home<T>(home: &Path, body: impl FnOnce() -> T) -> T {
+    CODEX_HOME_FOR_THIS_TEST.with(|cell| *cell.borrow_mut() = Some(home.to_path_buf()));
+    let result = body();
+    CODEX_HOME_FOR_THIS_TEST.with(|cell| *cell.borrow_mut() = None);
+    result
+}
+
 /// A copy's id, as Codex writes it.
 pub(crate) const COPY_ID: &str = "11111111-2222-4333-8444-555555555555";
 /// A chat made in Codex itself.
 pub(crate) const REAL_ID: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 
-/// A throwaway Codex profile: `<home>/sessions`, with Codex's record beside it.
+/// A throwaway Codex profile: a Codex home holding Codex's record, and the
+/// canonical folder its chats are really in.
 pub(crate) struct SyntheticCodexProfile {
-    _home: TempDir,
+    _folders: Vec<TempDir>,
+    /// The Codex home, where Codex writes its record.
+    pub(crate) home: PathBuf,
+    /// The canonical folder the chats are in: `<home>/sessions`, or where a
+    /// linked `sessions` points.
     pub(crate) sessions: PathBuf,
 }
 
 impl SyntheticCodexProfile {
+    /// `<home>/sessions` as a real folder.
     pub(crate) fn new() -> Self {
-        let home = tempdir().unwrap();
-        let sessions = home.path().canonicalize().unwrap().join("sessions");
+        let folder = tempdir().unwrap();
+        let home = folder.path().canonicalize().unwrap();
+        let sessions = home.join("sessions");
         fs::create_dir_all(&sessions).unwrap();
         Self {
-            _home: home,
+            _folders: vec![folder],
+            home,
             sessions,
         }
     }
 
+    /// `<home>/sessions` as a link to a folder elsewhere named `target_name`.
+    #[cfg(unix)]
+    pub(crate) fn linked(target_name: &str) -> Self {
+        let home_folder = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        let home = home_folder.path().canonicalize().unwrap();
+        let target = elsewhere.path().canonicalize().unwrap().join(target_name);
+        fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, home.join("sessions")).unwrap();
+        Self {
+            _folders: vec![home_folder, elsewhere],
+            home,
+            sessions: target.canonicalize().unwrap(),
+        }
+    }
+
+    /// Every layout a Codex home may have: a real `sessions` folder, a link to
+    /// a folder with another name, and a link to a `sessions` folder elsewhere.
+    pub(crate) fn every_layout() -> Vec<(&'static str, Self)> {
+        let mut layouts = vec![("real sessions folder", Self::new())];
+        #[cfg(unix)]
+        layouts.extend([
+            ("linked to another name", Self::linked("rollouts")),
+            ("linked to sessions elsewhere", Self::linked("sessions")),
+        ]);
+        layouts
+    }
+
+    /// Run `body` with this profile's home as the Codex home hand-offs read.
+    pub(crate) fn as_codex_home<T>(&self, body: impl FnOnce() -> T) -> T {
+        with_codex_home(&self.home, body)
+    }
+
     pub(crate) fn record_path(&self) -> PathBuf {
-        self.sessions.parent().unwrap().join(RECORD_FILE_NAME)
+        self.home.join(RECORD_FILE_NAME)
     }
 
     /// Write Codex's import record, shaped as Codex writes it, listing `ids`.
@@ -61,23 +156,26 @@ impl SyntheticCodexProfile {
     /// A chat made by the Codex app, with one visible message from the person.
     /// Returns its locator, relative to `sessions`.
     pub(crate) fn write_chat(&self, id: &str, text: &str) -> String {
-        let locator = format!("2026/12/13/rollout-2026-12-13T20-00-00-{id}.jsonl");
-        let path = self.sessions.join(&locator);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let home = self.sessions.parent().unwrap();
-        let rows = [
-            serde_json::json!({"type": "session_meta", "payload": {
-                "id": id, "cwd": home, "source": "vscode", "originator": "Codex Desktop"}}),
-            serde_json::json!({"type": "event_msg", "payload": {
-                "type": "user_message", "message": text}}),
-        ];
-        let body = rows
-            .iter()
-            .map(|row| format!("{row}\n"))
-            .collect::<String>();
-        fs::write(path, body).unwrap();
-        locator
+        write_chat_in(&self.sessions, &self.home, id, text)
     }
+}
+
+fn write_chat_in(sessions: &Path, cwd: &Path, id: &str, text: &str) -> String {
+    let locator = format!("2026/12/13/rollout-2026-12-13T20-00-00-{id}.jsonl");
+    let path = sessions.join(&locator);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let rows = [
+        serde_json::json!({"type": "session_meta", "payload": {
+            "id": id, "cwd": cwd, "source": "vscode", "originator": "Codex Desktop"}}),
+        serde_json::json!({"type": "event_msg", "payload": {
+            "type": "user_message", "message": text}}),
+    ];
+    let body = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    fs::write(path, body).unwrap();
+    locator
 }
 
 /// `count` distinct synthetic copy ids, none equal to `COPY_ID` or `REAL_ID`.
@@ -178,8 +276,6 @@ fn a_record_that_cannot_be_read_safely_is_refused() {
         ("records not an array", br#"{"records": {}}"#.to_vec()),
         ("records null", br#"{"records": null}"#.to_vec()),
         ("not an object", br#"[]"#.to_vec()),
-        ("missing id", br#"{"records": [{"title": "t"}]}"#.to_vec()),
-        ("null id", entry(serde_json::Value::Null).into_bytes()),
         ("number id", entry(serde_json::json!(7)).into_bytes()),
         (
             "not a UUID",
@@ -191,7 +287,7 @@ fn a_record_that_cannot_be_read_safely_is_refused() {
             good["records"]
                 .as_array_mut()
                 .unwrap()
-                .push(serde_json::json!({"imported_thread_id": ""}));
+                .push(serde_json::json!({"imported_thread_id": "copy-of-nothing"}));
             good.to_string().into_bytes()
         }),
     ];
@@ -356,4 +452,107 @@ fn a_record_past_the_copy_limit_is_refused() {
     let mut excluded = HashSet::new();
     assert!(join_copies(&mut excluded, "codex", &profile.sessions, budget()).is_err());
     assert!(excluded.is_empty());
+}
+
+/// WP-90 ruling 4: a row that names no thread is skipped, not unreadable.
+#[test]
+fn rows_that_name_no_thread_are_skipped() {
+    let profile = SyntheticCodexProfile::new();
+    let record = serde_json::json!({"records": [
+        {"imported_thread_id": COPY_ID},
+        {"title": "no id at all"},
+        {"imported_thread_id": null},
+        {"imported_thread_id": ""},
+        {"imported_thread_id": "00000000-0000-0000-0000-000000000000"},
+    ]});
+    profile.write_record_bytes(record.to_string().as_bytes());
+    assert_eq!(
+        *copy_ids(&profile.sessions, soon()).unwrap(),
+        ids(&[COPY_ID])
+    );
+    // A non-empty id that isn't a UUID still makes the record unreadable.
+    let bad = serde_json::json!({"records": [{"imported_thread_id": COPY_ID},
+        {"imported_thread_id": "copy-of-nothing"}]});
+    profile.write_record_bytes(bad.to_string().as_bytes());
+    assert!(copy_ids(&profile.sessions, soon()).is_err());
+}
+
+/// WP-90 ruling 5: a record that changes once mid-read is read again; one
+/// that keeps changing is unreadable.
+#[test]
+fn a_record_changed_mid_read_is_read_once_more() {
+    let profile = SyntheticCodexProfile::new();
+    // Every rewrite has more rows than the last, so no two are the same file.
+    let written = std::rc::Rc::new(std::cell::Cell::new(1_usize));
+    let rewrites = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let set_hook = |limit: usize| {
+        let written = std::rc::Rc::clone(&written);
+        let rewrites = std::rc::Rc::clone(&rewrites);
+        rewrites.set(0);
+        WHILE_READING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                if rewrites.get() < limit {
+                    rewrites.set(rewrites.get() + 1);
+                    written.set(written.get() + 1);
+                    let next = many_ids(written.get());
+                    let next = next.iter().map(String::as_str).collect::<Vec<_>>();
+                    fs::write(path, record_json(&next)).unwrap();
+                }
+            }));
+        });
+    };
+    profile.record_copies(&[COPY_ID]);
+    // Changed once: the second read sees the new record.
+    set_hook(1);
+    let expected = many_ids(2).into_iter().collect::<HashSet<_>>();
+    assert_eq!(*copy_ids(&profile.sessions, soon()).unwrap(), expected);
+    assert_eq!(rewrites.get(), 1);
+    // Changed during both reads: unreadable.
+    profile.record_copies(&[REAL_ID]);
+    set_hook(2);
+    assert_eq!(
+        copy_ids(&profile.sessions, soon()).err(),
+        Some(CopyRecordUnreadable)
+    );
+    assert_eq!(rewrites.get(), 2);
+    WHILE_READING.with(|hook| *hook.borrow_mut() = None);
+}
+
+/// WP-90 ruling 3: the record is read in the Codex home hand-offs read, even
+/// when its `sessions` is a link to a folder with another name, or to a
+/// `sessions` folder that lives elsewhere.
+#[test]
+fn the_record_is_found_in_the_codex_home_whatever_sessions_links_to() {
+    for (layout, profile) in SyntheticCodexProfile::every_layout() {
+        profile.record_copies(&[COPY_ID]);
+        let home_sessions = canonical_sessions_of(&profile.home);
+        assert_eq!(home_sessions.as_deref(), Some(profile.sessions.as_path()));
+        assert_eq!(
+            *copy_ids_in(&profile.sessions, Some(&profile.home), soon()).unwrap(),
+            ids(&[COPY_ID]),
+            "{layout}"
+        );
+        let day = profile.sessions.join("2026/12/13");
+        assert_eq!(
+            sessions_root_above_in(&day, home_sessions.as_deref()),
+            Some(profile.sessions.as_path()),
+            "{layout}"
+        );
+        profile.as_codex_home(|| {
+            assert_eq!(
+                *copy_ids(&profile.sessions, soon()).unwrap(),
+                ids(&[COPY_ID])
+            );
+            assert_eq!(sessions_root_above(&day), Some(profile.sessions.as_path()));
+        });
+        if layout != "real sessions folder" {
+            // Without the home, a linked folder has no record beside it.
+            assert!(
+                copy_ids_in(&profile.sessions, None, soon())
+                    .unwrap()
+                    .is_empty(),
+                "{layout}"
+            );
+        }
+    }
 }

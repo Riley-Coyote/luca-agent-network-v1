@@ -745,3 +745,119 @@ fn reading_material_follows_the_row_window() {
             .source_fresh
     );
 }
+
+/// Pins the preload's join for exact picks: retained facts for a picked Codex
+/// chat that Codex copied read as excluded.
+#[test]
+fn preload_reads_a_picked_codex_copy_as_excluded() {
+    use super::super::tests::{empty_app_data, engine, pick_codex_chat, record_codex_copies};
+    use crate::luca::codex_copies::tests::{with_app_data, COPY_ID, REAL_ID};
+    use crate::luca::companion_awareness::selected_files::tests::{now, Fixture};
+    let fixture = Fixture::new();
+    let mut engine = engine(&fixture, Default::default());
+    let copy = pick_codex_chat(&fixture, &mut engine, COPY_ID);
+    let real = pick_codex_chat(&fixture, &mut engine, REAL_ID);
+    let (_temp, app_data) = empty_app_data();
+    let owner = copy.key().source.owner_pubkey.clone();
+    let resident = copy.key().resident_pubkey.clone();
+    // The app's source runtime would hold the live owner; there is no app here.
+    fixture.state.companion_sources.facts.lock().unwrap().owner = Some(owner.clone());
+    let state_of = |picked: &SelectedSourceSelectionV1| {
+        let facts = with_app_data(&app_data, || {
+            preload_retained_source_facts(&fixture.state, &owner, &resident, &now())
+        })
+        .unwrap();
+        facts
+            .exact
+            .iter()
+            .find(|entry| &entry.key == picked.key())
+            .unwrap()
+            .facts
+            .material_state
+    };
+    assert_eq!(
+        state_of(&copy),
+        AwarenessMaterialStateV1::Available,
+        "no record: as today"
+    );
+    record_codex_copies(&fixture, &[COPY_ID]);
+    assert_eq!(state_of(&copy), AwarenessMaterialStateV1::Excluded);
+    assert_eq!(state_of(&real), AwarenessMaterialStateV1::Available);
+    engine.close(&fixture.state.companion_awareness);
+}
+
+/// Pins the preload's join for followed profiles: a remembered child of a
+/// followed Codex profile reads as excluded once Codex's record lists it.
+#[test]
+fn preload_reads_a_followed_profiles_codex_copy_as_excluded() {
+    use super::super::tests::{empty_app_data, engine, record_codex_copies};
+    use crate::luca::codex_copies::tests::{with_app_data, COPY_ID, REAL_ID};
+    use crate::luca::companion_awareness::{
+        initial_context::tests::admit_profile_child,
+        native_profile::{
+            NativeProfileKindV1, NativeProfileObservationClassV1, NativeProfileSelectionV1,
+        },
+        profile_catalog::{NativeProfileCatalogV1, NativeProfileRegistrationV1},
+        selected_files::tests::{now, Fixture},
+        LiveAwarenessOwner,
+    };
+    let fixture = Fixture::new();
+    let mut engine = engine(&fixture, Default::default());
+    let runtime = &fixture.state.companion_awareness;
+    let live = LiveAwarenessOwner::authenticate(&fixture.state).unwrap();
+    let owner = live.owner().clone();
+    fixture.state.companion_sources.facts.lock().unwrap().owner = Some(owner.clone());
+    let root = fixture.root.join("sessions");
+    std::fs::create_dir_all(&root).unwrap();
+    let device = runtime.device(&owner).unwrap();
+    let (kind, class) = (
+        NativeProfileKindV1::CodexSessions,
+        NativeProfileObservationClassV1::VisibleExcerpts,
+    );
+    let source = NativeProfileSelectionV1::source_id_for_selection(
+        &owner,
+        &fixture.resident,
+        &device,
+        &root,
+        kind,
+        class,
+    )
+    .unwrap();
+    let key = fixture.grant(source, true);
+    let selection = NativeProfileSelectionV1::new(key.clone(), root, kind, class).unwrap();
+    NativeProfileCatalogV1::open(&runtime.private_directory(&owner).unwrap(), &owner, &device)
+        .unwrap()
+        .select(
+            &live,
+            NativeProfileRegistrationV1 {
+                selection: selection.clone(),
+                profile_config: None,
+                follow_on_launch: false,
+            },
+        )
+        .unwrap();
+    let child = |name: &str, native_id: &str| AwarenessProfileChildV1 {
+        child_ref: id(name),
+        exclusion_token: selection.exclusion_token(native_id).unwrap(),
+    };
+    let copy = admit_profile_child(runtime, &live, &key, &child("copy-child", COPY_ID));
+    let real = admit_profile_child(runtime, &live, &key, &child("real-child", REAL_ID));
+    let (_temp, app_data) = empty_app_data();
+    let state_of = |reference: &AwarenessObservationRefV1| {
+        with_app_data(&app_data, || {
+            preload_retained_source_facts(&fixture.state, &owner, &fixture.resident, &now())
+        })
+        .unwrap()
+        .resolve(reference, true)
+        .material_state
+    };
+    assert_eq!(
+        state_of(&copy),
+        AwarenessMaterialStateV1::Available,
+        "no record: as today"
+    );
+    record_codex_copies(&fixture, &[COPY_ID]);
+    assert_eq!(state_of(&copy), AwarenessMaterialStateV1::Excluded);
+    assert_eq!(state_of(&real), AwarenessMaterialStateV1::Available);
+    engine.close(runtime);
+}

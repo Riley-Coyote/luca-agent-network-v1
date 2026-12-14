@@ -176,3 +176,24 @@ fn awareness_works_with_five_thousand_copies_and_withholds_past_the_limit() {
     assert!(matches!(read(),Err(AwarenessStoreError::Unavailable)));
     assert!(matches!(picked_state(&real,&own),Err(AwarenessStoreError::Unavailable)));
 }
+
+/// Pins the join in the desktop following binding (`profile_purpose`): the
+/// followed profile's purpose facts carry Codex's copies, and an unreadable
+/// record withholds them.
+#[test]
+fn the_desktop_following_binding_joins_codex_copies() {
+    use crate::luca::codex_copies::tests::{with_app_data,SyntheticCodexProfile,COPY_ID};
+    let temp=tempfile::tempdir_in("/tmp").unwrap();let app_data=temp.path().canonicalize().unwrap();
+    private_ledger(&app_data,&[UUID]);
+    let profile=SyntheticCodexProfile::new();
+    let followed=selection(&profile.sessions,'2');
+    let state=crate::app_state::build_isolated_test_app_state();
+    let purpose=desktop_source_bindings().profile_purpose;
+    let now=crate::luca::continuity_jobs::current_canonical_timestamp().unwrap();
+    let facts=||with_app_data(&app_data,||purpose(&state,&followed,&now)).map(|facts|format!("{facts:?}"));
+    assert!(facts().unwrap().contains("exclusion_count: 1"),"no record: as today");
+    profile.record_copies(&[COPY_ID]);
+    assert!(facts().unwrap().contains("exclusion_count: 2"));
+    profile.write_record_bytes(br#"{"records": [{"imported_thread_id": 7}]}"#);
+    assert!(facts().is_none(),"strict: withheld");
+}

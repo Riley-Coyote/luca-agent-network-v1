@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use luca_protocol::ConnectedBrainSourceKindV1;
+use luca_protocol::{ConnectedBrainIndexEntryV1, ConnectedBrainSourceKindV1};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -37,6 +37,8 @@ pub(crate) const MAX_COPY_IDS: usize = 100_000;
 const MAX_PICK_DEPTH: usize = 4;
 /// Budget for surfaces that have none of their own.
 const BEST_EFFORT_BUDGET: Duration = Duration::from_secs(2);
+/// A hyphenated UUID's length in text.
+const UUID_TEXT_LEN: usize = 36;
 /// Distinct Codex profiles remembered at once.
 const MAX_CACHED_RECORDS: usize = 4;
 
@@ -52,7 +54,8 @@ struct CopyRecordFile {
 
 #[derive(Deserialize)]
 struct CopyRecordEntry {
-    imported_thread_id: String,
+    /// None when the row has no id or a null one.
+    imported_thread_id: Option<String>,
 }
 
 /// The file as it was when read: any change means it is read again.
@@ -94,35 +97,35 @@ fn cache() -> &'static CachedRecords {
 /// whose `sessions` folder is `sessions_root`, as lowercase hyphenated UUIDs
 /// (the form every exclusion set uses).
 ///
-/// The record is read from beside a folder named `sessions` only; for any
-/// other folder, and when the record doesn't exist, there are no copies.
+/// Where the record is: in the Codex home hand-offs read (`CODEX_HOME`, else
+/// `~/.codex`) when `sessions_root` is that home's `sessions` folder; else
+/// beside `sessions_root` when it is itself named `sessions`; else nowhere, so
+/// there are no copies. No record means no copies.
+///
 /// Read fresh at every call; a remembered answer is reused only while the
-/// file's path, device, inode, size and modified time are all unchanged.
+/// file's path, device, inode, size and modified time are all unchanged. A
+/// record that changes while it is read is read once more at once; a second
+/// change makes it unreadable.
 pub(crate) fn copy_ids(
     sessions_root: &Path,
     deadline: Instant,
 ) -> Result<Arc<HashSet<String>>, CopyRecordUnreadable> {
-    let Some(path) = record_path(sessions_root) else {
+    copy_ids_in(sessions_root, codex_home().as_deref(), deadline)
+}
+
+/// `copy_ids`, given the Codex home hand-offs read.
+fn copy_ids_in(
+    sessions_root: &Path,
+    home: Option<&Path>,
+    deadline: Instant,
+) -> Result<Arc<HashSet<String>>, CopyRecordUnreadable> {
+    let Some(path) = record_path(sessions_root, home) else {
         return Ok(Arc::default());
     };
-    if Instant::now() >= deadline {
-        return Err(CopyRecordUnreadable);
+    match read_once(&path, deadline) {
+        Err(ReadFailure::Changed) => read_once(&path, deadline).map_err(|_| CopyRecordUnreadable),
+        result => result.map_err(|_| CopyRecordUnreadable),
     }
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
-        Err(_) => return Err(CopyRecordUnreadable),
-    };
-    if !metadata.file_type().is_file() || metadata.len() > MAX_RECORD_BYTES {
-        return Err(CopyRecordUnreadable);
-    }
-    let stamp = RecordStamp::of(&path, &metadata);
-    if let Some(ids) = cached(&stamp) {
-        return Ok(ids);
-    }
-    let ids = Arc::new(read_record(&path, &stamp, deadline)?);
-    remember(stamp, Arc::clone(&ids));
-    Ok(ids)
 }
 
 /// Join Codex's copies for the profile at `sessions_root` to a strict
@@ -157,27 +160,119 @@ pub(crate) fn join_copies_best_effort(
     }
 }
 
-/// The `sessions` folder a picked Codex chat file lives under, given the
-/// folder it sits in. None when it isn't inside one, so it has no copy record.
-pub(crate) fn sessions_root_above(folder: &Path) -> Option<&Path> {
-    folder
-        .ancestors()
-        .take(MAX_PICK_DEPTH)
-        .find(|ancestor| ancestor.file_name() == Some(OsStr::new(SESSIONS_FOLDER_NAME)))
+/// Leave Codex's copies out of entries already stored in a Brain index, before
+/// they are ranked or shown. Best effort, like the index build: a record that
+/// can't be read leaves the entries as they are.
+pub(crate) fn leave_out_stored_copies(
+    entries: &mut Vec<ConnectedBrainIndexEntryV1>,
+    kind: ConnectedBrainSourceKindV1,
+    sessions_root: &Path,
+) {
+    let mut copies = HashSet::new();
+    join_copies_best_effort(&mut copies, kind, sessions_root);
+    if copies.is_empty() {
+        return;
+    }
+    entries.retain(|entry| !locator_names_a_copy(&entry.relative_locator, &copies));
 }
 
-fn record_path(sessions_root: &Path) -> Option<PathBuf> {
+/// Whether a chat file's locator ends in one of `copies`' ids, the way Codex
+/// names its chat files (`rollout-<time>-<id>.jsonl`, or `<id>.jsonl`).
+fn locator_names_a_copy(relative_locator: &str, copies: &HashSet<String>) -> bool {
+    let Some(stem) = Path::new(relative_locator)
+        .file_stem()
+        .and_then(OsStr::to_str)
+    else {
+        return false;
+    };
+    let Some(split) = stem.len().checked_sub(UUID_TEXT_LEN) else {
+        return false;
+    };
+    let (Some(prefix), Some(id)) = (stem.get(..split), stem.get(split..)) else {
+        return false;
+    };
+    (prefix.is_empty() || prefix.ends_with('-')) && copies.contains(&id.to_ascii_lowercase())
+}
+
+/// The `sessions` folder a picked Codex chat file lives under, given the
+/// folder it sits in: the nearest ancestor that is the Codex home's own
+/// `sessions` folder or is named `sessions`. None when there is none, so the
+/// pick has no copy record.
+pub(crate) fn sessions_root_above(folder: &Path) -> Option<&Path> {
+    let home_sessions = codex_home().and_then(|home| canonical_sessions_of(&home));
+    sessions_root_above_in(folder, home_sessions.as_deref())
+}
+
+/// `sessions_root_above`, given the canonical `sessions` folder of the Codex home.
+fn sessions_root_above_in<'a>(folder: &'a Path, home_sessions: Option<&Path>) -> Option<&'a Path> {
+    folder.ancestors().take(MAX_PICK_DEPTH).find(|ancestor| {
+        Some(*ancestor) == home_sessions
+            || ancestor.file_name() == Some(OsStr::new(SESSIONS_FOLDER_NAME))
+    })
+}
+
+/// The Codex home hand-offs read. Tests name their own home, never the person's.
+#[cfg(not(test))]
+fn codex_home() -> Option<PathBuf> {
+    super::runtime_tasks::current_codex_home()
+}
+
+#[cfg(test)]
+fn codex_home() -> Option<PathBuf> {
+    tests::codex_home_for_this_test()
+}
+
+fn canonical_sessions_of(home: &Path) -> Option<PathBuf> {
+    home.join(SESSIONS_FOLDER_NAME).canonicalize().ok()
+}
+
+fn record_path(sessions_root: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(home) = home {
+        let root = sessions_root.canonicalize().ok();
+        let root = root.as_deref().unwrap_or(sessions_root);
+        if canonical_sessions_of(home).as_deref() == Some(root) {
+            return Some(home.join(RECORD_FILE_NAME));
+        }
+    }
     if sessions_root.file_name() != Some(OsStr::new(SESSIONS_FOLDER_NAME)) {
         return None;
     }
     Some(sessions_root.parent()?.join(RECORD_FILE_NAME))
 }
 
+/// Why one read of the record failed.
+enum ReadFailure {
+    /// The file changed while it was read; reading again may succeed.
+    Changed,
+    Unreadable,
+}
+
+fn read_once(path: &Path, deadline: Instant) -> Result<Arc<HashSet<String>>, ReadFailure> {
+    if Instant::now() >= deadline {
+        return Err(ReadFailure::Unreadable);
+    }
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
+        Err(_) => return Err(ReadFailure::Unreadable),
+    };
+    if !metadata.file_type().is_file() || metadata.len() > MAX_RECORD_BYTES {
+        return Err(ReadFailure::Unreadable);
+    }
+    let stamp = RecordStamp::of(path, &metadata);
+    if let Some(ids) = cached(&stamp) {
+        return Ok(ids);
+    }
+    let ids = Arc::new(read_record(path, &stamp, deadline)?);
+    remember(stamp, Arc::clone(&ids));
+    Ok(ids)
+}
+
 fn read_record(
     path: &Path,
     stamp: &RecordStamp,
     deadline: Instant,
-) -> Result<HashSet<String>, CopyRecordUnreadable> {
+) -> Result<HashSet<String>, ReadFailure> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -185,38 +280,64 @@ fn read_record(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.open(path).map_err(|_| CopyRecordUnreadable)?;
-    let opened = file.metadata().map_err(|_| CopyRecordUnreadable)?;
-    if !opened.is_file() || RecordStamp::of(path, &opened) != *stamp {
-        return Err(CopyRecordUnreadable);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ReadFailure::Changed)
+        }
+        Err(_) => return Err(ReadFailure::Unreadable),
+    };
+    let opened = file.metadata().map_err(|_| ReadFailure::Unreadable)?;
+    if !opened.is_file() {
+        return Err(ReadFailure::Unreadable);
+    }
+    if RecordStamp::of(path, &opened) != *stamp {
+        return Err(ReadFailure::Changed);
     }
     let mut bytes = Vec::with_capacity(usize::try_from(stamp.len).unwrap_or(0));
     (&file)
         .take(MAX_RECORD_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| CopyRecordUnreadable)?;
-    let after = file.metadata().map_err(|_| CopyRecordUnreadable)?;
+        .map_err(|_| ReadFailure::Unreadable)?;
+    #[cfg(test)]
+    tests::while_reading(path);
+    let after = file.metadata().map_err(|_| ReadFailure::Unreadable)?;
+    let now = fs::symlink_metadata(path).map_err(|_| ReadFailure::Changed)?;
     if bytes.len() as u64 != stamp.len
         || RecordStamp::of(path, &after) != *stamp
-        || Instant::now() >= deadline
+        || RecordStamp::of(path, &now) != *stamp
     {
-        return Err(CopyRecordUnreadable);
+        return Err(ReadFailure::Changed);
+    }
+    if Instant::now() >= deadline {
+        return Err(ReadFailure::Unreadable);
     }
     let record: CopyRecordFile =
-        serde_json::from_slice(&bytes).map_err(|_| CopyRecordUnreadable)?;
+        serde_json::from_slice(&bytes).map_err(|_| ReadFailure::Unreadable)?;
     if record.records.len() > MAX_COPY_IDS {
-        return Err(CopyRecordUnreadable);
+        return Err(ReadFailure::Unreadable);
     }
     let mut ids = HashSet::with_capacity(record.records.len());
     for (index, entry) in record.records.iter().enumerate() {
         if index % 256 == 0 && Instant::now() >= deadline {
-            return Err(CopyRecordUnreadable);
+            return Err(ReadFailure::Unreadable);
         }
-        let id = Uuid::parse_str(&entry.imported_thread_id).map_err(|_| CopyRecordUnreadable)?;
-        ids.insert(id.hyphenated().to_string());
+        // A row that names no thread (missing, null, empty or the nil UUID)
+        // copied nothing Polyphonic could list; any other id must be a UUID.
+        let Some(raw) = entry
+            .imported_thread_id
+            .as_deref()
+            .filter(|raw| !raw.is_empty())
+        else {
+            continue;
+        };
+        let id = Uuid::parse_str(raw).map_err(|_| ReadFailure::Unreadable)?;
+        if !id.is_nil() {
+            ids.insert(id.hyphenated().to_string());
+        }
     }
     if Instant::now() >= deadline {
-        return Err(CopyRecordUnreadable);
+        return Err(ReadFailure::Unreadable);
     }
     Ok(ids)
 }

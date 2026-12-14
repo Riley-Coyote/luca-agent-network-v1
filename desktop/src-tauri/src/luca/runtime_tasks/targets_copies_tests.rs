@@ -16,7 +16,10 @@ impl CopyFixture {
     /// A Codex profile holding one copy (older) and one real chat (newer),
     /// both made by the Codex app, in the same folder.
     fn new() -> Self {
-        let profile = SyntheticCodexProfile::new();
+        Self::in_profile(SyntheticCodexProfile::new())
+    }
+
+    fn in_profile(profile: SyntheticCodexProfile) -> Self {
         let work = tempdir().unwrap();
         let folder = work.path().canonicalize().unwrap();
         for (id, minute) in [(COPY_ID, "01"), (REAL_ID, "02")] {
@@ -139,6 +142,37 @@ fn copies_are_left_out_of_the_handoff_list_and_no_record_changes_nothing() {
     assert!(fixture.list(&own).unwrap().candidates.is_empty());
 }
 
+/// WP-90 ruling 3: the record in the Codex home is found whatever its
+/// `sessions` links to, so hand-offs still leave copies out and refuse them.
+#[test]
+fn handoffs_find_the_record_in_the_codex_home_whatever_sessions_links_to() {
+    for (layout, profile) in SyntheticCodexProfile::every_layout() {
+        let fixture = CopyFixture::in_profile(profile);
+        let before_record = fixture.resolve(COPY_ID, &HashSet::new()).unwrap();
+        fixture.profile.record_copies(&[COPY_ID]);
+        fixture.profile.as_codex_home(|| {
+            assert_eq!(fixture.listed_ids(), vec![REAL_ID], "{layout}");
+            assert_eq!(
+                fixture.resolve(COPY_ID, &HashSet::new()).err().as_deref(),
+                Some(COPY_REFUSAL),
+                "{layout}"
+            );
+            assert_eq!(
+                revalidate_connected_session_target(
+                    &fixture.source,
+                    &before_record,
+                    None,
+                    &HashSet::new()
+                )
+                .err()
+                .as_deref(),
+                Some(COPY_REFUSAL),
+                "{layout}"
+            );
+        });
+    }
+}
+
 /// Proof (b): resolve and the recheck refuse a copy with decision 6's words.
 #[test]
 fn a_send_aimed_at_a_copy_is_refused_in_plain_words() {
@@ -217,7 +251,7 @@ fn an_unreadable_record_withholds_codex_chats_from_handoffs() {
     let unreadable: [&[u8]; 4] = [
         b"not json",
         br#"{"detected_connector_records": []}"#,
-        br#"{"records": [{"title": "no id"}]}"#,
+        br#"{"records": [{"imported_thread_id": 7}]}"#,
         br#"{"records": [{"imported_thread_id": "not-a-uuid"}]}"#,
     ];
     for bytes in unreadable {
@@ -237,6 +271,11 @@ fn an_unreadable_record_withholds_codex_chats_from_handoffs() {
             Some(EXCLUSIONS_UNAVAILABLE)
         );
     }
+    // A row that names no thread is skipped, not unreadable (ruling 4).
+    fixture
+        .profile
+        .write_record_bytes(br#"{"records": [{"title": "no id"}, {"imported_thread_id": ""}]}"#);
+    assert_eq!(fixture.listed_ids(), vec![REAL_ID, COPY_ID]);
     // Past the copy limit.
     fixture
         .profile

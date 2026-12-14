@@ -181,21 +181,36 @@ fn profile_kind(runtime: &str) -> Result<ConnectedBrainSourceKindV1, String> {
     }
 }
 
+/// The runtime's profile folder as configured (not yet resolved): its own
+/// home setting when absolute, else its default folder in the person's home.
+fn profile_home(
+    runtime: &str,
+    home: Option<&Path>,
+    override_home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let default_home = match runtime {
+        "codex" => ".codex",
+        "claude_code" => ".claude",
+        _ => return Err("Choose Codex or Claude Code for native session lookup.".into()),
+    };
+    match override_home {
+        Some(path) if path.is_absolute() => Ok(path.to_path_buf()),
+        Some(_) => Err("The current native profile must use an absolute folder. Refresh native session lookup after correcting the native runtime setting.".into()),
+        None => Ok(home.ok_or("The current native profile is unavailable.")?.join(default_home)),
+    }
+}
+
 fn resolve_profile_root(
     runtime: &str,
     home: Option<&Path>,
     override_home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let (default_home, history_directory) = match runtime {
-        "codex" => (".codex", "sessions"),
-        "claude_code" => (".claude", "projects"),
+    let history_directory = match runtime {
+        "codex" => "sessions",
+        "claude_code" => "projects",
         _ => return Err("Choose Codex or Claude Code for native session lookup.".into()),
     };
-    let profile = match override_home {
-        Some(path) if path.is_absolute() => path.to_path_buf(),
-        Some(_) => return Err("The current native profile must use an absolute folder. Refresh native session lookup after correcting the native runtime setting.".into()),
-        None => home.ok_or("The current native profile is unavailable.")?.join(default_home),
-    };
+    let profile = profile_home(runtime, home, override_home)?;
     let root = profile.join(history_directory).canonicalize().map_err(|_| {
         "The current native session profile is unavailable. Open the native runtime, then refresh native session lookup.".to_owned()
     })?;
@@ -203,6 +218,20 @@ fn resolve_profile_root(
         return Err("The current native session profile is unavailable. Refresh native session lookup; no work was dispatched.".into());
     }
     Ok(root)
+}
+
+/// The Codex home hand-offs read (`CODEX_HOME` when absolute, else `~/.codex`),
+/// where Codex keeps its own records. None when it can't be resolved. Tests
+/// never read the person's environment; they name their own Codex home.
+#[cfg(not(test))]
+pub(crate) fn current_codex_home() -> Option<PathBuf> {
+    let override_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+    profile_home(
+        "codex",
+        dirs::home_dir().as_deref(),
+        override_home.as_deref(),
+    )
+    .ok()
 }
 
 pub(super) fn current_profile_root(runtime: &str) -> Result<PathBuf, String> {

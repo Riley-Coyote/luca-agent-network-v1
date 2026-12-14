@@ -645,4 +645,6 @@ use retrieval::*;
 #[cfg(test)]
 mod connected_reconnect_tests;
 #[cfg(test)]
+mod connected_copies_tests;
+#[cfg(test)]
 mod tests;

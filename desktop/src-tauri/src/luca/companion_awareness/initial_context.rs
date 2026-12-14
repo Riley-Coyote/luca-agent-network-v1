@@ -425,8 +425,57 @@ fn with_eligible_header<T>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Admit one approved initial-sample child for `key` through the real
+    /// admission path, after the grant names `binding` for native history.
+    pub(crate) fn admit_profile_child(
+        runtime: &super::super::CompanionAwarenessRuntime,
+        live: &LiveAwarenessOwner<'_>,
+        key: &super::super::AwarenessGrantKeyV1,
+        child: &AwarenessProfileChildV1,
+    ) -> luca_protocol::AwarenessObservationRefV1 {
+        use super::super::selected_files::tests::{id, now, number};
+        let binding = Sha256Ref::parse(format!("sha256:{}", "c".repeat(64))).unwrap();
+        let mut grant = runtime.snapshot(live.owner(), key).unwrap().grant;
+        if grant.choices.provider_egress_binding.as_ref() != Some(&binding) {
+            let revision = grant.grant_revision;
+            grant.grant_revision = number(revision.get() + 1);
+            grant.choices.provider_egress_binding = Some(binding.clone());
+            runtime
+                .put_grant(live, &grant, Some(revision), &id("share-initial"))
+                .unwrap();
+            runtime
+                .set_native_history_choice(
+                    live.owner(),
+                    key,
+                    Some(live),
+                    number(0),
+                    true,
+                    Some(&binding),
+                    &now(),
+                    &id("history-initial"),
+                )
+                .unwrap();
+        }
+        let payload = encode_bounded(&json!({
+            "protocol":"polyphonic.awareness.native-profile.v1",
+            "session_ref":child.child_ref,"provider":"codex","work_status":"unknown",
+            "excerpts":["INITIAL_CONTEXT_SYNTHETIC_SENTINEL"]
+        }))
+        .unwrap();
+        admit_initial_payload(
+            runtime,
+            live,
+            key,
+            child,
+            runtime.snapshot(live.owner(), key).unwrap(),
+            payload,
+            &now(),
+        )
+        .unwrap()
+    }
 
     #[test]
     fn queued_initial_sample_is_ephemeral_unpromoted_and_revoke_blocks_next_frame() {
