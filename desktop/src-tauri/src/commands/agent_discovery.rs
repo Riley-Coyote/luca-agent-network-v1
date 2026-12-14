@@ -299,6 +299,27 @@ fn should_restart_after_install(
     is_local && pid_alive && runtime_matches && setup_mode && now_ready
 }
 
+/// [`should_restart_after_install`] for one record of the after-install scan,
+/// asking `now_ready` only when the record could restart at all. Readiness is
+/// the predicate's last condition, so the decision is the same; the scan just
+/// never searches or probes for a record that cannot restart.
+fn install_scan_restarts(
+    is_local: bool,
+    pid_alive: bool,
+    runtime_matches: bool,
+    setup_mode: bool,
+    now_ready: impl FnOnce() -> bool,
+) -> bool {
+    let could_restart = is_local && pid_alive && runtime_matches && setup_mode;
+    should_restart_after_install(
+        is_local,
+        pid_alive,
+        runtime_matches,
+        setup_mode,
+        could_restart && now_ready(),
+    )
+}
+
 /// Restart all setup-mode agents whose runtime matches `runtime_id` and whose
 /// readiness now computes Ready.  Returns `(restarted_count, failed_restart_count)`.
 async fn restart_setup_mode_agents_after_install(
@@ -308,9 +329,9 @@ async fn restart_setup_mode_agents_after_install(
     use crate::{
         app_state::AppState,
         managed_agents::{
-            agent_readiness, known_acp_runtime, load_global_agent_config, load_managed_agents,
-            load_personas, record_agent_command, resolve_effective_agent_env, AgentReadiness,
-            BackendKind,
+            agent_readiness_for_start, known_acp_runtime, load_global_agent_config,
+            load_managed_agents, load_personas, record_agent_command, resolve_effective_agent_env,
+            AgentReadiness, BackendKind, PassCli,
         },
     };
     use tauri::Manager;
@@ -342,6 +363,8 @@ async fn restart_setup_mode_agents_after_install(
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
+        // One search per runtime for the whole scan.
+        let mut pass_cli = PassCli::default();
         records
             .iter()
             .filter(|record| {
@@ -354,21 +377,17 @@ async fn restart_setup_mode_agents_after_install(
                     .get(&record.pubkey)
                     .map(|p| p.setup_mode)
                     .unwrap_or(false);
-                let effective = resolve_effective_agent_env(
-                    record,
-                    &personas,
-                    known_acp_runtime(&effective_cmd),
-                    &global,
-                );
-                let now_ready = matches!(agent_readiness(&effective), AgentReadiness::Ready);
                 let pid_alive = pid.is_some_and(crate::managed_agents::process_is_running);
-                should_restart_after_install(
-                    is_local,
-                    pid_alive,
-                    runtime_matches,
-                    setup_mode,
-                    now_ready,
-                )
+                install_scan_restarts(is_local, pid_alive, runtime_matches, setup_mode, || {
+                    let runtime_meta = known_acp_runtime(&effective_cmd);
+                    let effective =
+                        resolve_effective_agent_env(record, &personas, runtime_meta, &global);
+                    let start_cli = pass_cli.for_runtime(runtime_meta);
+                    matches!(
+                        agent_readiness_for_start(&effective, start_cli.as_ref()),
+                        AgentReadiness::Ready
+                    )
+                })
             })
             .map(|r| r.pubkey.clone())
             .collect::<Vec<_>>()
@@ -409,10 +428,11 @@ async fn restart_single_agent_after_install(
     use crate::{
         app_state::AppState,
         managed_agents::{
-            agent_readiness, current_instance_id, find_managed_agent_mut, known_acp_runtime,
-            load_global_agent_config, load_managed_agents, load_personas, process_is_running,
-            record_agent_command, resolve_effective_agent_env, save_managed_agents,
-            stop_managed_agent_process, sync_managed_agent_processes, AgentReadiness, BackendKind,
+            agent_readiness_for_start, current_instance_id, find_managed_agent_mut,
+            known_acp_runtime, load_global_agent_config, load_managed_agents, load_personas,
+            process_is_running, record_agent_command, resolve_effective_agent_env,
+            resolve_start_cli, save_managed_agents, stop_managed_agent_process,
+            sync_managed_agent_processes, AgentReadiness, BackendKind,
         },
     };
     use tauri::Manager;
@@ -489,7 +509,11 @@ async fn restart_single_agent_after_install(
 
         let runtime_meta = known_acp_runtime(&effective_cmd);
         let effective = resolve_effective_agent_env(record, &personas, runtime_meta, &global);
-        if !matches!(agent_readiness(&effective), AgentReadiness::Ready) {
+        let start_cli = resolve_start_cli(runtime_meta);
+        if !matches!(
+            agent_readiness_for_start(&effective, start_cli.as_ref()),
+            AgentReadiness::Ready
+        ) {
             return Err(format!(
                 "agent {pubkey_owned} readiness is still NotReady after install — not bouncing"
             ));
@@ -1200,6 +1224,84 @@ mod tests {
         assert!(
             !should_restart_after_install(true, false, true, true, true),
             "agent whose process is no longer running must NOT be restarted"
+        );
+    }
+
+    // ── after-install scan: readiness only where it can matter (WP-91) ───────
+
+    #[test]
+    fn install_scan_asks_readiness_only_when_the_record_could_restart() {
+        for bits in 0u8..32 {
+            let [is_local, pid_alive, runtime_matches, setup_mode, ready] =
+                [0, 1, 2, 3, 4].map(|bit| bits & (1 << bit) != 0);
+            let mut asked = 0;
+            let decision = super::install_scan_restarts(
+                is_local,
+                pid_alive,
+                runtime_matches,
+                setup_mode,
+                || {
+                    asked += 1;
+                    ready
+                },
+            );
+            let could_restart = is_local && pid_alive && runtime_matches && setup_mode;
+            assert_eq!(
+                decision,
+                should_restart_after_install(
+                    is_local,
+                    pid_alive,
+                    runtime_matches,
+                    setup_mode,
+                    ready
+                ),
+                "same decision as the predicate for {bits:05b}"
+            );
+            assert_eq!(
+                asked,
+                usize::from(could_restart),
+                "readiness asked only when the record could restart ({bits:05b})"
+            );
+        }
+    }
+
+    #[test]
+    fn install_scan_searches_once_and_skips_records_that_cannot_restart() {
+        let claude = crate::managed_agents::known_acp_runtime_exact("claude").unwrap();
+        let codex = crate::managed_agents::known_acp_runtime_exact("codex").unwrap();
+        // (runtime, is_local, pid_alive, setup_mode): a scan after installing
+        // Claude Code over every record, other runtimes included.
+        let records = [
+            (claude, true, true, true),
+            (claude, true, true, true),
+            (claude, true, true, false),
+            (claude, false, true, true),
+            (codex, true, true, true),
+            (claude, true, false, true),
+            (claude, true, true, true),
+        ];
+        let mut pass_cli = crate::managed_agents::PassCli::default();
+        let mut searches = 0;
+        let mut readiness_checks = 0;
+        for (runtime, is_local, pid_alive, setup_mode) in records {
+            let runtime_matches = runtime.id == "claude";
+            super::install_scan_restarts(is_local, pid_alive, runtime_matches, setup_mode, || {
+                readiness_checks += 1;
+                pass_cli
+                    .for_runtime_with(Some(runtime), |runtime| {
+                        searches += 1;
+                        Some(crate::managed_agents::StartCli {
+                            runtime_id: runtime.id,
+                            path: None,
+                        })
+                    })
+                    .is_some()
+            });
+        }
+        assert_eq!(searches, 1, "one search for the whole scan");
+        assert_eq!(
+            readiness_checks, 3,
+            "only the three records that could restart"
         );
     }
 

@@ -253,13 +253,11 @@ impl AgentReadiness {
 /// `buzz-agent/src/config.rs:143` — it is an escape hatch for static tokens
 /// but the normal path is OAuth PKCE.  We intentionally do NOT mark the
 /// token as required to avoid a false NotReady for users on OAuth.
-pub(crate) fn agent_readiness(effective: &EffectiveAgentEnv) -> AgentReadiness {
-    agent_readiness_for_start(effective, None)
-}
-
-/// [`agent_readiness`] for a start that has already found its runtime's
-/// program: the sign-in check asks `start_cli` when it was found for this
-/// runtime, so the check and the adapter pin share one answer.
+///
+/// `start_cli` is the runtime's program as this start or pass already found
+/// it: the sign-in check asks it when it was found for this runtime, so the
+/// check and the adapter pin share one answer. With `None`, or another
+/// runtime's answer, the check finds its own.
 pub(crate) fn agent_readiness_for_start(
     effective: &EffectiveAgentEnv,
     start_cli: Option<&StartCli>,
@@ -503,6 +501,12 @@ fn goose_requirements(
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// [`agent_readiness_for_start`] with no answer found yet, for tests.
+#[cfg(test)]
+pub(crate) fn agent_readiness(effective: &EffectiveAgentEnv) -> AgentReadiness {
+    agent_readiness_for_start(effective, None)
+}
 
 #[cfg(test)]
 mod tests {

@@ -16,7 +16,7 @@ use tauri::AppHandle;
 use crate::{
     app_state::AppState,
     managed_agents::{
-        agent_readiness, current_instance_id, find_managed_agent_mut, known_acp_runtime,
+        agent_readiness_for_start, current_instance_id, find_managed_agent_mut, known_acp_runtime,
         load_global_agent_config, load_managed_agents, load_personas, process_is_running,
         record_agent_command, resolve_effective_agent_env, save_global_agent_config,
         save_managed_agents, stop_managed_agent_process, sync_managed_agent_processes,
@@ -197,6 +197,9 @@ fn collect_restart_candidates(
         }
     };
 
+    // One search per runtime for the whole scan, shared by every agent's
+    // old and new readiness.
+    let mut pass_cli = crate::managed_agents::PassCli::default();
     let candidates = records
         .iter()
         .filter(|record| {
@@ -213,8 +216,15 @@ fn collect_restart_candidates(
                 resolve_effective_agent_env(record, &all_personas, runtime_meta, old_global);
             let new_effective =
                 resolve_effective_agent_env(record, &all_personas, runtime_meta, new_global);
-            let old_ready = matches!(agent_readiness(&old_effective), AgentReadiness::Ready);
-            let new_ready = matches!(agent_readiness(&new_effective), AgentReadiness::Ready);
+            let start_cli = pass_cli.for_runtime(runtime_meta);
+            let old_ready = matches!(
+                agent_readiness_for_start(&old_effective, start_cli.as_ref()),
+                AgentReadiness::Ready
+            );
+            let new_ready = matches!(
+                agent_readiness_for_start(&new_effective, start_cli.as_ref()),
+                AgentReadiness::Ready
+            );
             // For a Ready+running agent: the process must be alive now and the
             // process-env map must differ.  The alive check avoids queuing a
             // restart for a process that already exited between the pre-filter
@@ -326,8 +336,16 @@ async fn restart_local_agent_on_config_change(
             resolve_effective_agent_env(record, &personas_owned, runtime_meta, &old_global_clone);
         let new_effective =
             resolve_effective_agent_env(record, &personas_owned, runtime_meta, &new_global_clone);
-        let old_ready = matches!(agent_readiness(&old_effective), AgentReadiness::Ready);
-        let new_ready = matches!(agent_readiness(&new_effective), AgentReadiness::Ready);
+        // One search for this re-check's old and new readiness.
+        let start_cli = crate::managed_agents::resolve_start_cli(runtime_meta);
+        let old_ready = matches!(
+            agent_readiness_for_start(&old_effective, start_cli.as_ref()),
+            AgentReadiness::Ready
+        );
+        let new_ready = matches!(
+            agent_readiness_for_start(&new_effective, start_cli.as_ref()),
+            AgentReadiness::Ready
+        );
         // Under lock, the alive check was already done above via process_is_running.
         let env_changed = old_ready && old_effective.env != new_effective.env;
         if !should_restart_on_config_change(old_ready, new_ready, env_changed) {

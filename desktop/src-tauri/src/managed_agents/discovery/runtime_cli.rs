@@ -386,6 +386,37 @@ impl StartCli {
     }
 }
 
+/// Each runtime's program, found at most once for one readiness pass over
+/// many agents (a settings save, an after-install scan, a re-check's old and
+/// new). Lives for that pass only, so the next pass sees a program installed
+/// in between.
+#[derive(Debug, Default)]
+pub(crate) struct PassCli {
+    found: Vec<(&'static str, Option<StartCli>)>,
+}
+
+impl PassCli {
+    /// `runtime`'s program for this pass, searched for on first use only.
+    pub(crate) fn for_runtime(&mut self, runtime: Option<&KnownAcpRuntime>) -> Option<StartCli> {
+        self.for_runtime_with(runtime, |runtime| resolve_start_cli(Some(runtime)))
+    }
+
+    /// [`Self::for_runtime`] with the search supplied, so tests can count it.
+    pub(crate) fn for_runtime_with(
+        &mut self,
+        runtime: Option<&KnownAcpRuntime>,
+        find: impl FnOnce(&KnownAcpRuntime) -> Option<StartCli>,
+    ) -> Option<StartCli> {
+        let runtime = runtime?;
+        if let Some((_, answer)) = self.found.iter().find(|(id, _)| *id == runtime.id) {
+            return answer.clone();
+        }
+        let answer = find(runtime);
+        self.found.push((runtime.id, answer.clone()));
+        answer
+    }
+}
+
 /// Runtimes whose adapter is pinned to the native CLI discovery chose.
 fn pins_native_cli(runtime: &KnownAcpRuntime) -> bool {
     matches!(runtime.id, "codex" | "claude")
@@ -682,6 +713,39 @@ mod tests {
             adapter_cli_binding(known_acp_runtime_exact("goose").unwrap(), None)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_pass_finds_each_runtimes_program_once() {
+        let claude = known_acp_runtime_exact("claude").unwrap();
+        let mut pass = PassCli::default();
+        let mut searched: Vec<&str> = Vec::new();
+        // A settings save over six agents of two runtimes, each read for its
+        // old and new readiness from one answer.
+        for runtime in [claude, claude, codex(), claude, codex(), claude] {
+            let answer = pass.for_runtime_with(Some(runtime), |runtime| {
+                searched.push(runtime.id);
+                Some(StartCli {
+                    runtime_id: runtime.id,
+                    path: Some(PathBuf::from(format!("/found/{}", runtime.id))),
+                })
+            });
+            let answer = answer.expect("a pinned runtime has an answer");
+            assert_eq!(answer.runtime_id, runtime.id);
+            assert_eq!(
+                answer.path,
+                Some(PathBuf::from(format!("/found/{}", runtime.id)))
+            );
+        }
+        assert_eq!(
+            searched,
+            ["claude", "codex"],
+            "one search per runtime per pass"
+        );
+        assert_eq!(
+            pass.for_runtime_with(None, |_| panic!("no runtime, no search")),
+            None
         );
     }
 
