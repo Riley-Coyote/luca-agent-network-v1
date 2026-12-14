@@ -167,14 +167,14 @@ pub(crate) fn parse_cli_version(output: &str) -> Option<(u64, u64, u64)> {
 /// Bounded at 5 seconds. A CLI that cannot start at all (the relic's
 /// `#!/usr/bin/env node` shebang with no `node` on PATH) fails here, which is
 /// exactly the right answer: a binary that cannot run is not a find.
-fn run_version_probe(path: &Path, args: &[&str]) -> Option<String> {
+fn run_version_probe(path: &Path, args: &[&str], probe_path: Option<String>) -> Option<String> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     let mut tmp = tempfile::tempfile().ok()?;
     let mut command = Command::new(path);
     command.args(args);
-    if let Some(augmented) = crate::managed_agents::readiness::cli_probe::augmented_path() {
+    if let Some(augmented) = probe_path {
         command.env("PATH", augmented);
     }
     let mut child = command
@@ -229,6 +229,23 @@ fn format_version(v: (u64, u64, u64)) -> String {
 /// Every candidate is probed, not just the first hit, so a fossil early on a
 /// PATH cannot shadow a current binary found later.
 pub(crate) fn resolve_runtime_cli(runtime: &KnownAcpRuntime) -> RuntimeCliResolution {
+    resolve_runtime_cli_in(
+        runtime,
+        cli_search_order(runtime),
+        crate::managed_agents::readiness::cli_probe::augmented_path,
+    )
+}
+
+/// [`resolve_runtime_cli`] over a given search order, with the PATH each
+/// `--version` probe runs under supplied by `probe_path`.
+///
+/// The one resolver: `resolve_runtime_cli` passes the real order and PATH;
+/// tests pass temp directories so they never search the person's machine.
+pub(crate) fn resolve_runtime_cli_in(
+    runtime: &KnownAcpRuntime,
+    order: Vec<SearchLocation>,
+    probe_path: impl Fn() -> Option<String>,
+) -> RuntimeCliResolution {
     let Some(cli) = runtime.underlying_cli else {
         return RuntimeCliResolution::default();
     };
@@ -243,7 +260,7 @@ pub(crate) fn resolve_runtime_cli(runtime: &KnownAcpRuntime) -> RuntimeCliResolu
         runtime.cli_version_args.to_vec()
     };
 
-    for location in cli_search_order(runtime) {
+    for location in order {
         result.searched.push(location.describe());
         let candidate = match &location {
             SearchLocation::Override { env_var } => std::env::var_os(env_var)
@@ -267,7 +284,7 @@ pub(crate) fn resolve_runtime_cli(runtime: &KnownAcpRuntime) -> RuntimeCliResolu
         // it will not answer `--version`; refusing it would leave no way out.
         let is_override = matches!(location, SearchLocation::Override { .. });
 
-        let raw = run_version_probe(&candidate, &version_args);
+        let raw = run_version_probe(&candidate, &version_args, probe_path());
         let Some(raw) = raw else {
             if is_override {
                 result.path = Some(candidate.clone());

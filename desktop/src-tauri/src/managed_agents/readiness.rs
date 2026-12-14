@@ -1002,12 +1002,13 @@ mod tests {
 
     #[test]
     fn cli_login_requirements_resolvable_binary_runs_probe_at_resolved_path() {
-        // Both adapter and CLI present (use the running test binary as a
-        // portable stand-in — always present, resolves via absolute path),
-        // probe exits 0 (run with `--list` which lists tests and exits 0).
+        // Adapter present (use the running test binary as a portable
+        // stand-in — always present, resolves via absolute path) and no
+        // underlying CLI declared, so the probe binary comes from the plain
+        // lookup; probe exits 0 (run with `--list` which lists tests and exits 0).
         // → logged_in = true → requirements is empty (Ready).
         let exe = present_binary_str();
-        let rt = make_cli_runtime(static_commands(vec![exe]), Some(exe));
+        let rt = make_cli_runtime(static_commands(vec![exe]), None);
         let reqs = cli_login::requirements(
             &[exe, "--list"],
             "this should not show (probe exits 0)",
@@ -1023,12 +1024,13 @@ mod tests {
 
     #[test]
     fn cli_login_requirements_logged_out_emits_available() {
-        // Both adapter and CLI present, but probe exits non-zero (logged out).
+        // Adapter present and no underlying CLI declared (plain lookup), but
+        // probe exits non-zero (logged out).
         // Use the test binary with an unrecognized argument as the probe —
         // libtest exits non-zero for unknown flags on all platforms.
         // → CliLogin{Available} (tooling installed, needs login).
         let exe = present_binary_str();
-        let rt = make_cli_runtime(static_commands(vec![exe]), Some(exe));
+        let rt = make_cli_runtime(static_commands(vec![exe]), None);
         let reqs =
             cli_login::requirements(&[exe, "--buzz-probe-fail-xyz"], "run `tool login`", &rt);
         assert!(

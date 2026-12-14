@@ -16,6 +16,8 @@ mod runtime_metadata;
 pub(crate) use runtime_cli::{
     adapter_runtime_cli_environment, resolve_runtime_cli, runtime_shim_dir,
 };
+#[cfg(test)]
+pub(crate) use runtime_cli::{resolve_runtime_cli_in, SearchLocation};
 pub(crate) use runtime_metadata::KnownAcpRuntime;
 
 const GOOSE_AVATAR_URL: &str = "https://goose-docs.ai/img/logo_dark.png";
