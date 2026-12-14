@@ -2889,10 +2889,13 @@ fn spawn_agent_child_unix(
     } else {
         None
     };
+    // One search per start: readiness's sign-in check and the adapter pin
+    // below both read this answer, so the check asks the program that runs.
+    let start_cli = super::resolve_start_cli(runtime_meta);
     let spawned_setup_mode;
     {
         use crate::managed_agents::{
-            agent_readiness, resolve_effective_agent_env, AgentReadiness, Requirement,
+            agent_readiness_for_start, resolve_effective_agent_env, AgentReadiness, Requirement,
         };
 
         let mut effective = resolve_effective_agent_env(record, &personas, runtime_meta, &global);
@@ -2901,7 +2904,9 @@ fn spawn_agent_child_unix(
         }
         // Compute the optional payload before touching the command.
         let setup_payload_json =
-            if let AgentReadiness::NotReady { requirements } = agent_readiness(&effective) {
+            if let AgentReadiness::NotReady { requirements } =
+                agent_readiness_for_start(&effective, start_cli.as_ref())
+            {
                 let reqs: Vec<serde_json::Value> = requirements
                     .into_iter()
                     .map(|r| match r {
@@ -3173,7 +3178,13 @@ fn spawn_agent_child_unix(
         crate::luca::runtime_session_purpose::SESSION_IDENTITY_ENV,
         native_session_identity,
     );
-    configure_runtime_cli(&mut command, runtime_meta)?;
+    // Setup mode never runs the program, so it is not pinned: a missing one
+    // reaches the person as the setup card, not as a failed start.
+    if let Some((key, path)) =
+        super::start_cli_binding(runtime_meta, start_cli.as_ref(), spawned_setup_mode)?
+    {
+        command.env(key, path);
+    }
     command.env_remove(super::anthropic_auth::API_MODE_ENV);
     if let Some(key) = claude_api_key.as_deref() {
         super::anthropic_auth::apply(&mut command, key);

@@ -14,7 +14,8 @@ mod runtime_cli;
 mod runtime_metadata;
 
 pub(crate) use runtime_cli::{
-    adapter_runtime_cli_environment, resolve_runtime_cli, runtime_shim_dir,
+    adapter_runtime_cli_environment, resolve_runtime_cli, resolve_start_cli, runtime_shim_dir,
+    start_cli_binding, StartCli,
 };
 #[cfg(test)]
 pub(crate) use runtime_cli::{resolve_runtime_cli_in, SearchLocation};

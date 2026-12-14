@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::managed_agents::{
     discovery::{
         classify_runtime, codex_adapter_availability, find_command, resolve_command,
-        resolve_runtime_cli, KnownAcpRuntime,
+        resolve_runtime_cli, KnownAcpRuntime, StartCli,
     },
     AcpAvailabilityStatus,
 };
@@ -11,22 +12,46 @@ use crate::managed_agents::{
 use super::{cli_probe, Requirement};
 
 /// Requirements for CLI-login runtimes (claude, codex).
+///
+/// `start_cli` is the program this start found for its runtime; when it was
+/// found for this runtime the check asks that one, otherwise it finds its own.
 pub(super) fn requirements(
     probe_args: &[&str],
     setup_copy: &str,
     runtime: &KnownAcpRuntime,
+    start_cli: Option<&StartCli>,
 ) -> Vec<Requirement> {
     requirements_with(
         probe_args,
         setup_copy,
         runtime,
-        || resolve_runtime_cli(runtime).path,
+        || {
+            chosen_cli(runtime, start_cli, |runtime| {
+                resolve_runtime_cli(runtime).path
+            })
+        },
         cli_probe::augmented_path,
+        cli_probe::LOGIN_PROBE_TIMEOUT,
     )
 }
 
-/// [`requirements`] with the runtime's CLI choice and the probe's PATH
-/// supplied, so tests can hand it temp directories instead of the machine's.
+/// The program `resolve_runtime_cli` chose for `runtime`: this start's answer
+/// when it was found for this runtime, else `resolve`'s. Never another
+/// runtime's answer.
+fn chosen_cli(
+    runtime: &KnownAcpRuntime,
+    start_cli: Option<&StartCli>,
+    resolve: impl FnOnce(&KnownAcpRuntime) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    match start_cli.and_then(|answer| answer.for_runtime(runtime)) {
+        Some(answer) => answer.path.clone(),
+        None => resolve(runtime),
+    }
+}
+
+/// [`requirements`] with the runtime's CLI choice, the probe's PATH and its
+/// time bound supplied, so tests can hand it temp directories and a short
+/// bound instead of the machine's.
 ///
 /// `chosen_cli` is the copy `resolve_runtime_cli` picked: the one discovery's
 /// sign-in check asks and the adapter is pinned to.
@@ -36,6 +61,7 @@ fn requirements_with(
     runtime: &KnownAcpRuntime,
     chosen_cli: impl FnOnce() -> Option<PathBuf>,
     probe_path: impl FnOnce() -> Option<String>,
+    probe_timeout: Duration,
 ) -> Vec<Requirement> {
     let adapter_result = runtime
         .commands
@@ -67,19 +93,30 @@ fn requirements_with(
                 }
             };
             let augmented_path = probe_path();
-            match cli_probe::login_probe(&binary_path, probe_args, augmented_path.as_deref()) {
-                cli_probe::ProbeOutcome::LoggedIn => vec![],
-                cli_probe::ProbeOutcome::LoggedOut => vec![missing_requirement(
+            match cli_probe::login_probe(
+                &binary_path,
+                probe_args,
+                augmented_path.as_deref(),
+                probe_timeout,
+            ) {
+                Some(cli_probe::ProbeOutcome::LoggedIn) => vec![],
+                Some(cli_probe::ProbeOutcome::LoggedOut) => vec![missing_requirement(
                     probe_args,
                     setup_copy,
                     AcpAvailabilityStatus::Available,
                 )],
-                cli_probe::ProbeOutcome::ConfigInvalid { stderr_excerpt } => {
+                Some(cli_probe::ProbeOutcome::ConfigInvalid { stderr_excerpt }) => {
                     vec![Requirement::CliConfigInvalid {
                         probe_args: probe_args.iter().map(|value| value.to_string()).collect(),
                         setup_copy: setup_copy.to_string(),
                         diagnostic: stderr_excerpt,
                     }]
+                }
+                None => {
+                    // Couldn't tell: start normally rather than send the person
+                    // to a sign-in they may not need.
+                    luca_log!(info, "[readiness] {}: sign-in check: timed out", runtime.id);
+                    vec![]
                 }
             }
         }
@@ -98,15 +135,37 @@ fn probe_binary(
     probe_command: &str,
     chosen_cli: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<PathBuf, AcpAvailabilityStatus> {
-    if runtime.underlying_cli.is_none() {
+    let Some(cli) = runtime.underlying_cli else {
         return resolve_command(probe_command).ok_or(AcpAvailabilityStatus::Available);
-    }
+    };
+    debug_assert!(
+        Path::new(probe_command).file_name() == Path::new(cli).file_name(),
+        "the sign-in check must ask {}'s own program `{cli}`, not `{probe_command}`",
+        runtime.id
+    );
     chosen_cli().ok_or(AcpAvailabilityStatus::CliMissing)
 }
 
 /// An app-scoped, verified API key replaces CLI login, not the adapter/CLI
 /// installation requirement. No secret is inserted into readiness payloads.
-pub(super) fn api_key_requirements(runtime: &KnownAcpRuntime) -> Vec<Requirement> {
+pub(super) fn api_key_requirements(
+    runtime: &KnownAcpRuntime,
+    start_cli: Option<&StartCli>,
+) -> Vec<Requirement> {
+    api_key_requirements_with(runtime, || {
+        chosen_cli(runtime, start_cli, |runtime| {
+            resolve_runtime_cli(runtime).path
+        })
+    })
+}
+
+/// [`api_key_requirements`] with the runtime's CLI choice supplied. With no
+/// copy meeting the minimum the program is unusable (`CliMissing`), as on the
+/// sign-in path; the classification is otherwise the same.
+fn api_key_requirements_with(
+    runtime: &KnownAcpRuntime,
+    chosen_cli: impl FnOnce() -> Option<PathBuf>,
+) -> Vec<Requirement> {
     let adapter = runtime
         .commands
         .iter()
@@ -115,6 +174,14 @@ pub(super) fn api_key_requirements(runtime: &KnownAcpRuntime) -> Vec<Requirement
         .underlying_cli
         .is_some_and(|cmd| find_command(cmd).is_some());
     let (availability, _, _) = classify_runtime(adapter, runtime.underlying_cli, cli);
+    let availability = if availability == AcpAvailabilityStatus::Available
+        && runtime.underlying_cli.is_some()
+        && chosen_cli().is_none()
+    {
+        AcpAvailabilityStatus::CliMissing
+    } else {
+        availability
+    };
     if availability == AcpAvailabilityStatus::Available {
         vec![]
     } else {
@@ -143,11 +210,15 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
-    use super::{requirements_with, Requirement};
+    use super::{
+        api_key_requirements_with, chosen_cli, cli_probe::LOGIN_PROBE_TIMEOUT, requirements_with,
+        Requirement,
+    };
     use crate::managed_agents::discovery::{
-        known_acp_runtime_exact, resolve_runtime_cli_in, KnownAcpRuntime, SearchLocation,
+        known_acp_runtime_exact, resolve_runtime_cli_in, start_cli_binding, KnownAcpRuntime,
+        SearchLocation, StartCli,
     };
     use crate::managed_agents::AcpAvailabilityStatus;
 
@@ -162,6 +233,8 @@ mod tests {
         SignedOut,
         /// An old copy with no such command: it errors.
         NoSuchCommand,
+        /// A copy that never answers.
+        Hangs,
     }
 
     /// Write `<dir>/<name>`: a tiny CLI that appends its arguments to
@@ -175,6 +248,7 @@ mod tests {
             Auth::SignedIn => "echo 'Logged in'; exit 0",
             Auth::SignedOut => "echo 'Not logged in' >&2; exit 1",
             Auth::NoSuchCommand => "echo \"error: unknown command '$1'\" >&2; exit 1",
+            Auth::Hangs => "exec sleep 30",
         };
         let body = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n{answer}\n",
@@ -247,6 +321,7 @@ mod tests {
             &runtime,
             || chosen_in(catalog, dirs),
             || None,
+            LOGIN_PROBE_TIMEOUT,
         )
     }
 
@@ -458,6 +533,7 @@ mod tests {
                 None
             },
             || None,
+            LOGIN_PROBE_TIMEOUT,
         );
 
         assert!(
@@ -481,6 +557,7 @@ mod tests {
             &runtime,
             || None,
             || None,
+            LOGIN_PROBE_TIMEOUT,
         );
         assert!(
             matches!(
@@ -492,5 +569,201 @@ mod tests {
             ),
             "a lookup miss reads as it does today; got {reqs:?}"
         );
+    }
+
+    // ── Round 2 ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn one_start_shares_one_answer_between_the_check_and_the_pin() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let adapter = fake_cli(
+            &temp.path().join("adapter"),
+            "claude-agent-acp",
+            "1.0.0",
+            Auth::SignedIn,
+        );
+        let local = temp.path().join("local-bin");
+        let good = fake_cli(&local, "claude", "2.1.323 (Claude Code)", Auth::SignedIn);
+        let answer = StartCli {
+            runtime_id: "claude",
+            path: chosen_in(claude(), &[&local]),
+        };
+
+        // The check reads the start's answer and searches nothing itself.
+        let mut searches = 0;
+        let asked = chosen_cli(claude(), Some(&answer), |_| {
+            searches += 1;
+            None
+        });
+        assert_eq!(
+            searches, 0,
+            "the start already searched: the check must not search again"
+        );
+        assert_eq!(asked.as_deref(), Some(good.as_path()));
+
+        // The pin reads the same answer.
+        let pinned = start_cli_binding(Some(claude()), Some(&answer), false)
+            .expect("a usable program pins")
+            .expect("claude is pinned");
+        assert_eq!(pinned.0, "CLAUDE_CODE_EXECUTABLE");
+        assert_eq!(
+            pinned.1,
+            fs::canonicalize(&good).expect("canonical good copy")
+        );
+
+        // End to end: the check probes that answer, and it is signed in.
+        let runtime = installed_as(claude(), &adapter, &good);
+        let reqs = requirements_with(
+            CLAUDE_PROBE,
+            CLAUDE_COPY,
+            &runtime,
+            || chosen_cli(claude(), Some(&answer), |_| panic!("no second search")),
+            || None,
+            LOGIN_PROBE_TIMEOUT,
+        );
+        assert!(reqs.is_empty(), "got {reqs:?}");
+        assert_eq!(
+            ran(&good),
+            ["--version", "auth status"],
+            "one --version: one search"
+        );
+    }
+
+    #[test]
+    fn another_runtimes_answer_is_never_borrowed() {
+        let codex_answer = StartCli {
+            runtime_id: "codex",
+            path: Some(PathBuf::from("/nowhere/codex")),
+        };
+        let mut searches = 0;
+        let asked = chosen_cli(claude(), Some(&codex_answer), |_| {
+            searches += 1;
+            None
+        });
+        assert_eq!(searches, 1, "claude finds its own program");
+        assert_eq!(asked, None);
+    }
+
+    #[test]
+    fn no_usable_program_reaches_the_person_as_setup_not_a_failed_start() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let adapter = fake_cli(
+            &temp.path().join("adapter"),
+            "claude-agent-acp",
+            "1.0.0",
+            Auth::SignedIn,
+        );
+        let nvm = temp.path().join("nvm-bin");
+        let fossil = fake_cli(&nvm, "claude", "1.0.108 (Claude Code)", Auth::NoSuchCommand);
+        let answer = StartCli {
+            runtime_id: "claude",
+            path: chosen_in(claude(), &[&nvm]),
+        };
+        assert_eq!(answer.path, None, "only a fossil: no usable program");
+
+        let runtime = installed_as(claude(), &adapter, &fossil);
+        let reqs = requirements_with(
+            CLAUDE_PROBE,
+            CLAUDE_COPY,
+            &runtime,
+            || chosen_cli(claude(), Some(&answer), |_| panic!("no second search")),
+            || None,
+            LOGIN_PROBE_TIMEOUT,
+        );
+        let setup_mode = !reqs.is_empty();
+        assert!(
+            matches!(
+                reqs.as_slice(),
+                [Requirement::CliLogin {
+                    availability: AcpAvailabilityStatus::CliMissing,
+                    ..
+                }]
+            ),
+            "setup mode with CliMissing; got {reqs:?}"
+        );
+
+        assert_eq!(
+            start_cli_binding(Some(claude()), Some(&answer), setup_mode),
+            Ok(None),
+            "a setup-mode start is not pinned, so it does not fail"
+        );
+        assert!(
+            start_cli_binding(Some(claude()), Some(&answer), false).is_err(),
+            "a normal start with no program still refuses, as before"
+        );
+    }
+
+    #[test]
+    fn api_key_mode_with_only_a_fossil_reads_as_unusable() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let adapter = fake_cli(
+            &temp.path().join("adapter"),
+            "claude-agent-acp",
+            "1.0.0",
+            Auth::SignedIn,
+        );
+        let nvm = temp.path().join("nvm-bin");
+        let local = temp.path().join("local-bin");
+        let fossil = fake_cli(&nvm, "claude", "1.0.108 (Claude Code)", Auth::NoSuchCommand);
+        let good = fake_cli(&local, "claude", "2.1.323 (Claude Code)", Auth::SignedOut);
+
+        let runtime = installed_as(claude(), &adapter, &fossil);
+        let only_fossil = api_key_requirements_with(&runtime, || chosen_in(claude(), &[&nvm]));
+        assert_eq!(
+            only_fossil,
+            vec![Requirement::CliLogin {
+                probe_args: CLAUDE_PROBE.iter().map(|a| a.to_string()).collect(),
+                setup_copy: "install the Claude Code connection".to_string(),
+                availability: AcpAvailabilityStatus::CliMissing,
+            }]
+        );
+
+        let with_good =
+            api_key_requirements_with(&runtime, || chosen_in(claude(), &[&nvm, &local]));
+        assert!(
+            with_good.is_empty(),
+            "a usable program in API-key mode: unchanged; got {with_good:?}"
+        );
+        assert_eq!(
+            ran(&good),
+            ["--version"],
+            "API-key mode never runs a sign-in check"
+        );
+    }
+
+    #[test]
+    fn a_check_that_never_answers_starts_the_resident_normally() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let adapter = fake_cli(
+            &temp.path().join("adapter"),
+            "claude-agent-acp",
+            "1.0.0",
+            Auth::SignedIn,
+        );
+        let local = temp.path().join("local-bin");
+        let stuck = fake_cli(&local, "claude", "2.1.323 (Claude Code)", Auth::Hangs);
+        let runtime = installed_as(claude(), &adapter, &stuck);
+
+        let started = Instant::now();
+        let reqs = requirements_with(
+            CLAUDE_PROBE,
+            CLAUDE_COPY,
+            &runtime,
+            || chosen_in(claude(), &[&local]),
+            || None,
+            Duration::from_millis(300),
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            reqs.is_empty(),
+            "couldn't tell: no requirement; got {reqs:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the bound stopped the check; took {} ms",
+            elapsed.as_millis()
+        );
+        assert_eq!(ran(&stuck), ["--version", "auth status"]);
     }
 }

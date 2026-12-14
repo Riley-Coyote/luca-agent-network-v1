@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 use crate::managed_agents::{
     agent_env::baked_build_env,
     config_bridge::read_goose_file_config,
-    discovery::{known_acp_runtime, KnownAcpRuntime},
+    discovery::{known_acp_runtime, KnownAcpRuntime, StartCli},
     env_vars::merged_user_env,
     global_config::GlobalAgentConfig,
     types::{AcpAvailabilityStatus, AgentDefinition, ManagedAgentRecord},
@@ -254,8 +254,18 @@ impl AgentReadiness {
 /// but the normal path is OAuth PKCE.  We intentionally do NOT mark the
 /// token as required to avoid a false NotReady for users on OAuth.
 pub(crate) fn agent_readiness(effective: &EffectiveAgentEnv) -> AgentReadiness {
+    agent_readiness_for_start(effective, None)
+}
+
+/// [`agent_readiness`] for a start that has already found its runtime's
+/// program: the sign-in check asks `start_cli` when it was found for this
+/// runtime, so the check and the adapter pin share one answer.
+pub(crate) fn agent_readiness_for_start(
+    effective: &EffectiveAgentEnv,
+    start_cli: Option<&StartCli>,
+) -> AgentReadiness {
     let runtime = known_acp_runtime(&effective.effective_command);
-    let missing = collect_missing_requirements(effective, runtime);
+    let missing = collect_missing_requirements(effective, runtime, start_cli);
     if missing.is_empty() {
         AgentReadiness::Ready
     } else {
@@ -269,6 +279,7 @@ pub(crate) fn agent_readiness(effective: &EffectiveAgentEnv) -> AgentReadiness {
 fn collect_missing_requirements(
     effective: &EffectiveAgentEnv,
     runtime: Option<&KnownAcpRuntime>,
+    start_cli: Option<&StartCli>,
 ) -> Vec<Requirement> {
     let Some(rt) = runtime else {
         // Unknown/custom command — no requirements to check.
@@ -283,13 +294,19 @@ fn collect_missing_requirements(
             let file_cfg = read_goose_file_config();
             goose_requirements(effective, file_cfg.as_ref())
         }
-        "claude" if effective.env.get(super::anthropic_auth::API_MODE_ENV).is_some_and(|v| v == "1") => cli_login::api_key_requirements(rt),
+        "claude" if effective.env.get(super::anthropic_auth::API_MODE_ENV).is_some_and(|v| v == "1") => cli_login::api_key_requirements(rt, start_cli),
         "claude" => cli_login::requirements(
             &["claude", "auth", "status"],
             "complete Claude Code authentication by running the Claude CLI",
             rt,
+            start_cli,
         ),
-        "codex" => cli_login::requirements(&["codex", "login", "status"], "run `codex login`", rt),
+        "codex" => cli_login::requirements(
+            &["codex", "login", "status"],
+            "run `codex login`",
+            rt,
+            start_cli,
+        ),
         _ => vec![],
     }
 }
@@ -834,7 +851,7 @@ mod tests {
         // Use a not-installed runtime so the requirement is always emitted
         // regardless of whether codex is on the test machine's PATH.
         let rt = make_cli_runtime(&["__buzz_nonexistent_adapter_xyz789__"], None);
-        let reqs = cli_login::requirements(&["codex", "login", "status"], "run `codex login`", &rt);
+        let reqs = cli_login::requirements(&["codex", "login", "status"], "run `codex login`", &rt, None);
         // Whether codex is installed or not, the copy (if any) must not mention OPENAI_API_KEY.
         for req in &reqs {
             if let Requirement::CliLogin { setup_copy, .. } = req {
@@ -925,7 +942,7 @@ mod tests {
         let reqs = cli_login::requirements(
             &["__buzz_nonexistent_binary_abc123__", "status"],
             "install the tool first",
-            &rt,
+            &rt, None,
         );
         assert!(
             !reqs.is_empty(),
@@ -956,7 +973,7 @@ mod tests {
         // → AdapterMissing state → no probe run → CliLogin{AdapterMissing}.
         let exe = present_binary_str();
         let rt = make_cli_runtime(&["__buzz_nonexistent_adapter_xyz789__"], Some(exe));
-        let reqs = cli_login::requirements(&[exe, "--list"], "install the adapter", &rt);
+        let reqs = cli_login::requirements(&[exe, "--list"], "install the adapter", &rt, None);
         assert!(
             !reqs.is_empty(),
             "adapter missing must produce a CliLogin requirement"
@@ -983,7 +1000,7 @@ mod tests {
             static_commands(vec![exe]),              // adapter found via absolute path
             Some("__buzz_nonexistent_cli_abc123__"), // underlying CLI missing
         );
-        let reqs = cli_login::requirements(&[exe, "--list"], "install the CLI", &rt);
+        let reqs = cli_login::requirements(&[exe, "--list"], "install the CLI", &rt, None);
         assert!(
             !reqs.is_empty(),
             "CLI missing must produce a CliLogin requirement"
@@ -1012,7 +1029,7 @@ mod tests {
         let reqs = cli_login::requirements(
             &[exe, "--list"],
             "this should not show (probe exits 0)",
-            &rt,
+            &rt, None,
         );
         assert!(
             reqs.is_empty(),
@@ -1032,7 +1049,7 @@ mod tests {
         let exe = present_binary_str();
         let rt = make_cli_runtime(static_commands(vec![exe]), None);
         let reqs =
-            cli_login::requirements(&[exe, "--buzz-probe-fail-xyz"], "run `tool login`", &rt);
+            cli_login::requirements(&[exe, "--buzz-probe-fail-xyz"], "run `tool login`", &rt, None);
         assert!(
             !reqs.is_empty(),
             "non-zero probe must produce a CliLogin requirement (logged out)"
@@ -1152,7 +1169,7 @@ mod tests {
         let reqs = cli_login::requirements(
             &[exe, "--buzz-probe-must-not-run-xyz"],
             "run `codex login`",
-            &rt,
+            &rt, None,
         );
 
         restore_path(&orig);
@@ -1192,7 +1209,7 @@ mod tests {
         let reqs = cli_login::requirements(
             &[exe, "--buzz-probe-must-not-run-xyz"],
             "run `codex login`",
-            &rt,
+            &rt, None,
         );
 
         restore_path(&orig);

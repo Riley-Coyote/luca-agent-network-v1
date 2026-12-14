@@ -1,6 +1,11 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::managed_agents::runtime::build_augmented_path;
+
+/// How long a readiness sign-in check may take: discovery's `run_auth_probe`
+/// bound, so the check can never stall a start.
+pub(crate) const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Build the augmented PATH for CLI probes, including nvm's default Node.js
 /// bin directory so `#!/usr/bin/env node` shims (e.g. codex-acp) resolve.
@@ -52,22 +57,66 @@ const CONFIG_PARSE_SIGNALS: &[&str] = &["error loading configuration", "unknown 
 /// bypassed. Injects the same augmented PATH used for launched agents so
 /// script shims with `/usr/bin/env <interpreter>` shebangs can find runtimes
 /// such as node/python when the app was launched with a bare GUI PATH.
+///
+/// Bounded by `timeout`: a CLI still running then is stopped and the answer
+/// is `None`, "couldn't tell". A CLI that cannot be started reads as logged
+/// out, as it always has. Stderr goes to a temporary file, so nothing
+/// the CLI leaves running can hold the check open.
 pub(crate) fn login_probe(
     binary_path: &Path,
     probe_args: &[&str],
     augmented_path: Option<&str>,
-) -> ProbeOutcome {
+    timeout: Duration,
+) -> Option<ProbeOutcome> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    const STDERR_LIMIT: u64 = 64 * 1024;
+
+    let Ok(mut stderr) = tempfile::tempfile() else {
+        return Some(ProbeOutcome::LoggedOut);
+    };
+    let Ok(stderr_writer) = stderr.try_clone() else {
+        return Some(ProbeOutcome::LoggedOut);
+    };
     let mut command = std::process::Command::new(binary_path);
-    command.args(&probe_args[1..]);
+    command
+        .args(&probe_args[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr_writer);
     if let Some(path) = augmented_path {
         command.env("PATH", path);
     }
+    let Ok(mut child) = command.spawn() else {
+        return Some(ProbeOutcome::LoggedOut);
+    };
 
-    match command.output() {
-        Ok(o) if o.status.success() => ProbeOutcome::LoggedIn,
-        Ok(o) => classify_probe_output(&o.stderr, false),
-        Err(_) => ProbeOutcome::LoggedOut,
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(ProbeOutcome::LoggedOut);
+            }
+        }
+    };
+    if status.success() {
+        return Some(ProbeOutcome::LoggedIn);
     }
+    let mut stderr_bytes = Vec::new();
+    if stderr.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = (&mut stderr)
+            .take(STDERR_LIMIT)
+            .read_to_end(&mut stderr_bytes);
+    }
+    Some(classify_probe_output(&stderr_bytes, false))
 }
 
 /// Classify collected probe output into a `ProbeOutcome`.
@@ -152,8 +201,9 @@ mod tests {
                 &script_path,
                 &["fake-codex", "login", "status"],
                 Some(&augmented_path),
+                super::LOGIN_PROBE_TIMEOUT,
             ),
-            ProbeOutcome::LoggedIn,
+            Some(ProbeOutcome::LoggedIn),
             "the injected augmented PATH should allow /usr/bin/env to find the interpreter"
         );
         assert!(
@@ -185,13 +235,14 @@ mod tests {
             &script_path,
             &["fake-codex-bad-config", "login", "status"],
             None,
+            super::LOGIN_PROBE_TIMEOUT,
         );
         assert!(
-            matches!(outcome, ProbeOutcome::ConfigInvalid { .. }),
+            matches!(outcome, Some(ProbeOutcome::ConfigInvalid { .. })),
             "stderr with 'unknown variant' should produce ConfigInvalid; got {:?}",
             outcome
         );
-        if let ProbeOutcome::ConfigInvalid { stderr_excerpt } = outcome {
+        if let Some(ProbeOutcome::ConfigInvalid { stderr_excerpt }) = outcome {
             assert!(
                 stderr_excerpt.contains("unknown variant")
                     || stderr_excerpt.contains("Error loading"),
@@ -223,10 +274,11 @@ mod tests {
             &script_path,
             &["fake-codex-logged-out", "login", "status"],
             None,
+            super::LOGIN_PROBE_TIMEOUT,
         );
         assert_eq!(
             outcome,
-            ProbeOutcome::LoggedOut,
+            Some(ProbeOutcome::LoggedOut),
             "non-config stderr should produce LoggedOut"
         );
     }

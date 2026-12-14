@@ -71,7 +71,8 @@ pub use personas::*;
 #[cfg(windows)]
 pub use process_lifecycle::*;
 pub(crate) use readiness::{
-    agent_readiness, resolve_effective_agent_env, AgentReadiness, Requirement,
+    agent_readiness, agent_readiness_for_start, resolve_effective_agent_env, AgentReadiness,
+    Requirement,
 };
 pub use relay_mesh::*;
 pub use repos::{

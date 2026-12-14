@@ -363,6 +363,71 @@ pub(crate) fn adapter_runtime_cli_environment(
     adapter_cli_binding(runtime, path)
 }
 
+/// The program one start of a runtime will run, found once for that start.
+///
+/// Readiness's sign-in check and the adapter pin both read this one answer,
+/// so the check asks the program that will run by the same value. Never
+/// cached across starts: a "none" must not outlive the person installing the
+/// program outside the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartCli {
+    /// The catalog id of the runtime this answer was found for.
+    pub runtime_id: &'static str,
+    /// The copy `resolve_runtime_cli` chose, or `None` when no copy meets the
+    /// minimum.
+    pub path: Option<PathBuf>,
+}
+
+impl StartCli {
+    /// This answer, if it was found for `runtime`; another runtime's answer is
+    /// never lent out.
+    pub(crate) fn for_runtime(&self, runtime: &KnownAcpRuntime) -> Option<&Self> {
+        (self.runtime_id == runtime.id).then_some(self)
+    }
+}
+
+/// Runtimes whose adapter is pinned to the native CLI discovery chose.
+fn pins_native_cli(runtime: &KnownAcpRuntime) -> bool {
+    matches!(runtime.id, "codex" | "claude")
+}
+
+/// Find, once, the program a start of `runtime` will run. `None` for runtimes
+/// the adapter pin does not bind, so their starts search nothing new.
+pub(crate) fn resolve_start_cli(runtime: Option<&KnownAcpRuntime>) -> Option<StartCli> {
+    let runtime = runtime.filter(|runtime| pins_native_cli(runtime))?;
+    Some(StartCli {
+        runtime_id: runtime.id,
+        path: resolve_runtime_cli(runtime).path,
+    })
+}
+
+/// The adapter pin for one start, from that start's answer.
+///
+/// A start in setup mode is not pinned: the setup listener never runs the
+/// program, so a missing one reaches the person as the setup card rather than
+/// as a failed start. Otherwise a missing program is the same error
+/// [`adapter_runtime_cli_environment`] gives.
+pub(crate) fn start_cli_binding(
+    runtime: Option<&KnownAcpRuntime>,
+    start_cli: Option<&StartCli>,
+    setup_mode: bool,
+) -> Result<Option<(&'static str, PathBuf)>, String> {
+    let Some(runtime) = runtime else {
+        return Ok(None);
+    };
+    if setup_mode || !pins_native_cli(runtime) {
+        return Ok(None);
+    }
+    let path = match start_cli.and_then(|answer| answer.for_runtime(runtime)) {
+        Some(answer) => answer.path.clone(),
+        None => resolve_runtime_cli(runtime).path,
+    };
+    adapter_cli_binding(
+        runtime,
+        path.and_then(|path| std::fs::canonicalize(path).ok()),
+    )
+}
+
 fn adapter_cli_binding(
     runtime: &KnownAcpRuntime,
     path: Option<PathBuf>,
